@@ -275,6 +275,187 @@ class TestScrollPriorityRenderingAndThumbnailPause(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_100_percent_zoom_fast_scroll_caps_to_preview_and_refines_crisp_on_settle(self):
+        """Standard A4 pages at 100% zoom cap to 50 DPI preview during fast scroll and refine to crisp 100% on settle."""
+        doc = fitz.open()
+        for _ in range(4):
+            doc.new_page(width=595, height=842)
+        try:
+            win = MagicMock()
+            win.doc = doc
+            win.current_page_index = 0
+            win.zoom_level = 1.0
+            win.continuous_scroll = True
+            win.async_page_rendering = True
+            win.is_zoom_gesture_active = False
+            win._scroll_tracker = ScrollVelocityTracker()
+            win._fast_scroll_needs_crisp_refinement = False
+            win.get_visible_page_indices = MagicMock(return_value=[0, 1])
+
+            # Stationary at 100% -> crisp full resolution
+            z_idle, capped_idle = PdfEditorWindow._get_scroll_effective_render_zoom(win, 0, 1.0, device_scale=1.0)
+            self.assertAlmostEqual(z_idle, 1.0)
+            self.assertFalse(capped_idle)
+
+            # Fast scroll at 100% -> capped to 50 DPI preview
+            win._scroll_tracker.record_scroll(0.0, now=1.0)
+            win._scroll_tracker.record_scroll(900.0, now=1.2)
+            z_fast, capped_fast = PdfEditorWindow._get_scroll_effective_render_zoom(win, 0, 1.0, device_scale=1.0)
+            self.assertTrue(capped_fast)
+            self.assertAlmostEqual(z_fast, round(50.0 / 72.0, 4), places=4)
+
+            # Settle -> upgrades visible pages back to crisp 100%
+            win._fast_scroll_needs_crisp_refinement = True
+            win._scroll_tracker.reset()
+            with (
+                patch.object(pdf_handler, "peek_page_cairo_surface", return_value=None),
+                patch.object(pdf_handler, "request_page_cairo_surface") as mock_req,
+            ):
+                PdfEditorWindow._refine_visible_pages_after_scroll_settle(win)
+                self.assertFalse(win._fast_scroll_needs_crisp_refinement)
+                self.assertEqual(mock_req.call_count, 2)
+                for call in mock_req.call_args_list:
+                    self.assertAlmostEqual(call.args[2], 1.0)
+        finally:
+            doc.close()
+
+    def test_preview_cache_isolation_prevents_full_res_eviction_and_white_flash(self):
+        """50 DPI progressive/scroll previews live in _preview_page_cache and never evict visible 100% full-res pages."""
+        doc = fitz.open()
+        for idx in range(8):
+            page = doc.new_page(width=595, height=842)
+            page.insert_text((60, 100), f"Preview Cache Page {idx + 1}", fontsize=14)
+        preview_zoom = round(50.0 / 72.0, 4)
+        try:
+            pdf_handler.invalidate_page_cache()
+            # Test under tight Eco Mode limits (3 full-res slots, 8 preview slots)
+            pdf_handler.configure_memory_limits(True)
+            self.assertEqual(pdf_handler._cairo_page_cache.max_items, 3)
+            self.assertEqual(pdf_handler._preview_page_cache.max_items, 8)
+
+            # Populate 3 visible full-res 100% pages
+            for p_idx in range(3):
+                surf = pdf_handler.get_page_cairo_surface(doc, p_idx, 1.0, device_scale=1.0)
+                self.assertIsNotNone(surf)
+
+            # Render 5 separate 50 DPI preview pages (simulating progressive + scroll lookahead)
+            for p_idx in range(3, 8):
+                psurf = pdf_handler.get_page_cairo_surface(doc, p_idx, preview_zoom, device_scale=1.0)
+                self.assertIsNotNone(psurf)
+
+            # All 3 visible full-res pages must still be cached (zero full-res eviction!)
+            for p_idx in range(3):
+                self.assertIsNotNone(
+                    pdf_handler.peek_page_cairo_surface(doc, p_idx, 1.0, device_scale=1.0),
+                    f"Visible full-res page {p_idx} was evicted by 50 DPI previews",
+                )
+
+            # Uncached full-res pages 3..7 must immediately find their 50 DPI preview fallback (no white flash)
+            pool = pdf_handler.get_page_rasterizer_pool()
+            for p_idx in range(3, 8):
+                self.assertIsNone(pdf_handler.peek_page_cairo_surface(doc, p_idx, 1.0, device_scale=1.0))
+                fallback = pool.find_best_cached_surface(doc, p_idx, target_zoom=1.0, device_scale=1.0)
+                self.assertIsNotNone(fallback, f"Expected blurred preview fallback for page {p_idx}")
+                self.assertAlmostEqual(fallback[1], preview_zoom, places=4)
+
+            # Invalidating one page removes its preview entry without clearing other pages
+            pdf_handler.invalidate_page_cache(doc, 4)
+            self.assertIsNone(pdf_handler.peek_page_cairo_surface(doc, 4, preview_zoom, device_scale=1.0))
+            self.assertIsNotNone(pdf_handler.peek_page_cairo_surface(doc, 5, preview_zoom, device_scale=1.0))
+        finally:
+            pdf_handler.configure_memory_limits(False)
+            pdf_handler.invalidate_page_cache()
+            doc.close()
+
+    def test_active_scroll_prefetch_uses_preview_cache_and_stationary_respects_budget(self):
+        """Active scrolling prefetches 50 DPI previews; stationary prefetch keeps full-res within remaining cache slots."""
+        doc = fitz.open()
+        for _ in range(10):
+            doc.new_page(width=595, height=842)
+        preview_zoom = round(50.0 / 72.0, 4)
+        try:
+            pdf_handler.configure_memory_limits(True)  # max_items = 3
+
+            win = MagicMock()
+            win.doc = doc
+            win.current_page_index = 4
+            win.zoom_level = 1.0
+            win.continuous_scroll = True
+            win.async_page_rendering = True
+            win.is_zoom_gesture_active = False
+            win.is_eco_mode = False
+            win._device_scale_override = 1.0
+            win._scroll_tracker = ScrollVelocityTracker()
+            win._fast_scroll_needs_crisp_refinement = False
+            win.get_visible_page_indices = MagicMock(return_value=[3, 4])
+
+            # 1. Slow/active scroll at 100% -> lookahead prefetches 50 DPI previews with progressive=False
+            win._scroll_tracker.record_scroll(0.0, now=1.0)
+            win._scroll_tracker.record_scroll(50.0, now=1.2)
+            self.assertTrue(win._scroll_tracker.is_scrolling)
+            self.assertFalse(win._scroll_tracker.is_fast_scrolling)
+
+            with (
+                patch.object(pdf_handler, "peek_page_cairo_surface", return_value=None),
+                patch.object(pdf_handler, "request_page_cairo_surface") as mock_req,
+            ):
+                PdfEditorWindow._trigger_directional_prefetch(win)
+                self.assertGreaterEqual(mock_req.call_count, 1)
+                for call in mock_req.call_args_list:
+                    self.assertAlmostEqual(call.args[2], preview_zoom, places=4)
+                    self.assertFalse(call.kwargs.get("progressive", True))
+                self.assertTrue(win._fast_scroll_needs_crisp_refinement)
+
+            # 2. Stationary with max_items=3 and 2 visible pages -> only 1 full-res slot remains; rest use 50 DPI preview
+            win._scroll_tracker.reset()
+            win._fast_scroll_needs_crisp_refinement = False
+            with (
+                patch.object(pdf_handler, "peek_page_cairo_surface", return_value=None),
+                patch.object(pdf_handler, "request_page_cairo_surface") as mock_req,
+            ):
+                PdfEditorWindow._trigger_directional_prefetch(win)
+                self.assertGreaterEqual(mock_req.call_count, 2)
+                self.assertAlmostEqual(mock_req.call_args_list[0].args[2], 1.0, places=4)
+                for call in mock_req.call_args_list[1:]:
+                    self.assertAlmostEqual(call.args[2], preview_zoom, places=4)
+                    self.assertFalse(call.kwargs.get("progressive", True))
+        finally:
+            pdf_handler.configure_memory_limits(False)
+            doc.close()
+
+    def test_draw_pdf_page_uses_tight_visible_margin_and_caches_fractional_device_scale(self):
+        """draw_pdf_page uses a tight visible margin (24px) and _get_canvas_device_scale preserves fractional HiDPI scale."""
+        win = MagicMock()
+        win.doc = MagicMock()
+        win.doc.__len__ = MagicMock(return_value=4)
+        win.continuous_scroll = True
+        win.zoom_level = 1.0
+        win._dirty_clip_rect = None
+        win.continuous_page_offsets = [0.0, 860.0, 1720.0, 2580.0]
+        win.get_visible_viewport_rect = MagicMock(return_value=(0.0, 0.0, 800.0, 900.0))
+        win.get_visible_page_indices = MagicMock(return_value=[])
+        win._render_page_background_shadows = MagicMock()
+
+        cr = MagicMock()
+        cr.get_target.return_value = MagicMock(get_device_scale=MagicMock(return_value=(1.25, 1.25)))
+        area = MagicMock(get_scale_factor=MagicMock(return_value=1))
+
+        # 1. draw_pdf_page queries only visible pages with tight 24px margin
+        PdfEditorWindow.draw_pdf_page(win, area, cr, 800, 900)
+        win.get_visible_page_indices.assert_called_once_with(prefetch_margin=24.0)
+
+        # 2. _get_canvas_device_scale caches fractional cr scale for cr=None prefetch/settle calls
+        win._device_scale_override = None
+        win._last_canvas_device_scale = None
+        win.pdf_view = area
+        self.assertAlmostEqual(PdfEditorWindow._get_canvas_device_scale(win, area, cr), 1.25)
+        self.assertAlmostEqual(PdfEditorWindow._get_canvas_device_scale(win), 1.25)
+
+        # Scale-factor change clears cached fractional scale
+        PdfEditorWindow._on_canvas_scale_factor_changed(win, area)
+        self.assertIsNone(win._last_canvas_device_scale)
+        self.assertAlmostEqual(PdfEditorWindow._get_canvas_device_scale(win), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,12 @@ def _clear_global_native_caches() -> None:
                 cairo_cache.clear()
             except Exception:
                 pass
+        preview_cache = getattr(ph, "_preview_page_cache", None)
+        if preview_cache is not None:
+            try:
+                preview_cache.clear()
+            except Exception:
+                pass
         stale_cache = getattr(ph, "_stale_page_cache", None)
         stale_lock = getattr(ph, "_stale_page_cache_lock", None)
         if stale_cache is not None:

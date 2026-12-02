@@ -212,21 +212,31 @@ class CompressedSnapshotStore(dict):
         return sum(len(v) for v in super().values() if isinstance(v, (bytes, bytearray)))
 
 
+_PREVIEW_MAX_ZOOM = round(50.0 / 72.0, 4)
 _cairo_page_cache = BoundedLRUCache(max_items=6, max_bytes=120 * 1024 * 1024)
+_preview_page_cache = BoundedLRUCache(max_items=16, max_bytes=16 * 1024 * 1024)
 _stale_page_cache: Dict[Tuple[int, int], Tuple[cairo.ImageSurface, float]] = {}
 _stale_page_cache_lock = threading.Lock()
 _page_rasterizer_pool = None
 _tiled_page_renderer = None
 
+
+def _is_preview_zoom(zoom_level: float) -> bool:
+    """Return True if zoom_level is a low-res (~50 DPI) progressive/scroll preview."""
+    return float(zoom_level) <= (_PREVIEW_MAX_ZOOM + 0.005)
+
+
 def configure_memory_limits(is_eco_mode: bool):
     """Dynamically adjust internal page cache budget based on Eco / Low-Spec mode."""
-    global _cairo_page_cache, _page_rasterizer_pool, _tiled_page_renderer
+    global _cairo_page_cache, _preview_page_cache, _page_rasterizer_pool, _tiled_page_renderer
     if is_eco_mode:
         _cairo_page_cache.set_limits(max_items=3, max_bytes=40 * 1024 * 1024)
+        _preview_page_cache.set_limits(max_items=8, max_bytes=8 * 1024 * 1024)
         if _tiled_page_renderer is not None:
             _tiled_page_renderer._tile_cache.set_limits(max_items=32, max_bytes=40 * 1024 * 1024)
     else:
         _cairo_page_cache.set_limits(max_items=6, max_bytes=120 * 1024 * 1024)
+        _preview_page_cache.set_limits(max_items=16, max_bytes=16 * 1024 * 1024)
         if _tiled_page_renderer is not None:
             _tiled_page_renderer._tile_cache.set_limits(max_items=64, max_bytes=80 * 1024 * 1024)
     if _page_rasterizer_pool is not None:
@@ -242,7 +252,7 @@ def configure_memory_limits(is_eco_mode: bool):
 
 def invalidate_page_cache(doc=None, page_index=None):
     """Invalidate cached Cairo page surfaces and internal document page cache."""
-    global _cairo_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
+    global _cairo_page_cache, _preview_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
     if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False):
         invalidate_worker_doc_handles(doc=doc)
     if _page_rasterizer_pool is not None:
@@ -256,6 +266,7 @@ def invalidate_page_cache(doc=None, page_index=None):
         _tiled_page_renderer.invalidate_doc_tiles(doc, page_index)
     if doc is None:
         _cairo_page_cache.clear()
+        _preview_page_cache.clear()
         with _stale_page_cache_lock:
             _stale_page_cache.clear()
         return
@@ -277,6 +288,13 @@ def invalidate_page_cache(doc=None, page_index=None):
                     _stale_page_cache[(k[0], k[1])] = (surf, float(k[2]))
                     while len(_stale_page_cache) > 8:
                         _stale_page_cache.pop(next(iter(_stale_page_cache)), None)
+    with getattr(_preview_page_cache, '_lock', threading.Lock()):
+        if page_index is None:
+            pkeys_to_del = [k for k in list(_preview_page_cache.keys()) if k[0] == doc_id]
+        else:
+            pkeys_to_del = [k for k in list(_preview_page_cache.keys()) if k[0] == doc_id and k[1] == page_index]
+        for k in pkeys_to_del:
+            _preview_page_cache.pop(k, None)
 
 def rotate_point(x, y, cx, cy, angle_degrees):
     """Rotate point (x, y) around pivot (cx, cy) by angle_degrees clockwise."""
@@ -498,7 +516,11 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
             return None
 
     cache_key = _make_page_cache_key(id(doc), page_index, zoom_level, scale_norm)
-    if cache_key in _cairo_page_cache:
+    is_preview = _is_preview_zoom(zoom_level)
+    target_cache = _preview_page_cache if is_preview else _cairo_page_cache
+    if cache_key in target_cache:
+        return target_cache[cache_key]
+    if is_preview and cache_key in _cairo_page_cache:
         return _cairo_page_cache[cache_key]
 
     try:
@@ -523,9 +545,10 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
         if surf is None:
             return None
 
-        _cairo_page_cache[cache_key] = surf
-        with _stale_page_cache_lock:
-            _stale_page_cache.pop((id(doc), page_index), None)
+        target_cache[cache_key] = surf
+        if not is_preview:
+            with _stale_page_cache_lock:
+                _stale_page_cache.pop((id(doc), page_index), None)
         return surf
     except Exception as e:
         print(f"Error creating cached page surface for page {page_index}: {e}")
@@ -619,15 +642,17 @@ class PageRasterizerPool:
         if not doc or getattr(doc, 'is_closed', False) or not hasattr(doc, 'page_count') or not (0 <= page_index < doc.page_count):
             return None
         cache_key = _make_page_cache_key(id(doc), page_index, zoom_level, device_scale)
-        global _cairo_page_cache
-        if cache_key in _cairo_page_cache:
-            surf = _cairo_page_cache.get(cache_key)
-            if (
-                surf is not None
-                and getattr(surf, 'get_width', lambda: 0)() > 0
-                and getattr(surf, 'get_height', lambda: 0)() > 0
-            ):
-                return surf
+        global _cairo_page_cache, _preview_page_cache
+        caches = (_preview_page_cache, _cairo_page_cache) if _is_preview_zoom(zoom_level) else (_cairo_page_cache,)
+        for store in caches:
+            if cache_key in store:
+                surf = store.get(cache_key)
+                if (
+                    surf is not None
+                    and getattr(surf, 'get_width', lambda: 0)() > 0
+                    and getattr(surf, 'get_height', lambda: 0)() > 0
+                ):
+                    return surf
         return None
 
     def find_best_cached_surface(self, doc, page_index: int, target_zoom: float = 1.0, device_scale: float = 1.0) -> Optional[Tuple[cairo.ImageSurface, float]]:
@@ -636,20 +661,21 @@ class PageRasterizerPool:
             return None
         doc_id = id(doc)
         scale_norm = normalize_device_scale(device_scale)
-        global _cairo_page_cache
+        global _cairo_page_cache, _preview_page_cache
         candidates = []
-        with getattr(_cairo_page_cache, '_lock', threading.Lock()):
-            for k in list(_cairo_page_cache.keys()):
-                if k[0] == doc_id and k[1] == page_index:
-                    surf = _cairo_page_cache.get(k)
-                    if (
-                        surf is not None
-                        and getattr(surf, 'get_width', lambda: 0)() > 0
-                        and getattr(surf, 'get_height', lambda: 0)() > 0
-                    ):
-                        key_scale = float(k[3]) if len(k) >= 4 else 1.0
-                        scale_mismatch = 0 if abs(key_scale - scale_norm) < 0.001 else 1
-                        candidates.append((surf, float(k[2]), scale_mismatch))
+        for store in (_cairo_page_cache, _preview_page_cache):
+            with getattr(store, '_lock', threading.Lock()):
+                for k in list(store.keys()):
+                    if k[0] == doc_id and k[1] == page_index:
+                        surf = store.get(k)
+                        if (
+                            surf is not None
+                            and getattr(surf, 'get_width', lambda: 0)() > 0
+                            and getattr(surf, 'get_height', lambda: 0)() > 0
+                        ):
+                            key_scale = float(k[3]) if len(k) >= 4 else 1.0
+                            scale_mismatch = 0 if abs(key_scale - scale_norm) < 0.001 else 1
+                            candidates.append((surf, float(k[2]), scale_mismatch))
 
         if not candidates:
             with _stale_page_cache_lock:

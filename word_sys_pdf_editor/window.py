@@ -5075,34 +5075,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.queue_draw()
 
     def _get_scroll_effective_render_zoom(self, page_index: int, target_zoom: float, device_scale: float = 1.0) -> Tuple[float, bool]:
-        """Cap rasterization DPI during fast scroll for huge or zoomed pages to keep scrolling smooth."""
+        """Cap rasterization DPI during active fast scroll (including 100% zoom) for smooth preview -> crisp settle."""
         target_z = float(target_zoom)
         scale_norm = max(1.0, float(device_scale or 1.0))
         tracker = getattr(self, '_scroll_tracker', None)
         if tracker is None or not getattr(tracker, 'is_fast_scrolling', False):
             return (target_z, False)
 
-        pw_pt, ph_pt = 595.0, 842.0
-        if self.doc and 0 <= page_index < len(self.doc):
-            try:
-                pw_pt, ph_pt = PdfEditorWindow._fast_get_page_dimension(self, page_index)
-            except Exception:
-                pass
-        page_area_pt = float(pw_pt) * float(ph_pt)
-        pixel_area = page_area_pt * (target_z * scale_norm) ** 2
-
-        dpi_cap = PdfEditorWindow.FAST_SCROLL_DPI_CAP
-        huge_dpi_cap = PdfEditorWindow.FAST_SCROLL_HUGE_PAGE_DPI_CAP
-        if (target_z * scale_norm) <= (dpi_cap / 72.0) and pixel_area <= (900.0 * 1200.0):
+        preview_zoom = round(PdfEditorWindow.FAST_SCROLL_HUGE_PAGE_DPI_CAP / 72.0, 4)
+        if (target_z * scale_norm) < 0.9 or target_z <= preview_zoom + 0.01:
             return (target_z, False)
-
-        cap_dpi = huge_dpi_cap if page_area_pt > (900.0 * 1200.0) else dpi_cap
-        capped_zoom = round((cap_dpi / 72.0) / scale_norm, 4)
-        min_preview_zoom = round(50.0 / 72.0, 4)
-        capped_zoom = max(min_preview_zoom, capped_zoom)
-        if target_z <= capped_zoom + 0.01:
-            return (target_z, False)
-        return (capped_zoom, True)
+        return (preview_zoom, True)
 
     def _flush_deferred_thumbnails(self):
         """Resume deferred thumbnail generation requests once active scrolling settles."""
@@ -5191,11 +5174,24 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             visible_pages, total_pages, is_eco_mode=is_eco
         )
         device_scale = PdfEditorWindow._get_canvas_device_scale(self)
+        is_scrolling = bool(getattr(self._scroll_tracker, 'is_scrolling', False))
+        preview_zoom = round(PdfEditorWindow.FAST_SCROLL_HUGE_PAGE_DPI_CAP / 72.0, 4)
 
-        for p_idx in prefetch_pages:
-            req_zoom, is_capped = PdfEditorWindow._get_scroll_effective_render_zoom(
-                self, p_idx, self.zoom_level, device_scale=device_scale
-            )
+        # Keep full-res prefetch within remaining full-res cache slots so visible pages are never evicted.
+        full_budget = max(0, int(getattr(pdf_handler._cairo_page_cache, 'max_items', 6)) - len(visible_pages))
+
+        for idx, p_idx in enumerate(prefetch_pages):
+            # While actively scrolling (or once remaining full-res slots are exhausted), prefetch into the lightweight
+            # 50 DPI preview cache so full-res visible pages are never evicted from _cairo_page_cache and incoming pages
+            # appear blurred instead of flashing white.
+            use_preview_prefetch = (is_scrolling or idx >= full_budget) and self.zoom_level > preview_zoom + 0.01
+            if use_preview_prefetch:
+                req_zoom = preview_zoom
+                is_capped = True
+            else:
+                req_zoom, is_capped = PdfEditorWindow._get_scroll_effective_render_zoom(
+                    self, p_idx, self.zoom_level, device_scale=device_scale
+                )
             if is_capped:
                 self._fast_scroll_needs_crisp_refinement = True
             if pdf_handler.peek_page_cairo_surface(self.doc, p_idx, req_zoom, device_scale=device_scale) is None:
@@ -6329,7 +6325,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
             self._recompute_continuous_layout()
 
-        visible_pages = self.get_visible_page_indices()
+        visible_pages = self.get_visible_page_indices(prefetch_margin=24.0)
         for p_idx in visible_pages:
             px, py, pw, ph = self.get_page_canvas_rect(p_idx)
 
@@ -6351,10 +6347,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Resolve effective device scale factor for canvas rendering (1.0, 1.25, 1.5, 1.75, 2.0, etc.)."""
         override = getattr(self, "_device_scale_override", None)
         widget = area if area is not None else getattr(self, "pdf_view", None)
-        return pdf_handler.resolve_device_scale(widget=widget, cr=cr, override=override)
+        scale = pdf_handler.resolve_device_scale(widget=widget, cr=cr, override=override)
+        if cr is not None and override is None:
+            self._last_canvas_device_scale = scale
+        elif cr is None and override is None and abs(scale - 1.0) < 0.001:
+            last_scale = getattr(self, "_last_canvas_device_scale", None)
+            if isinstance(last_scale, (int, float)) and float(last_scale) > 1.0:
+                return pdf_handler.normalize_device_scale(float(last_scale))
+        return scale
 
     def _on_canvas_scale_factor_changed(self, widget, _pspec=None):
         """Queue a fresh HiDPI re-render when the window moves across monitors with different display scales."""
+        self._last_canvas_device_scale = None
         if hasattr(self, "pdf_view") and self.pdf_view:
             self.pdf_view.queue_draw()
 
