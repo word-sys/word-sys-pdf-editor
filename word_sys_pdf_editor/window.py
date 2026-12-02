@@ -691,6 +691,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._page_objects_pending_extraction = None
         self._deferred_thumbnail_pages = set()
         self._fast_scroll_needs_crisp_refinement = False
+        self._syncing_left_sidebar_toggle = False
+        self._left_sidebar_width_save_timer_id = None
+        self._left_sidebar_visible = True
+        self._left_sidebar_saved_width = 200
 
         saved_view_mode = get_setting("view_mode", "single")
         is_cont = (saved_view_mode == "continuous")
@@ -936,6 +940,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_tab_hover_switch_timer_id",
             "_search_debounce_source",
             "_zoom_settle_timer_id",
+            "_left_sidebar_width_save_timer_id",
         ):
             tid = getattr(self, timer_attr, None)
             if tid is not None:
@@ -2196,6 +2201,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         header.set_title_widget(self.window_title_widget)
         self.main_box.append(header)
 
+        from .settings_manager import (
+            LEFT_SIDEBAR_DEFAULT_WIDTH,
+            LEFT_SIDEBAR_MAX_WIDTH,
+            LEFT_SIDEBAR_MIN_WIDTH,
+            get_settings_manager,
+        )
+        _sidebar_mgr = getattr(self, "_settings_manager", None) or get_settings_manager()
+        self._left_sidebar_visible = bool(_sidebar_mgr.get("left_sidebar_visible", True))
+        try:
+            _saved_w = int(_sidebar_mgr.get("left_sidebar_width", LEFT_SIDEBAR_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            _saved_w = LEFT_SIDEBAR_DEFAULT_WIDTH
+        self._left_sidebar_saved_width = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, _saved_w))
+
+        self.toggle_left_sidebar_button = Gtk.ToggleButton(icon_name="sidebar-show-symbolic")
+        self.toggle_left_sidebar_button.set_tooltip_text(_("toggle_left_sidebar_tip"))
+        self._syncing_left_sidebar_toggle = True
+        try:
+            self.toggle_left_sidebar_button.set_active(self._left_sidebar_visible)
+        finally:
+            self._syncing_left_sidebar_toggle = False
+        self.toggle_left_sidebar_button.connect("toggled", self._on_toggle_left_sidebar_button_toggled)
+        header.pack_start(self.toggle_left_sidebar_button)
+
         self.new_button = Gtk.Button(label=_("btn_new_doc"))
         self.new_button.set_tooltip_text(f"{_('btn_new_doc')} (Ctrl+N)")
         self.new_button.connect("clicked", self.on_new_clicked)
@@ -2507,7 +2536,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.main_content_paned.set_position(950)
 
         self.paned.set_end_child(self.main_content_paned)
-        self.paned.set_position(200)
+        self.paned.set_position(self._left_sidebar_saved_width)
+        if getattr(self, "sidebar_box", None) is not None:
+            self.sidebar_box.set_visible(self._left_sidebar_visible)
+        self.paned.connect("notify::position", self._on_left_sidebar_paned_position_changed)
 
         self.stack.add_named(self.tab_view, "editor")
 
@@ -2534,6 +2566,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                             margin_start=6, margin_end=6, margin_top=10, margin_bottom=6)
         sidebar_box.set_size_request(190, -1)
+        self.sidebar_box = sidebar_box
 
         tools_label = Gtk.Label(label=_("tools"), xalign=0.0)
         tools_label.add_css_class('title-4')
@@ -3478,6 +3511,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_prev_tab.connect('activate', self.on_prev_tab)
         self.add_action(action_prev_tab)
 
+        action_toggle_left_sidebar = Gio.SimpleAction.new_stateful(
+            'toggle_left_sidebar',
+            None,
+            GLib.Variant.new_boolean(getattr(self, '_left_sidebar_visible', True))
+        )
+        action_toggle_left_sidebar.connect('activate', lambda a, p: self.toggle_left_sidebar())
+        self.add_action(action_toggle_left_sidebar)
+
         action_toggle_annots = Gio.SimpleAction.new('toggle_annotations', None)
         action_toggle_annots.connect('activate', lambda a, p: self.toggle_annotations_sidebar())
         self.add_action(action_toggle_annots)
@@ -3540,6 +3581,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.preferences", ["<Control>comma"])
             app.set_accels_for_action("win.quick_guide", ["F1"])
             app.set_accels_for_action("win.toggle_annotations", ["F7"])
+            app.set_accels_for_action("win.toggle_left_sidebar", ["F9", "<Control>backslash"])
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
             app.set_accels_for_action("win.go_to_page", ["<Control>g"])
@@ -3627,6 +3669,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "sanitize_document",
             "ocr_document",
             "find",
+            "toggle_left_sidebar",
             "toggle_annotations",
             "close_tab",
         )
@@ -3641,6 +3684,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if tab_act:
                 tab_act.set_enabled(has_multiple_tabs)
 
+        if hasattr(self, 'toggle_left_sidebar_button') and self.toggle_left_sidebar_button:
+            self.toggle_left_sidebar_button.set_sensitive(has_doc)
         if hasattr(self, 'toggle_annotations_button') and self.toggle_annotations_button:
             self.toggle_annotations_button.set_sensitive(has_doc)
 
@@ -4173,6 +4218,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "sanitize_document",
             "ocr_document",
             "find",
+            "toggle_left_sidebar",
             "toggle_annotations",
             "close_tab",
             "print",
@@ -4180,6 +4226,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(False)
+        if hasattr(self, 'toggle_left_sidebar_button') and self.toggle_left_sidebar_button:
+            self.toggle_left_sidebar_button.set_sensitive(False)
         if hasattr(self, 'toggle_annotations_button') and self.toggle_annotations_button:
             self.toggle_annotations_button.set_sensitive(False)
         if hasattr(self, 'print_button') and self.print_button:
@@ -15072,6 +15120,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.toggle_annotations_sidebar()
             return True
 
+        if keyval == Gdk.KEY_F9 or (ctrl and keyval == Gdk.KEY_backslash):
+            if self.doc is not None:
+                self.toggle_left_sidebar()
+            return True
+
         if ctrl and keyval == Gdk.KEY_comma:
             self.on_preferences_activated()
             return True
@@ -17378,6 +17431,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 ("toggle_continuous_scroll", "menu_toggle_continuous_scroll", "win.toggle_continuous_scroll"),
                 ("toggle_eco_mode", "menu_toggle_eco_mode", "win.toggle_eco_mode"),
                 ("toggle_ocr_overlay", "menu_reveal_ocr_text", "win.toggle_ocr_overlay"),
+                ("toggle_left_sidebar", "menu_toggle_left_sidebar", "win.toggle_left_sidebar"),
                 ("toggle_annotations", "menu_toggle_annotations", "win.toggle_annotations"),
                 ("confirm_delete", "menu_confirm_delete", "win.confirm_delete"),
                 ("auto_switch_to_select", "prefs_auto_switch_select_title", "win.auto_switch_to_select"),
@@ -20453,6 +20507,158 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'status_label') and self.status_label:
             self.status_label.set_text(msg)
         return True
+
+    def _get_left_sidebar_settings_manager(self, settings_manager=None):
+        """Return the SettingsManager used for persisting left sidebar visibility and width."""
+        if settings_manager is not None:
+            return settings_manager
+        from .settings_manager import get_settings_manager
+        return getattr(self, "_settings_manager", None) or get_settings_manager()
+
+    def _on_toggle_left_sidebar_button_toggled(self, button):
+        """Handle user clicks on the HeaderBar left sidebar toggle button."""
+        if getattr(self, "_syncing_left_sidebar_toggle", False):
+            return
+        self.toggle_left_sidebar(button.get_active())
+
+    def _on_left_sidebar_paned_position_changed(self, paned, _pspec=None):
+        """Remember and debounce-save the user's preferred left sidebar width when dragged."""
+        if getattr(self, "_syncing_left_sidebar_toggle", False):
+            return
+        if not getattr(self, "_left_sidebar_visible", True):
+            return
+        sidebar = getattr(self, "sidebar_box", None)
+        if sidebar is None or not sidebar.get_visible():
+            return
+        from .settings_manager import LEFT_SIDEBAR_MAX_WIDTH, LEFT_SIDEBAR_MIN_WIDTH
+        pos = int(paned.get_position())
+        if pos < LEFT_SIDEBAR_MIN_WIDTH:
+            return
+        clamped = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, pos))
+        if clamped == getattr(self, "_left_sidebar_saved_width", None):
+            return
+        self._left_sidebar_saved_width = clamped
+        self._schedule_left_sidebar_width_save()
+
+    def _schedule_left_sidebar_width_save(self):
+        """Debounce saving left_sidebar_width to avoid excessive disk writes while dragging the paned handle."""
+        old_id = getattr(self, "_left_sidebar_width_save_timer_id", None)
+        if old_id is not None:
+            try:
+                GLib.source_remove(old_id)
+            except Exception:
+                pass
+            self._left_sidebar_width_save_timer_id = None
+
+        win_ref = weakref.ref(self)
+
+        def _commit_width():
+            win = win_ref()
+            if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                return False
+            win._left_sidebar_width_save_timer_id = None
+            mgr = win._get_left_sidebar_settings_manager()
+            mgr.set("left_sidebar_width", int(win._left_sidebar_saved_width))
+            return False
+
+        self._left_sidebar_width_save_timer_id = GLib.timeout_add(250, _commit_width)
+
+    def apply_left_sidebar_settings(self, settings_manager=None):
+        """Apply persisted left sidebar visibility and width from SettingsManager without re-saving."""
+        from .settings_manager import (
+            LEFT_SIDEBAR_DEFAULT_WIDTH,
+            LEFT_SIDEBAR_MAX_WIDTH,
+            LEFT_SIDEBAR_MIN_WIDTH,
+        )
+        mgr = self._get_left_sidebar_settings_manager(settings_manager=settings_manager)
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+        vis = bool(mgr.get("left_sidebar_visible", True))
+        try:
+            width = int(mgr.get("left_sidebar_width", LEFT_SIDEBAR_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            width = LEFT_SIDEBAR_DEFAULT_WIDTH
+        self._left_sidebar_saved_width = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, width))
+        return self.toggle_left_sidebar(vis, persist=False, capture_width=False)
+
+    def toggle_left_sidebar(
+        self,
+        visible: Optional[bool] = None,
+        persist: bool = True,
+        settings_manager=None,
+        capture_width: bool = True,
+    ):
+        """Toggle or explicitly set visibility of the left sidebar while preserving its paned width."""
+        sidebar = getattr(self, "sidebar_box", None)
+        if sidebar is None:
+            return False
+
+        from .settings_manager import (
+            LEFT_SIDEBAR_DEFAULT_WIDTH,
+            LEFT_SIDEBAR_MAX_WIDTH,
+            LEFT_SIDEBAR_MIN_WIDTH,
+        )
+
+        cur_vis = bool(sidebar.get_visible())
+        new_vis = (not cur_vis) if visible is None else bool(visible)
+
+        # Capture the current paned width before collapsing so reopening restores the exact position.
+        paned = getattr(self, "paned", None)
+        if capture_width and not new_vis and cur_vis and paned is not None:
+            try:
+                cur_pos = int(paned.get_position())
+                if cur_pos >= LEFT_SIDEBAR_MIN_WIDTH:
+                    self._left_sidebar_saved_width = max(
+                        LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, cur_pos)
+                    )
+            except Exception:
+                pass
+
+        saved_width = int(getattr(self, "_left_sidebar_saved_width", LEFT_SIDEBAR_DEFAULT_WIDTH))
+        saved_width = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, saved_width))
+        self._left_sidebar_saved_width = saved_width
+
+        self._syncing_left_sidebar_toggle = True
+        try:
+            self._left_sidebar_visible = new_vis
+            sidebar.set_visible(new_vis)
+            if new_vis and paned is not None:
+                paned.set_position(saved_width)
+                win_ref = weakref.ref(self)
+
+                def _restore_paned_pos():
+                    win = win_ref()
+                    if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                        return False
+                    if getattr(win, "_left_sidebar_visible", False) and getattr(win, "paned", None) is not None:
+                        win.paned.set_position(int(win._left_sidebar_saved_width))
+                    return False
+
+                GLib.idle_add(_restore_paned_pos)
+
+            btn = getattr(self, "toggle_left_sidebar_button", None)
+            if btn is not None and btn.get_active() != new_vis:
+                btn.set_active(new_vis)
+
+            act = self.lookup_action("toggle_left_sidebar") if hasattr(self, "lookup_action") else None
+            if act is not None and hasattr(act, "set_state"):
+                act.set_state(GLib.Variant.new_boolean(new_vis))
+        finally:
+            self._syncing_left_sidebar_toggle = False
+
+        if persist:
+            old_id = getattr(self, "_left_sidebar_width_save_timer_id", None)
+            if old_id is not None:
+                try:
+                    GLib.source_remove(old_id)
+                except Exception:
+                    pass
+                self._left_sidebar_width_save_timer_id = None
+            mgr = self._get_left_sidebar_settings_manager(settings_manager=settings_manager)
+            mgr.set("left_sidebar_visible", new_vis)
+            mgr.set("left_sidebar_width", saved_width)
+
+        return new_vis
 
     def toggle_annotations_sidebar(self, visible: Optional[bool] = None):
         """Toggle or explicitly set visibility of the annotations sidebar."""

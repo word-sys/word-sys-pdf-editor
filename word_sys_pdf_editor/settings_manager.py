@@ -250,6 +250,7 @@ HAMBURGER_INLINE_TOGGLE_KEYS: Tuple[str, ...] = (
     "toggle_continuous_scroll",
     "toggle_eco_mode",
     "toggle_ocr_overlay",
+    "toggle_left_sidebar",
     "toggle_annotations",
     "confirm_delete",
     "auto_switch_to_select",
@@ -275,6 +276,7 @@ HAMBURGER_ITEM_LABELS: Dict[str, str] = {
     "toggle_continuous_scroll": "menu_toggle_continuous_scroll",
     "toggle_eco_mode": "menu_toggle_eco_mode",
     "toggle_ocr_overlay": "menu_reveal_ocr_text",
+    "toggle_left_sidebar": "menu_toggle_left_sidebar",
     "toggle_annotations": "menu_toggle_annotations",
     "confirm_delete": "menu_confirm_delete",
     "auto_switch_to_select": "prefs_auto_switch_select_title",
@@ -326,6 +328,11 @@ def _detect_default_eco_mode() -> bool:
         return False
 
 
+LEFT_SIDEBAR_MIN_WIDTH: int = 160
+LEFT_SIDEBAR_MAX_WIDTH: int = 600
+LEFT_SIDEBAR_DEFAULT_WIDTH: int = 200
+
+
 def get_default_settings() -> Dict[str, Any]:
     """Return a fresh copy of the canonical default configuration dictionary."""
     return {
@@ -336,6 +343,8 @@ def get_default_settings() -> Dict[str, Any]:
         "is_eco_mode": _detect_default_eco_mode(),
         "auto_reload_modified_pdf": True,
         "show_ocr_overlay": False,
+        "left_sidebar_visible": True,
+        "left_sidebar_width": LEFT_SIDEBAR_DEFAULT_WIDTH,
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
         "hamburger_menu_preset": "standard",
@@ -399,9 +408,17 @@ def validate_setting_value(key: str, value: Any) -> Any:
         "is_eco_mode",
         "auto_reload_modified_pdf",
         "show_ocr_overlay",
+        "left_sidebar_visible",
         "synctex_enabled",
     }:
         return bool(value)
+
+    if key == "left_sidebar_width":
+        try:
+            ival = int(round(float(value)))
+            return max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, ival))
+        except (TypeError, ValueError):
+            return LEFT_SIDEBAR_DEFAULT_WIDTH
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():
