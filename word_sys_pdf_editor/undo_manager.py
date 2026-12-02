@@ -13,7 +13,7 @@ from gi.repository import Gtk
 from . import pdf_handler
 from .models import (
     EditableText, EditableShape, EditableStroke, EditableImage,
-    AcroFormField, MeasurementObject, StickyNoteObject,
+    AcroFormField, MeasurementObject, StickyNoteObject, TocEntry,
     SHARED_STATE_KEYS, snapshot_object_state,
 )
 from .i18n import _
@@ -2434,4 +2434,96 @@ class InsertCopiedPagesCommand(Command):
 
     def redo(self):
         return self.execute()
+
+
+class EditTocCommand(Command):
+    """Undoable command snapshotting before/after Table of Contents lists with live sidebar refresh."""
+
+    def __init__(
+        self,
+        window,
+        old_entries: List[TocEntry],
+        new_entries: List[TocEntry],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.old_entries: List[TocEntry] = [
+            e.clone() if isinstance(e, TocEntry) else TocEntry.from_dict(e)
+            for e in (old_entries or [])
+        ]
+        self.new_entries: List[TocEntry] = [
+            e.clone() if isinstance(e, TocEntry) else TocEntry.from_dict(e)
+            for e in (new_entries or [])
+        ]
+        self.description: str = description or "Edit Table of Contents"
+        self.pre_toc_modified: bool = bool(getattr(sess, "toc_modified", False)) if sess is not None else False
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _apply_entries(self, entries: List[TocEntry], toc_modified: bool, doc_modified: bool) -> bool:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        page_count = None
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                page_count = len(doc)
+            except Exception:
+                page_count = None
+
+        normalized = pdf_handler.validate_toc_hierarchy(entries, page_count=page_count)
+        if doc is not None and not getattr(doc, "is_closed", False):
+            ok, err = pdf_handler.apply_toc_entries(doc, normalized)
+            if not ok:
+                print(f"Warning: failed to apply TOC entries: {err}")
+                return False
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+
+        if sess is not None:
+            sess.toc_entries = [e.clone() for e in normalized]
+            sess.toc_modified = bool(toc_modified)
+            sess.is_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+
+        if self._is_session_active():
+            if hasattr(self.window, "document_modified"):
+                self.window.document_modified = bool(doc_modified)
+            if hasattr(self.window, "refresh_left_sidebar_panels"):
+                try:
+                    self.window.refresh_left_sidebar_panels(sess)
+                except Exception:
+                    pass
+            if hasattr(self.window, "_update_ui_state"):
+                try:
+                    self.window._update_ui_state()
+                except Exception:
+                    pass
+        return True
+
+    def execute(self):
+        return self._apply_entries(self.new_entries, toc_modified=True, doc_modified=True)
+
+    def undo(self):
+        return self._apply_entries(
+            self.old_entries,
+            toc_modified=self.pre_toc_modified,
+            doc_modified=self.pre_document_modified,
+        )
+
+    def redo(self):
+        return self.execute()
+
 

@@ -48,6 +48,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_view_mode_fast_path.py",
         "test_left_sidebar.py",
         "test_search_results_and_snippets.py",
+        "test_toc_bookmarks.py",
     ],
     "editing": [
         "test_text_editing_suite.py",

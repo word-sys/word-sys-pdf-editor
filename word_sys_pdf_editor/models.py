@@ -1796,6 +1796,65 @@ class PageObjectsCache(dict):
 
 
 @dataclass
+class TocEntry:
+    """Represents a single Table of Contents / Bookmark outline entry."""
+    level: int = 1
+    title: str = ""
+    page_number: int = 0
+    dest_y: Optional[float] = None
+    entry_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+    def __post_init__(self):
+        try:
+            self.level = max(1, int(self.level))
+        except (TypeError, ValueError):
+            self.level = 1
+        self.title = str(self.title) if self.title is not None else ""
+        try:
+            self.page_number = max(0, int(self.page_number))
+        except (TypeError, ValueError):
+            self.page_number = 0
+        if self.dest_y is not None:
+            try:
+                self.dest_y = float(self.dest_y)
+            except (TypeError, ValueError):
+                self.dest_y = None
+        if not self.entry_id:
+            self.entry_id = str(uuid.uuid4())
+
+    def clone(self) -> "TocEntry":
+        """Return an independent copy preserving entry_id."""
+        return TocEntry(
+            level=self.level,
+            title=self.title,
+            page_number=self.page_number,
+            dest_y=self.dest_y,
+            entry_id=self.entry_id,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize entry metadata into a JSON-compatible dictionary."""
+        return {
+            "level": self.level,
+            "title": self.title,
+            "page_number": self.page_number,
+            "dest_y": self.dest_y,
+            "entry_id": self.entry_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "TocEntry":
+        """Deserialize a TocEntry from a dictionary."""
+        return cls(
+            level=data.get("level", 1),
+            title=data.get("title", ""),
+            page_number=data.get("page_number", 0),
+            dest_y=data.get("dest_y", None),
+            entry_id=data.get("entry_id") or str(uuid.uuid4()),
+        )
+
+
+@dataclass
 class DocumentSession:
     """Encapsulates the state of an open PDF document session.
 
@@ -1880,6 +1939,10 @@ class DocumentSession:
     search_query: str = ""
     search_bar_open: bool = False
     toc_filter_query: str = ""
+
+    # Table of Contents / Bookmarks state
+    toc_entries: List[TocEntry] = field(default_factory=list)
+    toc_modified: bool = False
 
     # Security and Vault
     is_vault: bool = False

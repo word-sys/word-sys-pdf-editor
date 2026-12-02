@@ -8491,6 +8491,173 @@ def embed_ocr_text_layer(
     }
 
 
+def validate_toc_hierarchy(entries: List[Any], page_count: Optional[int] = None) -> List[Any]:
+    """Normalize a list of TocEntry items so they satisfy PyMuPDF's strict TOC hierarchy rules.
+
+    Guarantees:
+    - First item always has level == 1.
+    - Every item i > 0 satisfies 1 <= level[i] <= level[i - 1] + 1.
+    - page_number is 0-based and clamped to [0, page_count - 1] when page_count > 0.
+    - Preserves entry_id and dest_y on freshly cloned TocEntry instances.
+    """
+    from .models import TocEntry
+
+    if not entries:
+        return []
+
+    max_page = (int(page_count) - 1) if (page_count is not None and int(page_count) > 0) else None
+    normalized: List[TocEntry] = []
+    prev_level = 0
+
+    for raw in entries:
+        if isinstance(raw, TocEntry):
+            entry = raw.clone()
+        elif isinstance(raw, dict):
+            entry = TocEntry.from_dict(raw)
+        elif isinstance(raw, (list, tuple)) and len(raw) >= 3:
+            dest_y = None
+            if len(raw) >= 4 and isinstance(raw[3], dict):
+                to_pt = raw[3].get("to")
+                if to_pt is not None:
+                    try:
+                        dest_y = float(getattr(to_pt, "y", to_pt[1]))
+                    except Exception:
+                        dest_y = None
+            entry = TocEntry(
+                level=raw[0],
+                title=raw[1],
+                page_number=max(0, int(raw[2]) - 1),
+                dest_y=dest_y,
+            )
+        else:
+            continue
+
+        lvl = max(1, int(entry.level))
+        if prev_level == 0:
+            lvl = 1
+        elif lvl > prev_level + 1:
+            lvl = prev_level + 1
+        entry.level = lvl
+        prev_level = lvl
+
+        entry.title = " ".join(str(entry.title or "").splitlines()).strip()
+
+        pno = max(0, int(entry.page_number))
+        if max_page is not None:
+            pno = min(pno, max_page)
+        entry.page_number = pno
+
+        if entry.dest_y is not None:
+            try:
+                entry.dest_y = max(0.0, float(entry.dest_y))
+            except (TypeError, ValueError):
+                entry.dest_y = None
+
+        normalized.append(entry)
+
+    return normalized
+
+
+def extract_toc_entries(doc) -> List[Any]:
+    """Extract PDF Table of Contents / Bookmarks into a normalized list of TocEntry objects."""
+    from .models import TocEntry
+
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+
+    try:
+        page_count = len(doc)
+    except Exception:
+        page_count = 0
+
+    raw_toc = None
+    with get_doc_lock(doc):
+        try:
+            raw_toc = doc.get_toc(simple=False)
+        except Exception:
+            try:
+                raw_toc = doc.get_toc(simple=True)
+            except Exception:
+                raw_toc = []
+
+    if not raw_toc:
+        return []
+
+    extracted: List[TocEntry] = []
+    for item in raw_toc:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        lvl = item[0]
+        title = item[1]
+        raw_pno = item[2]
+        try:
+            pno_0 = max(0, int(raw_pno) - 1)
+        except (TypeError, ValueError):
+            pno_0 = 0
+        if page_count > 0:
+            pno_0 = min(pno_0, page_count - 1)
+
+        dest_y = None
+        if len(item) >= 4 and isinstance(item[3], dict):
+            to_pt = item[3].get("to")
+            if to_pt is not None:
+                try:
+                    dest_y = float(getattr(to_pt, "y", to_pt[1]))
+                except Exception:
+                    dest_y = None
+
+        extracted.append(
+            TocEntry(
+                level=lvl,
+                title=str(title or ""),
+                page_number=pno_0,
+                dest_y=dest_y,
+            )
+        )
+
+    return validate_toc_hierarchy(extracted, page_count=page_count if page_count > 0 else None)
+
+
+def apply_toc_entries(doc, entries: List[Any]) -> Tuple[bool, Optional[str]]:
+    """Apply a list of TocEntry items to an open PyMuPDF document via doc.set_toc()."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No open document."
+
+    try:
+        page_count = len(doc)
+    except Exception:
+        page_count = 0
+
+    normalized = validate_toc_hierarchy(entries or [], page_count=page_count if page_count > 0 else None)
+
+    raw_toc: List[List[Any]] = []
+    for entry in normalized:
+        pno_1 = entry.page_number + 1
+        if entry.dest_y is not None:
+            dest = {
+                "kind": fitz.LINK_GOTO,
+                "page": entry.page_number,
+                "to": fitz.Point(0.0, max(0.0, float(entry.dest_y))),
+                "zoom": 0.0,
+            }
+            raw_toc.append([entry.level, entry.title, pno_1, dest])
+        else:
+            raw_toc.append([entry.level, entry.title, pno_1])
+
+    with get_doc_lock(doc):
+        try:
+            doc.set_toc(raw_toc)
+            try:
+                doc._is_modified = True
+            except Exception:
+                pass
+        except Exception as err:
+            return False, str(err)
+
+    invalidate_worker_doc_handles(doc=doc)
+    return True, None
+
+
 def __getattr__(name: str):
     """Lazily resolve export conversion modules on demand."""
     if name in ("anyconvert", "ConversionMode"):

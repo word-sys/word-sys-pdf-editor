@@ -4482,6 +4482,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if notes_data:
                 sess.sticky_notes = notes_data
 
+            sess.toc_entries = pdf_handler.extract_toc_entries(doc)
+            sess.toc_modified = False
+
             if getattr(sess, 'is_repaired_file', False):
                 print(_("dbg_repaired_while_opening"))
             # Check digital signatures asynchronously so document open never blocks
@@ -6329,6 +6332,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if all_meas_dicts:
                 pdf_handler.embed_measurements(self.doc, all_meas_dicts)
             pdf_handler.sync_sticky_notes(self.doc, getattr(target_sess, 'sticky_notes', {}))
+            if getattr(target_sess, 'toc_modified', False):
+                pdf_handler.apply_toc_entries(self.doc, getattr(target_sess, 'toc_entries', []))
             if getattr(target_sess, 'redaction_marks', None):
                 self.apply_all_redactions(prompt_warning=False)
             if hasattr(target_sess, 'pdf_password'):
@@ -6361,6 +6366,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.document_modified = False 
                 if target_sess:
                     target_sess.is_modified = False
+                    target_sess.toc_modified = False
                     target_sess.external_change_pending = False
                     target_sess.pdf_path = save_path
                     target_sess.original_file_path = save_path
@@ -17947,6 +17953,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 sess.editable_images.clear()
                 sess.editable_strokes.clear()
                 sess.form_fields.clear()
+                sess.toc_entries = []
+                sess.toc_modified = False
                 if sess.undo_manager:
                     sess.undo_manager.clear()
 
@@ -21022,7 +21030,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             bm_lbl = getattr(self, "bookmarks_placeholder_label", None)
             if bm_lbl is not None:
                 toc_count = 0
-                if doc is not None and not getattr(doc, "is_closed", False):
+                if sess is not None and (getattr(sess, "toc_modified", False) or getattr(sess, "toc_entries", None)):
+                    toc_count = len(sess.toc_entries)
+                elif doc is not None and not getattr(doc, "is_closed", False):
                     try:
                         toc_entries = doc.get_toc(simple=True) if hasattr(doc, "get_toc") else []
                         toc_count = len(toc_entries) if toc_entries else 0
@@ -21053,6 +21063,36 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             finder_btn = getattr(self, "sidebar_open_finder_btn", None)
             if finder_btn is not None:
                 finder_btn.set_sensitive(doc is not None)
+
+    def apply_toc_edit(self, new_entries, description: Optional[str] = None, session=None) -> bool:
+        """Apply a TOC edit through EditTocCommand for full Undo/Redo support and live sidebar refresh."""
+        from .undo_manager import EditTocCommand
+
+        sess = session if session is not None else getattr(self, "_active_session", None)
+        doc = getattr(sess, "doc", None) if sess is not None else getattr(self, "doc", None)
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+
+        if sess is not None:
+            if not sess.toc_entries and not sess.toc_modified:
+                sess.toc_entries = pdf_handler.extract_toc_entries(doc)
+            old_entries = [e.clone() for e in sess.toc_entries]
+        else:
+            old_entries = pdf_handler.extract_toc_entries(doc)
+
+        cmd = EditTocCommand(
+            self,
+            old_entries=old_entries,
+            new_entries=list(new_entries or []),
+            description=description,
+            session=sess,
+        )
+        ok = cmd.execute()
+        if ok:
+            um = getattr(sess, "undo_manager", None) if sess is not None else getattr(self, "undo_manager", None)
+            if um is not None and hasattr(um, "add_command"):
+                um.add_command(cmd)
+        return bool(ok)
 
     def toggle_annotations_sidebar(self, visible: Optional[bool] = None):
         """Toggle or explicitly set visibility of the annotations sidebar."""
