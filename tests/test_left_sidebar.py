@@ -72,9 +72,21 @@ class TestLeftSidebarSettingsAndLocalization(unittest.TestCase):
     def test_all_seven_languages_have_left_sidebar_strings(self):
         """All 7 supported locales define non-empty translations for left sidebar UI strings."""
         langs = ("en", "tr", "fr", "de", "es", "it", "ru")
+        keys = (
+            "toggle_left_sidebar_tip",
+            "menu_toggle_left_sidebar",
+            "sidebar_tab_pages",
+            "sidebar_tab_bookmarks",
+            "sidebar_tab_search",
+            "sidebar_bookmarks_empty",
+            "sidebar_bookmarks_count",
+            "sidebar_search_empty",
+            "sidebar_search_query_status",
+            "sidebar_open_finder_btn",
+        )
         for lang in langs:
             table = i18n._STRINGS.get(lang, {})
-            for key in ("toggle_left_sidebar_tip", "menu_toggle_left_sidebar"):
+            for key in keys:
                 val = table.get(key, "")
                 self.assertTrue(
                     isinstance(val, str) and len(val.strip()) > 0,
@@ -224,6 +236,164 @@ class TestCollapsibleLeftSidebarWindow(unittest.TestCase):
             finally:
                 win.doc = None
                 doc.close()
+                win.destroy()
+
+    def test_unified_left_sidebar_view_stack_and_switcher_buttons(self):
+        """Unified left sidebar hosts Pages, Bookmarks, and Search in Adw.ViewStack synced with icon buttons."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            _app, win, _mgr = self._make_window(cfg_path, "org.word_sys.test_left_sidebar_switcher")
+            try:
+                self.assertIsInstance(win.left_sidebar_stack, Adw.ViewStack)
+                expected_icons = {
+                    "pages": "view-grid-symbolic",
+                    "bookmarks": "user-bookmarks-symbolic",
+                    "search": "system-search-symbolic",
+                }
+                for key, icon_name in expected_icons.items():
+                    page = win.left_sidebar_stack.get_page(win.left_sidebar_stack.get_child_by_name(key))
+                    self.assertIsNotNone(page)
+                    self.assertEqual(page.get_icon_name(), icon_name)
+                    btn = win.left_sidebar_tab_buttons[key]
+                    self.assertEqual(btn.get_icon_name(), icon_name)
+                    self.assertTrue(bool(btn.get_tooltip_text()))
+
+                # Default tab is 'pages' with existing thumbnails widget mounted inside
+                self.assertEqual(win.get_left_sidebar_tab(), "pages")
+                self.assertTrue(win.left_sidebar_tab_buttons["pages"].get_active())
+                self.assertIs(win.thumbnails_scroll.get_parent(), win.left_sidebar_pages_panel)
+
+                # Clicking Bookmarks button switches ViewStack and deactivates Pages button
+                win.left_sidebar_tab_buttons["bookmarks"].set_active(True)
+                self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
+                self.assertFalse(win.left_sidebar_tab_buttons["pages"].get_active())
+                self.assertTrue(win.left_sidebar_tab_buttons["bookmarks"].get_active())
+
+                # Attempting to untoggle the active tab keeps it selected (radio behavior)
+                win.left_sidebar_tab_buttons["bookmarks"].set_active(False)
+                self.assertTrue(win.left_sidebar_tab_buttons["bookmarks"].get_active())
+                self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
+
+                # Direct Adw.ViewStack switch keeps icon buttons synchronized
+                win.left_sidebar_stack.set_visible_child_name("search")
+                self.assertTrue(win.left_sidebar_tab_buttons["search"].get_active())
+                self.assertFalse(win.left_sidebar_tab_buttons["bookmarks"].get_active())
+
+                # reveal_sidebar=True expands a collapsed left sidebar when switching tabs
+                win.toggle_left_sidebar(False, persist=False)
+                self.assertFalse(win.sidebar_box.get_visible())
+                win.set_left_sidebar_tab("pages", reveal_sidebar=True)
+                self.assertTrue(win.sidebar_box.get_visible())
+                self.assertEqual(win.get_left_sidebar_tab(), "pages")
+            finally:
+                win.destroy()
+
+    def test_switching_tabs_preserves_per_session_sidebar_and_search_state(self):
+        """Switching between open document tabs preserves per-session sidebar tab, TOC summary, and search query."""
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            _app, win, _mgr = self._make_window(cfg_path, "org.word_sys.test_left_sidebar_sessions")
+            win._force_sync_search = True
+
+            doc_a = fitz.open()
+            p_a1 = doc_a.new_page(width=400, height=500)
+            p_a1.insert_text((50, 80), "Alpha content on page one")
+            p_a2 = doc_a.new_page(width=400, height=500)
+            p_a2.insert_text((50, 80), "Second page Alpha again")
+            doc_a.set_toc([[1, "Intro", 1], [1, "Details", 2]])
+
+            doc_b = fitz.open()
+            p_b1 = doc_b.new_page(width=400, height=500)
+            p_b1.insert_text((50, 80), "Beta document without bookmarks")
+
+            sess_a = DocumentSession(doc=doc_a, pdf_path="/tmp/doc_a.pdf", undo_manager=UndoManager(win))
+            sess_b = DocumentSession(doc=doc_b, pdf_path="/tmp/doc_b.pdf", undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess_a)
+                win.set_left_sidebar_tab("bookmarks")
+                win.search_bar.set_search_mode(True)
+                win.search_entry.set_text("Alpha")
+                win._on_search_query_changed(win.search_entry, immediate=True)
+
+                self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
+                self.assertIn("2", win.bookmarks_placeholder_label.get_text())
+                self.assertEqual(len(win.search_engine.matches), 2)
+
+                # Switch to Session B -> defaults to 'pages', search bar closes, bookmarks shows empty state
+                win.set_active_session(sess_b)
+                self.assertEqual(win.get_left_sidebar_tab(), "pages")
+                self.assertFalse(win.search_bar.get_search_mode())
+                self.assertEqual(len(win.search_engine.matches), 0)
+                self.assertEqual(win.bookmarks_placeholder_label.get_text(), i18n._("sidebar_bookmarks_empty"))
+
+                # Set Session B to 'search' tab
+                win.set_left_sidebar_tab("search")
+                self.assertEqual(sess_b.left_sidebar_tab, "search")
+
+                # Switch back to Session A -> restores 'bookmarks' tab, 2 bookmarks, and active 'Alpha' search!
+                win.set_active_session(sess_a)
+                self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
+                self.assertIn("2", win.bookmarks_placeholder_label.get_text())
+                self.assertTrue(win.search_bar.get_search_mode())
+                self.assertEqual(win.search_entry.get_text(), "Alpha")
+                self.assertEqual(len(win.search_engine.matches), 2)
+
+                # Switch back to Session B -> restores 'search' tab cleanly
+                win.set_active_session(sess_b)
+                self.assertEqual(win.get_left_sidebar_tab(), "search")
+                self.assertFalse(win.search_bar.get_search_mode())
+            finally:
+                win.doc = None
+                sess_a.close()
+                sess_b.close()
+                win.destroy()
+
+    def test_mounted_bookmarks_and_search_widgets_refresh_on_session_switch(self):
+        """Custom widgets mounted in Bookmarks and Search slots receive refresh calls when tabs change."""
+        from gi.repository import Gtk
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+
+        class _RefreshTrackingPanel(Gtk.Box):
+            def __init__(self):
+                super().__init__()
+                self.refreshed_sessions = []
+
+            def refresh(self, session=None):
+                self.refreshed_sessions.append(session)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            _app, win, _mgr = self._make_window(cfg_path, "org.word_sys.test_left_sidebar_mount")
+            doc_1 = fitz.open()
+            doc_1.new_page(width=300, height=400)
+            doc_2 = fitz.open()
+            doc_2.new_page(width=300, height=400)
+            s1 = DocumentSession(doc=doc_1, pdf_path="/tmp/one.pdf", undo_manager=UndoManager(win))
+            s2 = DocumentSession(doc=doc_2, pdf_path="/tmp/two.pdf", undo_manager=UndoManager(win))
+            try:
+                bm_panel = _RefreshTrackingPanel()
+                sr_panel = _RefreshTrackingPanel()
+                win.set_bookmarks_panel_widget(bm_panel)
+                win.set_search_results_panel_widget(sr_panel)
+
+                self.assertIs(win.bookmarks_panel_container.get_child(), bm_panel)
+                self.assertIs(win.search_results_panel_container.get_child(), sr_panel)
+
+                win.set_active_session(s1)
+                win.set_active_session(s2)
+
+                self.assertIn(s1, bm_panel.refreshed_sessions)
+                self.assertIn(s2, bm_panel.refreshed_sessions)
+                self.assertIn(s1, sr_panel.refreshed_sessions)
+                self.assertIn(s2, sr_panel.refreshed_sessions)
+            finally:
+                win.doc = None
+                s1.close()
+                s2.close()
                 win.destroy()
 
 

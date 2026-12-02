@@ -676,6 +676,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     EDIT_OBJECTS_DEBOUNCE_MS = 150
     FAST_SCROLL_DPI_CAP = 72.0
     FAST_SCROLL_HUGE_PAGE_DPI_CAP = 50.0
+    LEFT_SIDEBAR_TABS = ("pages", "bookmarks", "search")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -692,9 +693,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._deferred_thumbnail_pages = set()
         self._fast_scroll_needs_crisp_refinement = False
         self._syncing_left_sidebar_toggle = False
+        self._syncing_left_sidebar_tab = False
+        self._restoring_session_search = False
         self._left_sidebar_width_save_timer_id = None
         self._left_sidebar_visible = True
         self._left_sidebar_saved_width = 200
+        self.toc_sidebar = None
+        self.search_results_sidebar = None
 
         saved_view_mode = get_setting("view_mode", "single")
         is_cont = (saved_view_mode == "continuous")
@@ -1269,6 +1274,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         self._is_switching_tabs = False
             return
 
+        if self._active_session:
+            try:
+                self._active_session.left_sidebar_tab = self.get_left_sidebar_tab()
+                if hasattr(self, 'search_bar') and self.search_bar is not None:
+                    self._active_session.search_bar_open = bool(self.search_bar.get_search_mode())
+                if hasattr(self, 'search_entry') and self.search_entry is not None:
+                    self._active_session.search_query = self.search_entry.get_text() or ""
+            except Exception:
+                pass
+
         if self._active_session and self._active_session.doc:
             try:
                 self.commit_pending_format_change()
@@ -1398,13 +1413,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             )
             if hasattr(self, '_update_external_reload_banner'):
                 self._update_external_reload_banner(session)
-            if hasattr(self, 'search_bar') and self.search_bar and self.search_bar.get_search_mode():
-                self._on_search_query_changed(self.search_entry)
-            elif hasattr(self, 'search_engine'):
-                self.search_engine.clear()
+            self._restore_session_search_state(session)
         else:
-            if hasattr(self, 'search_engine'):
-                self.search_engine.clear()
+            self._restore_session_search_state(session)
             self._update_signature_banner(None)
             if hasattr(self, '_update_external_reload_banner'):
                 self._update_external_reload_banner(None)
@@ -1424,6 +1435,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         self._update_tab_title(session)
         self._update_ui_state()
+        if hasattr(self, 'set_left_sidebar_tab') and getattr(self, 'left_sidebar_stack', None) is not None:
+            saved_tab = getattr(session, 'left_sidebar_tab', 'pages') or 'pages'
+            self.set_left_sidebar_tab(saved_tab, reveal_sidebar=False)
+        if hasattr(self, 'refresh_left_sidebar_panels'):
+            self.refresh_left_sidebar_panels(session)
         if hasattr(self, 'refresh_annotations_list'):
             self.refresh_annotations_list()
         if hasattr(self, '_update_text_format_controls'):
@@ -2568,9 +2584,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         sidebar_box.set_size_request(190, -1)
         self.sidebar_box = sidebar_box
 
+        self.tools_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         tools_label = Gtk.Label(label=_("tools"), xalign=0.0)
         tools_label.add_css_class('title-4')
-        sidebar_box.append(tools_label)
+        self.tools_section.append(tools_label)
 
         tools_grid = Gtk.Grid(
             row_spacing=6, 
@@ -2665,10 +2682,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         }
         self.rebuild_tools_grid()
         
-        sidebar_box.append(tools_grid)
+        self.tools_section.append(tools_grid)
+        sidebar_box.append(self.tools_section)
 
         sidebar_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, margin_top=6, margin_bottom=6))
 
+        # Unified Left Sidebar Navigation Hub (Pages / Bookmarks / Search)
+        self.left_sidebar_nav_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+
+        self.left_sidebar_switcher_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            homogeneous=True,
+        )
+        self.left_sidebar_switcher_box.add_css_class("linked")
+        self.left_sidebar_tab_buttons = {}
+        tab_specs = (
+            ("pages", "view-grid-symbolic", _("sidebar_tab_pages")),
+            ("bookmarks", "user-bookmarks-symbolic", _("sidebar_tab_bookmarks")),
+            ("search", "system-search-symbolic", _("sidebar_tab_search")),
+        )
+        self._syncing_left_sidebar_tab = True
+        try:
+            for tab_key, icon_name, tab_title in tab_specs:
+                btn = Gtk.ToggleButton(icon_name=icon_name)
+                btn.set_tooltip_text(tab_title)
+                btn.set_hexpand(True)
+                btn.set_active(tab_key == "pages")
+                btn.connect("toggled", self._on_left_sidebar_tab_button_toggled, tab_key)
+                self.left_sidebar_switcher_box.append(btn)
+                self.left_sidebar_tab_buttons[tab_key] = btn
+        finally:
+            self._syncing_left_sidebar_tab = False
+        self.left_sidebar_nav_box.append(self.left_sidebar_switcher_box)
+
+        self.left_sidebar_stack = Adw.ViewStack(vexpand=True)
+        self.left_sidebar_nav_box.append(self.left_sidebar_stack)
+
+        # Panel 1: Pages (existing thumbnails list with drag-and-drop & context menu)
+        self.left_sidebar_pages_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
         pages_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         thumbnails_label = Gtk.Label(label=_("pages_label"), xalign=0.0, hexpand=True)
         thumbnails_label.add_css_class('title-4')
@@ -2692,7 +2743,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.delete_page_button.add_css_class('flat')
         pages_header.append(self.delete_page_button)
 
-        sidebar_box.append(pages_header)
+        self.left_sidebar_pages_panel.append(pages_header)
 
         factory = PageThumbnailFactory(editor_window=self)
         self.thumbnail_selection_model = Gtk.SingleSelection(model=self.pages_model)
@@ -2706,7 +2757,84 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.thumbnails_scroll = Gtk.ScrolledWindow(vexpand=True)
         self.thumbnails_scroll.set_child(self.thumbnails_list)
         self.thumbnails_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sidebar_box.append(self.thumbnails_scroll)
+        self.left_sidebar_pages_panel.append(self.thumbnails_scroll)
+
+        pages_stack_page = self.left_sidebar_stack.add_titled(
+            self.left_sidebar_pages_panel, "pages", _("sidebar_tab_pages")
+        )
+        pages_stack_page.set_icon_name("view-grid-symbolic")
+
+        # Panel 2: Bookmarks / TOC (mount slot for TocSidebar in Phase 4)
+        self.left_sidebar_bookmarks_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self.bookmarks_header_label = Gtk.Label(label=_("sidebar_tab_bookmarks"), xalign=0.0)
+        self.bookmarks_header_label.add_css_class('title-4')
+        self.left_sidebar_bookmarks_panel.append(self.bookmarks_header_label)
+
+        self.bookmarks_panel_container = Adw.Bin(vexpand=True, hexpand=True)
+        bookmarks_placeholder_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=8,
+            valign=Gtk.Align.CENTER,
+            margin_start=8,
+            margin_end=8,
+            margin_top=12,
+            margin_bottom=12,
+        )
+        self.bookmarks_placeholder_label = Gtk.Label(
+            label=_("sidebar_bookmarks_empty"),
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+        )
+        self.bookmarks_placeholder_label.add_css_class("dim-label")
+        bookmarks_placeholder_box.append(self.bookmarks_placeholder_label)
+        self.bookmarks_panel_container.set_child(bookmarks_placeholder_box)
+        self.left_sidebar_bookmarks_panel.append(self.bookmarks_panel_container)
+
+        bookmarks_stack_page = self.left_sidebar_stack.add_titled(
+            self.left_sidebar_bookmarks_panel, "bookmarks", _("sidebar_tab_bookmarks")
+        )
+        bookmarks_stack_page.set_icon_name("user-bookmarks-symbolic")
+
+        # Panel 3: Search Results (mount slot for SearchResultsSidebar in Phase 3)
+        self.left_sidebar_search_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self.search_results_header_label = Gtk.Label(label=_("sidebar_tab_search"), xalign=0.0)
+        self.search_results_header_label.add_css_class('title-4')
+        self.left_sidebar_search_panel.append(self.search_results_header_label)
+
+        self.search_results_panel_container = Adw.Bin(vexpand=True, hexpand=True)
+        search_placeholder_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            valign=Gtk.Align.CENTER,
+            margin_start=8,
+            margin_end=8,
+            margin_top=12,
+            margin_bottom=12,
+        )
+        self.search_results_placeholder_label = Gtk.Label(
+            label=_("sidebar_search_empty"),
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+        )
+        self.search_results_placeholder_label.add_css_class("dim-label")
+        search_placeholder_box.append(self.search_results_placeholder_label)
+
+        self.sidebar_open_finder_btn = Gtk.Button(label=_("sidebar_open_finder_btn"))
+        self.sidebar_open_finder_btn.set_halign(Gtk.Align.CENTER)
+        self.sidebar_open_finder_btn.connect("clicked", lambda _b: self.toggle_search_bar())
+        search_placeholder_box.append(self.sidebar_open_finder_btn)
+        self.search_results_panel_container.set_child(search_placeholder_box)
+        self.left_sidebar_search_panel.append(self.search_results_panel_container)
+
+        search_stack_page = self.left_sidebar_stack.add_titled(
+            self.left_sidebar_search_panel, "search", _("sidebar_tab_search")
+        )
+        search_stack_page.set_icon_name("system-search-symbolic")
+
+        self.left_sidebar_stack.set_visible_child_name("pages")
+        self.left_sidebar_stack.connect("notify::visible-child-name", self._on_left_sidebar_stack_changed)
+
+        sidebar_box.append(self.left_sidebar_nav_box)
 
         self.paned.set_start_child(sidebar_box)
 
@@ -4376,6 +4504,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, 'annotations_sidebar') and self.annotations_sidebar.get_visible():
                 self.annotations_sidebar.refresh()
             self._load_thumbnails(sess)
+            if hasattr(self, 'refresh_left_sidebar_panels'):
+                self.refresh_left_sidebar_panels(sess)
 
             # Discover and load SyncTeX index for this document and apply any deferred forward search
             self._load_synctex_for_session(sess)
@@ -12108,18 +12238,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.search_redact_box.set_visible(False)
         if hasattr(self, 'search_engine') and self.search_engine:
             self.search_engine.clear()
+        if (
+            getattr(self, '_active_session', None) is not None
+            and getattr(self, '_restoring_session_search', False) is not True
+        ):
+            self._active_session.search_bar_open = False
+            self._active_session.search_query = ""
         if hasattr(self, 'search_match_label') and self.search_match_label:
             self.search_match_label.set_text(_("search_no_results"))
         if hasattr(self, 'btn_search_redact_current') and self.btn_search_redact_current:
             self.btn_search_redact_current.set_sensitive(False)
         if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
             self.btn_search_redact_all.set_sensitive(False)
+        if hasattr(self, 'refresh_left_sidebar_panels'):
+            self.refresh_left_sidebar_panels()
         if hasattr(self, 'pdf_view') and self.pdf_view:
             self.pdf_view.queue_draw()
             self.pdf_view.grab_focus()
 
     def _on_search_button_toggled(self, button):
         """Handle header bar search toggle button clicks."""
+        if getattr(self, '_restoring_session_search', False) is True:
+            return
         if not hasattr(self, 'search_bar') or not self.search_bar:
             return
         is_active = button.get_active()
@@ -12131,6 +12271,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _on_search_query_changed(self, entry, immediate: bool = False):
         """Handle search query string modifications with smooth 150ms debouncing."""
+        if getattr(self, '_restoring_session_search', False) is True:
+            return
+        if not immediate and hasattr(self, 'search_bar') and self.search_bar and not self.search_bar.get_search_mode():
+            return
         if hasattr(self, '_search_debounce_source') and self._search_debounce_source:
             GLib.source_remove(self._search_debounce_source)
             self._search_debounce_source = None
@@ -12142,11 +12286,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _execute_search_query_from_timer(self, entry):
         self._search_debounce_source = None
+        if hasattr(self, 'search_bar') and self.search_bar and not self.search_bar.get_search_mode():
+            return GLib.SOURCE_REMOVE
         self._execute_search_query(entry)
         return GLib.SOURCE_REMOVE
 
     def _execute_search_query(self, entry):
         query = entry.get_text() if entry else ""
+        if getattr(self, '_active_session', None) is not None:
+            self._active_session.search_query = query
+            if hasattr(self, 'search_bar') and self.search_bar is not None:
+                self._active_session.search_bar_open = bool(self.search_bar.get_search_mode())
         case_sensitive = self.search_case_btn.get_active() if hasattr(self, 'search_case_btn') and self.search_case_btn else False
         whole_word = self.search_whole_word_btn.get_active() if hasattr(self, 'search_case_btn') and self.search_whole_word_btn else False
         if not self.doc or not query.strip():
@@ -12159,6 +12309,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.btn_search_redact_current.set_sensitive(False)
             if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
                 self.btn_search_redact_all.set_sensitive(False)
+            if hasattr(self, 'refresh_left_sidebar_panels'):
+                self.refresh_left_sidebar_panels()
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
             return
@@ -12213,6 +12365,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.btn_search_redact_current.set_sensitive(False)
                 if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
                     self.btn_search_redact_all.set_sensitive(False)
+            if hasattr(self, 'refresh_left_sidebar_panels'):
+                self.refresh_left_sidebar_panels()
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
 
@@ -17777,6 +17931,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
                 self._load_thumbnails(sess)
                 self._load_page(0, reload_objects=True)
+                if hasattr(self, 'refresh_left_sidebar_panels'):
+                    self.refresh_left_sidebar_panels(sess)
                 self.status_label.set_text(_("status_new_doc_created"))
                 self._update_ui_state()
 
@@ -20659,6 +20815,190 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             mgr.set("left_sidebar_width", saved_width)
 
         return new_vis
+
+    def _on_left_sidebar_tab_button_toggled(self, button, tab_name: str):
+        """Switch the unified left sidebar Adw.ViewStack when a switcher icon button is toggled."""
+        if getattr(self, "_syncing_left_sidebar_tab", False):
+            return
+        if button.get_active():
+            self.set_left_sidebar_tab(tab_name, reveal_sidebar=False)
+        elif self.get_left_sidebar_tab() == tab_name:
+            self._syncing_left_sidebar_tab = True
+            try:
+                button.set_active(True)
+            finally:
+                self._syncing_left_sidebar_tab = False
+
+    def _on_left_sidebar_stack_changed(self, stack, _pspec=None):
+        """Keep switcher buttons and active session synced when the Adw.ViewStack page changes."""
+        if getattr(self, "_syncing_left_sidebar_tab", False):
+            return
+        cur_tab = self.get_left_sidebar_tab()
+        self._sync_left_sidebar_tab_buttons(cur_tab)
+        if getattr(self, "_active_session", None) is not None:
+            self._active_session.left_sidebar_tab = cur_tab
+        self.refresh_left_sidebar_panels()
+
+    def _sync_left_sidebar_tab_buttons(self, active_tab: str):
+        """Ensure exactly the active left sidebar switcher button is toggled on."""
+        buttons = getattr(self, "left_sidebar_tab_buttons", None)
+        if not isinstance(buttons, dict):
+            return
+        self._syncing_left_sidebar_tab = True
+        try:
+            for key, btn in buttons.items():
+                want = (key == active_tab)
+                if btn is not None and btn.get_active() != want:
+                    btn.set_active(want)
+        finally:
+            self._syncing_left_sidebar_tab = False
+
+    def get_left_sidebar_tab(self) -> str:
+        """Return the currently active unified left sidebar tab name ('pages', 'bookmarks', or 'search')."""
+        stack = getattr(self, "left_sidebar_stack", None)
+        if stack is not None:
+            name = stack.get_visible_child_name()
+            if name in self.LEFT_SIDEBAR_TABS:
+                return name
+        sess = getattr(self, "_active_session", None)
+        if sess is not None:
+            saved = getattr(sess, "left_sidebar_tab", "pages")
+            if saved in self.LEFT_SIDEBAR_TABS:
+                return saved
+        return "pages"
+
+    def set_left_sidebar_tab(self, tab_name: str, reveal_sidebar: bool = False) -> str:
+        """Switch the unified left sidebar stack to 'pages', 'bookmarks', or 'search'."""
+        target = tab_name if tab_name in self.LEFT_SIDEBAR_TABS else "pages"
+        stack = getattr(self, "left_sidebar_stack", None)
+        self._syncing_left_sidebar_tab = True
+        try:
+            if stack is not None and stack.get_visible_child_name() != target:
+                stack.set_visible_child_name(target)
+        finally:
+            self._syncing_left_sidebar_tab = False
+
+        self._sync_left_sidebar_tab_buttons(target)
+        if getattr(self, "_active_session", None) is not None:
+            self._active_session.left_sidebar_tab = target
+        if reveal_sidebar and not getattr(self, "_left_sidebar_visible", True):
+            self.toggle_left_sidebar(True)
+        self.refresh_left_sidebar_panels()
+        return target
+
+    def set_bookmarks_panel_widget(self, widget):
+        """Mount a dedicated Bookmarks/TOC widget inside the unified left sidebar Bookmarks tab."""
+        self.toc_sidebar = widget
+        container = getattr(self, "bookmarks_panel_container", None)
+        if container is not None:
+            container.set_child(widget)
+        hdr = getattr(self, "bookmarks_header_label", None)
+        if hdr is not None:
+            hdr.set_visible(widget is None)
+
+    def set_search_results_panel_widget(self, widget):
+        """Mount a dedicated Search Results widget inside the unified left sidebar Search tab."""
+        self.search_results_sidebar = widget
+        container = getattr(self, "search_results_panel_container", None)
+        if container is not None:
+            container.set_child(widget)
+        hdr = getattr(self, "search_results_header_label", None)
+        if hdr is not None:
+            hdr.set_visible(widget is None)
+
+    def _restore_session_search_state(self, session):
+        """Restore per-session Finder bar visibility and query cleanly without leaking state across tabs."""
+        if hasattr(self, "_search_debounce_source") and self._search_debounce_source:
+            try:
+                GLib.source_remove(self._search_debounce_source)
+            except Exception:
+                pass
+            self._search_debounce_source = None
+
+        search_bar = getattr(self, "search_bar", None)
+        search_entry = getattr(self, "search_entry", None)
+        search_btn = getattr(self, "search_button", None)
+        search_engine = getattr(self, "search_engine", None)
+
+        has_doc = session is not None and getattr(session, "doc", None) is not None
+        want_open = bool(has_doc and getattr(session, "search_bar_open", False))
+        saved_query = (getattr(session, "search_query", "") or "") if session is not None else ""
+
+        self._restoring_session_search = True
+        try:
+            if search_engine is not None:
+                try:
+                    search_engine.cancel_async_search()
+                except Exception:
+                    pass
+                search_engine.clear()
+
+            if search_bar is not None and bool(search_bar.get_search_mode()) != want_open:
+                search_bar.set_search_mode(want_open)
+            if search_btn is not None and bool(search_btn.get_active()) != want_open:
+                search_btn.set_active(want_open)
+            if search_entry is not None and (search_entry.get_text() or "") != saved_query:
+                search_entry.set_text(saved_query)
+            if not want_open:
+                if hasattr(self, "search_match_label") and self.search_match_label:
+                    self.search_match_label.set_text(_("search_no_results"))
+                if hasattr(self, "btn_search_redact_current") and self.btn_search_redact_current:
+                    self.btn_search_redact_current.set_sensitive(False)
+                if hasattr(self, "btn_search_redact_all") and self.btn_search_redact_all:
+                    self.btn_search_redact_all.set_sensitive(False)
+        finally:
+            self._restoring_session_search = False
+
+        if want_open and saved_query.strip() and search_entry is not None:
+            self._on_search_query_changed(search_entry, immediate=True)
+
+    def refresh_left_sidebar_panels(self, session=None):
+        """Refresh Pages, Bookmarks, and Search sidebar panels to match the active document session."""
+        sess = session if session is not None else getattr(self, "_active_session", None)
+        doc = getattr(sess, "doc", None) if sess is not None else None
+
+        # 1. Bookmarks panel refresh
+        toc_widget = getattr(self, "toc_sidebar", None)
+        if toc_widget is not None and hasattr(toc_widget, "refresh"):
+            try:
+                toc_widget.refresh(sess)
+            except TypeError:
+                toc_widget.refresh()
+        else:
+            bm_lbl = getattr(self, "bookmarks_placeholder_label", None)
+            if bm_lbl is not None:
+                toc_count = 0
+                if doc is not None and not getattr(doc, "is_closed", False):
+                    try:
+                        toc_entries = doc.get_toc(simple=True) if hasattr(doc, "get_toc") else []
+                        toc_count = len(toc_entries) if toc_entries else 0
+                    except Exception:
+                        toc_count = 0
+                if toc_count > 0:
+                    bm_lbl.set_text(_("sidebar_bookmarks_count").format(toc_count))
+                else:
+                    bm_lbl.set_text(_("sidebar_bookmarks_empty"))
+
+        # 2. Search results panel refresh
+        search_widget = getattr(self, "search_results_sidebar", None)
+        if search_widget is not None and hasattr(search_widget, "refresh"):
+            try:
+                search_widget.refresh(sess)
+            except TypeError:
+                search_widget.refresh()
+        else:
+            sr_lbl = getattr(self, "search_results_placeholder_label", None)
+            if sr_lbl is not None:
+                query = (getattr(sess, "search_query", "") or "").strip() if sess is not None else ""
+                is_open = bool(getattr(sess, "search_bar_open", False)) if sess is not None else False
+                if doc is not None and query and is_open:
+                    matches = getattr(getattr(self, "search_engine", None), "matches", []) or []
+                    sr_lbl.set_text(_("sidebar_search_query_status").format(query, len(matches)))
+                else:
+                    sr_lbl.set_text(_("sidebar_search_empty"))
+            finder_btn = getattr(self, "sidebar_open_finder_btn", None)
+            if finder_btn is not None:
+                finder_btn.set_sensitive(doc is not None)
 
     def toggle_annotations_sidebar(self, visible: Optional[bool] = None):
         """Toggle or explicitly set visibility of the annotations sidebar."""

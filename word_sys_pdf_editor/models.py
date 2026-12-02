@@ -1875,6 +1875,12 @@ class DocumentSession:
     tab_page: Any = None
     bin_widget: Any = None
 
+    # Left Sidebar & Search per-session state
+    left_sidebar_tab: str = "pages"
+    search_query: str = ""
+    search_bar_open: bool = False
+    toc_filter_query: str = ""
+
     # Security and Vault
     is_vault: bool = False
     vault_password: Optional[str] = None
