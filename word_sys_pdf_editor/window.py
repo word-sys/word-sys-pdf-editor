@@ -54,6 +54,7 @@ from .stamp_manager import (
     StampPasswordDialog, StampVerificationDialog
 )
 from .search_engine import DocumentSearchEngine, SearchMatch
+from .search_results_sidebar import SearchResultsSidebar
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 
@@ -694,6 +695,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._fast_scroll_needs_crisp_refinement = False
         self._syncing_left_sidebar_toggle = False
         self._syncing_left_sidebar_tab = False
+        self._syncing_results_list_btn = False
         self._restoring_session_search = False
         self._left_sidebar_width_save_timer_id = None
         self._left_sidebar_visible = True
@@ -957,6 +959,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, "search_engine") and self.search_engine is not None:
             try:
                 self.search_engine.cancel_async_search()
+            except Exception:
+                pass
+        if getattr(self, "search_results_sidebar", None) is not None and hasattr(self.search_results_sidebar, "cleanup"):
+            try:
+                self.search_results_sidebar.cleanup()
             except Exception:
                 pass
         try:
@@ -2468,6 +2475,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.search_whole_word_btn.connect("toggled", self._on_search_whole_word_toggled)
         search_box.append(self.search_whole_word_btn)
 
+        self.search_results_list_btn = Gtk.ToggleButton(icon_name="view-list-symbolic")
+        self.search_results_list_btn.set_tooltip_text(_("search_results_list_tip"))
+        self.search_results_list_btn.connect("toggled", self._on_search_results_list_btn_toggled)
+        search_box.append(self.search_results_list_btn)
+
         # Redaction controls docked directly inside search bar
         self.search_redact_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.search_redact_box.set_visible(False)
@@ -2795,36 +2807,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         bookmarks_stack_page.set_icon_name("user-bookmarks-symbolic")
 
-        # Panel 3: Search Results (mount slot for SearchResultsSidebar in Phase 3)
+        # Panel 3: Search Results (interactive Found Texts list)
         self.left_sidebar_search_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
         self.search_results_header_label = Gtk.Label(label=_("sidebar_tab_search"), xalign=0.0)
         self.search_results_header_label.add_css_class('title-4')
         self.left_sidebar_search_panel.append(self.search_results_header_label)
 
         self.search_results_panel_container = Adw.Bin(vexpand=True, hexpand=True)
-        search_placeholder_box = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
-            valign=Gtk.Align.CENTER,
-            margin_start=8,
-            margin_end=8,
-            margin_top=12,
-            margin_bottom=12,
-        )
-        self.search_results_placeholder_label = Gtk.Label(
-            label=_("sidebar_search_empty"),
-            wrap=True,
-            justify=Gtk.Justification.CENTER,
-        )
-        self.search_results_placeholder_label.add_css_class("dim-label")
-        search_placeholder_box.append(self.search_results_placeholder_label)
-
-        self.sidebar_open_finder_btn = Gtk.Button(label=_("sidebar_open_finder_btn"))
-        self.sidebar_open_finder_btn.set_halign(Gtk.Align.CENTER)
-        self.sidebar_open_finder_btn.connect("clicked", lambda _b: self.toggle_search_bar())
-        search_placeholder_box.append(self.sidebar_open_finder_btn)
-        self.search_results_panel_container.set_child(search_placeholder_box)
         self.left_sidebar_search_panel.append(self.search_results_panel_container)
+
+        self.set_search_results_panel_widget(SearchResultsSidebar(editor_window=self))
 
         search_stack_page = self.left_sidebar_stack.add_titled(
             self.left_sidebar_search_panel, "search", _("sidebar_tab_search")
@@ -12343,6 +12335,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 if hasattr(self, 'search_match_label') and self.search_match_label:
                     self.search_match_label.set_text(f"0 ({processed}/{total})")
+            if new_hits and hasattr(self, 'get_left_sidebar_tab') and self.get_left_sidebar_tab() == "search":
+                if hasattr(self, 'refresh_left_sidebar_panels'):
+                    self.refresh_left_sidebar_panels()
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
 
@@ -12418,6 +12413,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     toast.set_timeout(1)
                     self.toast_overlay.add_toast(toast)
             self._jump_to_current_search_match()
+            sr_sidebar = getattr(self, 'search_results_sidebar', None)
+            if sr_sidebar is not None and hasattr(sr_sidebar, 'sync_active_match'):
+                sr_sidebar.sync_active_match(curr)
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
 
@@ -12437,8 +12435,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     toast.set_timeout(1)
                     self.toast_overlay.add_toast(toast)
             self._jump_to_current_search_match()
+            sr_sidebar = getattr(self, 'search_results_sidebar', None)
+            if sr_sidebar is not None and hasattr(sr_sidebar, 'sync_active_match'):
+                sr_sidebar.sync_active_match(curr)
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
+
+    def jump_to_search_match_index(self, match_index: int) -> Optional[SearchMatch]:
+        """Warp directly to the specified 0-based search match index, center its bbox, and update Finder UI."""
+        if not hasattr(self, 'search_engine') or not self.search_engine or not self.doc:
+            return None
+        m = self.search_engine.set_current_index(match_index)
+        if m is None:
+            return None
+        curr = self.search_engine.current_index
+        if hasattr(self, 'search_match_label') and self.search_match_label:
+            self.search_match_label.set_text(f"{curr + 1}/{self.search_engine.match_count}")
+        if getattr(self, 'continuous_scroll', False):
+            if (
+                not hasattr(self, 'continuous_page_offsets')
+                or len(getattr(self, 'continuous_page_offsets', [])) != len(self.doc)
+            ):
+                if hasattr(self, '_recompute_continuous_layout'):
+                    self._recompute_continuous_layout()
+        if hasattr(self, 'scroll_to_object_rect'):
+            self.scroll_to_object_rect(m.page_index, m.bbox)
+        else:
+            self._jump_to_current_search_match()
+        sr_sidebar = getattr(self, 'search_results_sidebar', None)
+        if sr_sidebar is not None and hasattr(sr_sidebar, 'sync_active_match'):
+            sr_sidebar.sync_active_match(curr)
+        if hasattr(self, 'pdf_view') and self.pdf_view:
+            self.pdf_view.queue_draw()
+        return m
 
     def _jump_to_current_search_match(self):
         """Scroll canvas to make current search match visible."""
@@ -20814,7 +20843,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             mgr.set("left_sidebar_visible", new_vis)
             mgr.set("left_sidebar_width", saved_width)
 
+        self._sync_search_results_list_button()
         return new_vis
+
+    def _on_search_results_list_btn_toggled(self, button):
+        """Toggle the Found Texts results sidebar from the Finder bar button."""
+        if getattr(self, "_syncing_results_list_btn", False) is True:
+            return
+        if button.get_active():
+            self.set_left_sidebar_tab("search", reveal_sidebar=True)
+        elif self.get_left_sidebar_tab() == "search":
+            self.set_left_sidebar_tab("pages", reveal_sidebar=False)
+
+    def _sync_search_results_list_button(self):
+        """Keep the Finder bar Results List toggle synced with Left Sidebar visibility and active tab."""
+        btn = getattr(self, "search_results_list_btn", None)
+        if btn is None:
+            return
+        want = bool(getattr(self, "_left_sidebar_visible", True) and self.get_left_sidebar_tab() == "search")
+        self._syncing_results_list_btn = True
+        try:
+            if btn.get_active() != want:
+                btn.set_active(want)
+        finally:
+            self._syncing_results_list_btn = False
 
     def _on_left_sidebar_tab_button_toggled(self, button, tab_name: str):
         """Switch the unified left sidebar Adw.ViewStack when a switcher icon button is toggled."""
@@ -20835,6 +20887,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         cur_tab = self.get_left_sidebar_tab()
         self._sync_left_sidebar_tab_buttons(cur_tab)
+        self._sync_search_results_list_button()
         if getattr(self, "_active_session", None) is not None:
             self._active_session.left_sidebar_tab = cur_tab
         self.refresh_left_sidebar_panels()
@@ -20883,6 +20936,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._active_session.left_sidebar_tab = target
         if reveal_sidebar and not getattr(self, "_left_sidebar_visible", True):
             self.toggle_left_sidebar(True)
+        self._sync_search_results_list_button()
         self.refresh_left_sidebar_panels()
         return target
 

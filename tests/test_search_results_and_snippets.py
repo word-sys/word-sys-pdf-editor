@@ -251,5 +251,284 @@ class TestSearchContextSnippetsAndIndex(unittest.TestCase):
             doc.close()
 
 
+class TestSearchResultsSidebarAndClickToWarp(unittest.TestCase):
+    """Verify SearchResultsSidebar Pango markup, grouped display, click-to-warp, keyboard nav, and batching."""
+
+    def _make_window(self, tmp_dir: str, app_id: str):
+        from pathlib import Path
+        from unittest.mock import patch
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        mgr = SettingsManager(config_file=Path(tmp_dir) / "settings.json")
+        app = Adw.Application(application_id=app_id)
+        with patch("word_sys_pdf_editor.i18n._save_settings"):
+            win = PdfEditorWindow(application=app)
+            win.font_scan_in_progress = False
+            win._force_sync_search = True
+            win._settings_manager = mgr
+            win.apply_left_sidebar_settings(settings_manager=mgr)
+        return app, win, mgr
+
+    def test_pango_snippet_markup_escapes_xml_special_chars(self):
+        """format_match_snippet_markup escapes <, >, & safely and produces valid Pango markup."""
+        import gi
+
+        gi.require_version("Pango", "1.0")
+        from gi.repository import Pango
+        from word_sys_pdf_editor.search_results_sidebar import format_match_snippet_markup
+
+        m = SearchMatch(
+            page_index=0,
+            bbox=(10, 10, 50, 20),
+            text="A&B",
+            context_before="Check <tag> ",
+            matched_text="A&B",
+            context_after=" > C & D",
+        )
+        markup = format_match_snippet_markup(m)
+        self.assertIn("<b>A&amp;B</b>", markup)
+        self.assertIn("&lt;tag&gt;", markup)
+        self.assertIn("&gt; C &amp; D", markup)
+        ok, _attr_list, plain_text, _accel = Pango.parse_markup(markup, -1, "\x00")
+        self.assertTrue(ok)
+        self.assertEqual(plain_text, "Check <tag> A&B > C & D")
+
+    def test_all_seven_languages_have_search_results_strings(self):
+        """All 7 locales provide non-empty strings for Found Texts sidebar headers and labels."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "search_results_title",
+            "search_results_list_tip",
+            "search_results_count_fmt",
+            "search_results_page_header_one",
+            "search_results_page_header_many",
+            "search_results_no_matches_for",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing translation for '{key}' in locale '{lang}'",
+                )
+
+    def test_search_results_sidebar_grouped_rows_and_click_to_warp(self):
+        """Clicking a grouped result warps to its page/bbox, updates active match, and syncs Finder counter."""
+        import tempfile
+        from unittest.mock import patch
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _app, win, _mgr = self._make_window(tmp_dir, "org.word_sys.test_search_results_warp")
+            doc = fitz.open()
+            p0 = doc.new_page(width=500, height=700)
+            p0.insert_text((40, 80), "First Photon beam experiment", fontsize=12)
+            p0.insert_text((40, 200), "Second Photon detector reading", fontsize=12)
+            doc.new_page(width=500, height=700).insert_text((40, 80), "Unrelated page two", fontsize=12)
+            doc.new_page(width=500, height=700).insert_text((40, 80), "Unrelated page three", fontsize=12)
+            p3 = doc.new_page(width=500, height=700)
+            p3.insert_text((40, 320), "Final Photon conclusion here", fontsize=12)
+
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win.search_bar.set_search_mode(True)
+                win.search_entry.set_text("photon")
+                win._on_search_query_changed(win.search_entry, immediate=True)
+
+                sidebar = win.search_results_sidebar
+                self.assertIsNotNone(sidebar)
+                self.assertEqual(sidebar.content_stack.get_visible_child_name(), "results")
+                self.assertEqual(sidebar.get_match_row_count(), 3)
+                # 2 page headers (Page 1, Page 4) + 3 matches = 5 store rows
+                self.assertEqual(sidebar.get_result_row_count(), 5)
+
+                row0 = sidebar.list_store.get_item(0)
+                row1 = sidebar.list_store.get_item(1)
+                row3 = sidebar.list_store.get_item(3)
+                row4 = sidebar.list_store.get_item(4)
+                self.assertTrue(row0.is_header)
+                self.assertEqual(row0.page_index, 0)
+                self.assertEqual(row0.page_match_count, 2)
+                self.assertFalse(row1.is_header)
+                self.assertIn("<b>Photon</b>", row1.snippet_markup)
+                self.assertTrue(row3.is_header)
+                self.assertEqual(row3.page_index, 3)
+                self.assertEqual(row3.page_match_count, 1)
+                self.assertFalse(row4.is_header)
+                self.assertEqual(row4.match_index, 2)
+
+                # Click-to-warp on row4 (Page 4, match index 2)
+                with patch.object(win, "scroll_to_object_rect", wraps=win.scroll_to_object_rect) as spy_scroll:
+                    activated = sidebar.activate_match_at_position(4)
+                    self.assertTrue(activated)
+                    self.assertEqual(win.search_engine.current_index, 2)
+                    self.assertEqual(win.current_page_index, 3)
+                    self.assertEqual(win.search_match_label.get_text(), "3/3")
+                    spy_scroll.assert_called_once_with(3, row4.match.bbox)
+                    self.assertEqual(sidebar.selection_model.get_selected(), 4)
+
+                # Finder Next wraps to Match 0 and keeps sidebar selection synchronized
+                win._search_navigate_next()
+                self.assertEqual(win.search_engine.current_index, 0)
+                self.assertEqual(sidebar.selection_model.get_selected(), 1)
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+    def test_finder_results_list_toggle_reveals_collapsed_sidebar_and_syncs(self):
+        """Toggling the Finder bar Results List button opens the Search sidebar tab and stays in sync."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _app, win, _mgr = self._make_window(tmp_dir, "org.word_sys.test_search_results_btn")
+            try:
+                self.assertIsNotNone(getattr(win, "search_results_list_btn", None))
+                self.assertFalse(win.search_results_list_btn.get_active())
+
+                # Collapse left sidebar first, then toggle Results List ON -> expands sidebar on Search tab
+                win.toggle_left_sidebar(False, persist=False)
+                self.assertFalse(win.sidebar_box.get_visible())
+
+                win.search_results_list_btn.set_active(True)
+                self.assertTrue(win.sidebar_box.get_visible())
+                self.assertEqual(win.get_left_sidebar_tab(), "search")
+
+                # Toggling Results List OFF returns to Pages tab
+                win.search_results_list_btn.set_active(False)
+                self.assertEqual(win.get_left_sidebar_tab(), "pages")
+
+                # Switching via left sidebar switcher button updates Finder Results List toggle
+                win.set_left_sidebar_tab("search")
+                self.assertTrue(win.search_results_list_btn.get_active())
+
+                # Collapsing left sidebar turns Finder Results List toggle off
+                win.toggle_left_sidebar(False, persist=False)
+                self.assertFalse(win.search_results_list_btn.get_active())
+            finally:
+                win.destroy()
+
+    def test_keyboard_up_down_enter_navigation_skips_page_headers(self):
+        """Up/Down/Enter keyboard navigation steps smoothly over page headers and warps to matches."""
+        import tempfile
+        import gi
+
+        gi.require_version("Gdk", "4.0")
+        from gi.repository import Gdk
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _app, win, _mgr = self._make_window(tmp_dir, "org.word_sys.test_search_results_keys")
+            doc = fitz.open()
+            doc.new_page(width=400, height=500).insert_text((40, 80), "Alpha Orbit one", fontsize=12)
+            doc.new_page(width=400, height=500).insert_text((40, 80), "Beta Orbit two", fontsize=12)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win.search_bar.set_search_mode(True)
+                win.search_entry.set_text("orbit")
+                win._on_search_query_changed(win.search_entry, immediate=True)
+
+                sidebar = win.search_results_sidebar
+                # Rows: [0: Header P1, 1: Match 0, 2: Header P2, 3: Match 1]
+                self.assertEqual(sidebar.get_result_row_count(), 4)
+                self.assertEqual(sidebar.selection_model.get_selected(), 1)
+
+                # Down from row 1 skips Header P2 (row 2) -> lands on row 3 (Match 1)
+                handled_down = sidebar._on_list_key_pressed(None, Gdk.KEY_Down, 0, Gdk.ModifierType(0))
+                self.assertTrue(handled_down)
+                self.assertEqual(sidebar.selection_model.get_selected(), 3)
+                self.assertEqual(win.search_engine.current_index, 1)
+
+                # Up from row 3 skips Header P2 (row 2) -> lands on row 1 (Match 0)
+                handled_up = sidebar._on_list_key_pressed(None, Gdk.KEY_Up, 0, Gdk.ModifierType(0))
+                self.assertTrue(handled_up)
+                self.assertEqual(sidebar.selection_model.get_selected(), 1)
+                self.assertEqual(win.search_engine.current_index, 0)
+
+                # Enter activates current selected row
+                handled_enter = sidebar._on_list_key_pressed(None, Gdk.KEY_Return, 0, Gdk.ModifierType(0))
+                self.assertTrue(handled_enter)
+                self.assertEqual(win.search_engine.current_index, 0)
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+    def test_batched_population_handles_1200_matches_smoothly(self):
+        """1,200+ search matches populate in responsive batches without blocking and index every hit."""
+        import time
+        import gi
+
+        gi.require_version("GLib", "2.0")
+        from gi.repository import GLib
+        from unittest.mock import MagicMock
+        from word_sys_pdf_editor.search_results_sidebar import SearchResultsSidebar
+
+        doc = fitz.open()
+        for _ in range(60):
+            doc.new_page(width=400, height=500)
+        try:
+            engine = DocumentSearchEngine(doc)
+            synthetic_matches = []
+            for p_idx in range(60):
+                for j in range(20):
+                    synthetic_matches.append(
+                        SearchMatch(
+                            page_index=p_idx,
+                            bbox=(20.0, 20.0 + j * 15.0, 80.0, 32.0 + j * 15.0),
+                            text="item",
+                            context_before=f"Line {j} ",
+                            matched_text="item",
+                            context_after=" trailing text",
+                        )
+                    )
+            engine.query = "item"
+            engine._append_matches(synthetic_matches)
+            engine.current_match_index = 0
+
+            mock_win = MagicMock()
+            mock_win.doc = doc
+            mock_win._active_session = None
+            mock_win.search_engine = engine
+
+            sidebar = SearchResultsSidebar(editor_window=mock_win)
+            try:
+                t0 = time.perf_counter()
+                sidebar.refresh(sync=False)
+                initial_ms = (time.perf_counter() - t0) * 1000.0
+
+                # First batch populates synchronously and quickly
+                self.assertEqual(sidebar.get_result_row_count(), sidebar.BATCH_SIZE)
+                self.assertEqual(sidebar.get_match_row_count(), 1200)
+                self.assertLess(initial_ms, 500.0)
+
+                # Drain idle loop until all 60 headers + 1,200 matches = 1,260 rows are loaded
+                ctx = GLib.MainContext.default()
+                for _ in range(50):
+                    if sidebar.get_result_row_count() >= 1260 or not ctx.pending():
+                        break
+                    ctx.iteration(False)
+
+                self.assertEqual(sidebar.get_result_row_count(), 1260)
+                sidebar.sync_active_match(1199)
+                self.assertEqual(sidebar.selection_model.get_selected(), 1259)
+            finally:
+                sidebar.cleanup()
+        finally:
+            doc.close()
+
+
 if __name__ == "__main__":
     unittest.main()
