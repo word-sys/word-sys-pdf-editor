@@ -97,6 +97,13 @@ def _clear_global_native_caches() -> None:
         if thumb_pipe is not None:
             try:
                 thumb_pipe.cancel_all()
+                if hasattr(thumb_pipe, "set_paused"):
+                    thumb_pipe.set_paused(False)
+            except Exception:
+                pass
+        if hasattr(ph, "invalidate_worker_doc_handles"):
+            try:
+                ph.invalidate_worker_doc_handles()
             except Exception:
                 pass
         cairo_cache = getattr(ph, "_cairo_page_cache", None)

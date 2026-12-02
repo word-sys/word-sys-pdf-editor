@@ -186,6 +186,7 @@ class ScrollVelocityTracker:
         self._samples: collections.deque = collections.deque(maxlen=10)
         self._last_velocity: float = 0.0
         self._last_direction: int = self.DIRECTION_NONE
+        self._is_scrolling: bool = False
 
     def record_scroll(self, y: float, now: Optional[float] = None) -> Tuple[float, int]:
         """Record scroll position and compute smoothed velocity (px/sec) and direction.
@@ -199,6 +200,7 @@ class ScrollVelocityTracker:
         if now is None:
             now = time.perf_counter()
 
+        self._is_scrolling = True
         self._samples.append((now, float(y)))
 
         cutoff = now - self.sample_window_sec
@@ -237,6 +239,17 @@ class ScrollVelocityTracker:
         self._samples.clear()
         self._last_velocity = 0.0
         self._last_direction = self.DIRECTION_NONE
+        self._is_scrolling = False
+
+    @property
+    def is_scrolling(self) -> bool:
+        """Return True while the user is actively scrolling prior to settle timeout."""
+        return self._is_scrolling
+
+    @property
+    def is_fast_scrolling(self) -> bool:
+        """Return True while actively scrolling at high velocity (> 400 px/s)."""
+        return self._is_scrolling and abs(self._last_velocity) > 400.0
 
     @property
     def velocity(self) -> float:
@@ -661,6 +674,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     tab_view = None
     tab_bar = None
     EDIT_OBJECTS_DEBOUNCE_MS = 150
+    FAST_SCROLL_DPI_CAP = 72.0
+    FAST_SCROLL_HUGE_PAGE_DPI_CAP = 50.0
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -674,6 +689,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._edit_objects_debounce_timer_id = None
         self._edit_objects_debounce_target_page = None
         self._page_objects_pending_extraction = None
+        self._deferred_thumbnail_pages = set()
+        self._fast_scroll_needs_crisp_refinement = False
 
         saved_view_mode = get_setting("view_mode", "single")
         is_cont = (saved_view_mode == "continuous")
@@ -932,6 +949,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.search_engine.cancel_async_search()
             except Exception:
                 pass
+        try:
+            pdf_handler.set_thumbnail_pipeline_paused(False)
+        except Exception:
+            pass
         for sess in list(getattr(self, "sessions", []) or []):
             try:
                 if hasattr(sess, "stop_file_monitor"):
@@ -4347,6 +4368,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not item or getattr(item, 'thumbnail', None) is not None:
             return
 
+        tracker = getattr(self, '_scroll_tracker', None)
+        if tracker is not None and getattr(tracker, 'is_scrolling', False):
+            deferred = getattr(self, '_deferred_thumbnail_pages', None)
+            if deferred is None:
+                deferred = set()
+                self._deferred_thumbnail_pages = deferred
+            if len(deferred) > 24:
+                deferred.clear()
+            deferred.add(int(page_index))
+            return
+
         gen_id = getattr(self, '_thumb_generation_id', 1)
         prio = pdf_handler.PRIORITY_VISIBLE if priority is None else priority
         thumb_w = 100 if getattr(self, 'is_eco_mode', False) else 150
@@ -5012,9 +5044,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, '_scroll_tracker'):
             cur_y = float(adjustment.get_value())
             self._scroll_tracker.record_scroll(cur_y)
+            pdf_handler.set_thumbnail_pipeline_paused(True)
             self._trigger_directional_prefetch()
 
-        # Debounce settle timer to restore balanced lookahead when scrolling stops
+        # Debounce settle timer to restore balanced lookahead, crisp DPI, and thumbnails when scrolling stops
         if getattr(self, '_scroll_settle_timer_id', None) is not None:
             try:
                 GLib.source_remove(self._scroll_settle_timer_id)
@@ -5026,6 +5059,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._scroll_settle_timer_id = None
             if hasattr(self, '_scroll_tracker'):
                 self._scroll_tracker.reset()
+            pdf_handler.set_thumbnail_pipeline_paused(False)
+            PdfEditorWindow._flush_deferred_thumbnails(self)
+            PdfEditorWindow._refine_visible_pages_after_scroll_settle(self)
+            if hasattr(self, '_scroll_tracker'):
                 self._trigger_directional_prefetch()
             return GLib.SOURCE_REMOVE
 
@@ -5035,6 +5072,97 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if dominant != self.current_page_index:
             self._switch_active_page(dominant, defer_object_extraction=not getattr(self, 'view_mode', False))
         if hasattr(self, 'pdf_view') and self.pdf_view:
+            self.pdf_view.queue_draw()
+
+    def _get_scroll_effective_render_zoom(self, page_index: int, target_zoom: float, device_scale: float = 1.0) -> Tuple[float, bool]:
+        """Cap rasterization DPI during fast scroll for huge or zoomed pages to keep scrolling smooth."""
+        target_z = float(target_zoom)
+        scale_norm = max(1.0, float(device_scale or 1.0))
+        tracker = getattr(self, '_scroll_tracker', None)
+        if tracker is None or not getattr(tracker, 'is_fast_scrolling', False):
+            return (target_z, False)
+
+        pw_pt, ph_pt = 595.0, 842.0
+        if self.doc and 0 <= page_index < len(self.doc):
+            try:
+                pw_pt, ph_pt = PdfEditorWindow._fast_get_page_dimension(self, page_index)
+            except Exception:
+                pass
+        page_area_pt = float(pw_pt) * float(ph_pt)
+        pixel_area = page_area_pt * (target_z * scale_norm) ** 2
+
+        dpi_cap = PdfEditorWindow.FAST_SCROLL_DPI_CAP
+        huge_dpi_cap = PdfEditorWindow.FAST_SCROLL_HUGE_PAGE_DPI_CAP
+        if (target_z * scale_norm) <= (dpi_cap / 72.0) and pixel_area <= (900.0 * 1200.0):
+            return (target_z, False)
+
+        cap_dpi = huge_dpi_cap if page_area_pt > (900.0 * 1200.0) else dpi_cap
+        capped_zoom = round((cap_dpi / 72.0) / scale_norm, 4)
+        min_preview_zoom = round(50.0 / 72.0, 4)
+        capped_zoom = max(min_preview_zoom, capped_zoom)
+        if target_z <= capped_zoom + 0.01:
+            return (target_z, False)
+        return (capped_zoom, True)
+
+    def _flush_deferred_thumbnails(self):
+        """Resume deferred thumbnail generation requests once active scrolling settles."""
+        deferred = getattr(self, '_deferred_thumbnail_pages', None)
+        if not deferred:
+            return
+        pending_pages = sorted(deferred)
+        deferred.clear()
+        if not self.doc or getattr(self.doc, 'is_closed', False):
+            return
+        if not hasattr(self, 'request_thumbnail'):
+            return
+        curr = getattr(self, 'current_page_index', 0)
+        # Prioritize current page first, then closest deferred pages
+        pending_pages.sort(key=lambda p: abs(p - curr))
+        for p_idx in pending_pages[:12]:
+            self.request_thumbnail(p_idx)
+
+    def _refine_visible_pages_after_scroll_settle(self):
+        """Upgrade any fast-scroll low-DPI previews to crisp full-DPI surfaces once scrolling stops."""
+        if not getattr(self, '_fast_scroll_needs_crisp_refinement', False):
+            return
+        self._fast_scroll_needs_crisp_refinement = False
+        if not self.doc or getattr(self.doc, 'is_closed', False):
+            return
+        if not getattr(self, 'async_page_rendering', True):
+            return
+        if getattr(self, 'is_zoom_gesture_active', False):
+            return
+
+        total_pages = pdf_handler.get_page_count(self.doc)
+        if total_pages <= 0:
+            return
+        if getattr(self, 'continuous_scroll', False):
+            visible_pages = self.get_visible_page_indices(prefetch_margin=0.0)
+        else:
+            visible_pages = [self.current_page_index] if 0 <= self.current_page_index < total_pages else []
+        if not visible_pages:
+            return
+
+        device_scale = PdfEditorWindow._get_canvas_device_scale(self)
+        requested_any = False
+        for p_idx in visible_pages:
+            if pdf_handler.peek_page_cairo_surface(self.doc, p_idx, self.zoom_level, device_scale=device_scale) is None:
+                def _on_crisp_ready(p, z, surf):
+                    if not self.doc or getattr(self.doc, 'is_closed', False):
+                        return
+                    if hasattr(self, 'pdf_view') and self.pdf_view:
+                        self.pdf_view.queue_draw()
+
+                pdf_handler.request_page_cairo_surface(
+                    self.doc,
+                    p_idx,
+                    self.zoom_level,
+                    callback=_on_crisp_ready,
+                    progressive=False,
+                    device_scale=device_scale,
+                )
+                requested_any = True
+        if requested_any and hasattr(self, 'pdf_view') and self.pdf_view:
             self.pdf_view.queue_draw()
 
     def _trigger_directional_prefetch(self):
@@ -5065,7 +5193,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         device_scale = PdfEditorWindow._get_canvas_device_scale(self)
 
         for p_idx in prefetch_pages:
-            if pdf_handler.peek_page_cairo_surface(self.doc, p_idx, self.zoom_level, device_scale=device_scale) is None:
+            req_zoom, is_capped = PdfEditorWindow._get_scroll_effective_render_zoom(
+                self, p_idx, self.zoom_level, device_scale=device_scale
+            )
+            if is_capped:
+                self._fast_scroll_needs_crisp_refinement = True
+            if pdf_handler.peek_page_cairo_surface(self.doc, p_idx, req_zoom, device_scale=device_scale) is None:
                 def _on_prefetched_ready(p, z, surf):
                     if not self.doc or getattr(self.doc, 'is_closed', False):
                         return
@@ -5076,9 +5209,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                                 self.pdf_view.queue_draw()
 
                 pdf_handler.request_page_cairo_surface(
-                    self.doc, p_idx, self.zoom_level,
+                    self.doc, p_idx, req_zoom,
                     callback=_on_prefetched_ready,
-                    progressive=True,
+                    progressive=(not is_capped),
                     device_scale=device_scale
                 )
 
@@ -5916,6 +6049,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._scroll_settle_timer_id = None
         if hasattr(self, '_scroll_tracker'):
             self._scroll_tracker.reset()
+        if hasattr(self, '_deferred_thumbnail_pages') and isinstance(self._deferred_thumbnail_pages, set):
+            self._deferred_thumbnail_pages.clear()
+        self._fast_scroll_needs_crisp_refinement = False
+        pdf_handler.set_thumbnail_pipeline_paused(False)
         self.pdf_view.set_content_width(1)
         self.pdf_view.set_content_height(1)
         self.pdf_view.queue_draw()
@@ -6338,10 +6475,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                                     if hasattr(self, 'pdf_view') and self.pdf_view:
                                         self.pdf_view.queue_draw()
 
+                        req_zoom, is_capped = PdfEditorWindow._get_scroll_effective_render_zoom(
+                            self, page_index, self.zoom_level, device_scale=device_scale
+                        )
+                        if is_capped:
+                            self._fast_scroll_needs_crisp_refinement = True
                         pdf_handler.request_page_cairo_surface(
-                            self.doc, page_index, self.zoom_level,
+                            self.doc, page_index, req_zoom,
                             callback=_on_async_page_ready,
-                            progressive=True,
+                            progressive=(not is_capped),
                             device_scale=device_scale
                         )
 
@@ -21077,6 +21219,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return False
 
         old_doc = session.doc
+        pdf_handler.invalidate_worker_doc_handles(doc=old_doc, filepath=filepath)
         if old_doc is not None:
             try:
                 pdf_handler.release_page_snapshots(old_doc)

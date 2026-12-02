@@ -30,6 +30,7 @@ WSPDF_NONCE_LEN = 12
 WSPDF_TAG_LEN = 16
 WSPDF_PBKDF2_ROUNDS = 100_000
 import collections
+import contextlib
 import bisect
 import zlib
 import gc
@@ -242,6 +243,8 @@ def configure_memory_limits(is_eco_mode: bool):
 def invalidate_page_cache(doc=None, page_index=None):
     """Invalidate cached Cairo page surfaces and internal document page cache."""
     global _cairo_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
+    if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False):
+        invalidate_worker_doc_handles(doc=doc)
     if _page_rasterizer_pool is not None:
         if doc is None:
             _page_rasterizer_pool.bump_generation()
@@ -460,7 +463,7 @@ def pixmap_to_cairo_surface(pix, device_scale: float = 1.0):
         print(f"Error creating Cairo surface from pixmap: {e}")
         return None, None
 
-def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_scale: float = 1.0):
+def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_scale: float = 1.0, use_worker_handle: bool = False):
     """Get or render cached Cairo ImageSurface for the given page, zoom level, and device scale via direct pixel transfer."""
     global _cairo_page_cache
     if not doc or getattr(doc, 'is_closed', False) or not (0 <= page_index < doc.page_count):
@@ -472,16 +475,22 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
     # Sub-rectangle clip renders are not cached in _cairo_page_cache
     if clip_rect is not None:
         try:
-            lock = get_doc_lock(doc)
-            if lock:
-                with lock:
-                    page = doc.load_page(page_index)
+            with acquire_worker_doc(doc, allow_readonly=use_worker_handle) as (render_doc, needs_main_lock):
+                if needs_main_lock:
+                    lock = get_doc_lock(render_doc)
+                    if lock:
+                        with lock:
+                            page = render_doc.load_page(page_index)
+                            zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
+                            pix = page.get_pixmap(matrix=zoom_matrix, clip=clip_rect, alpha=False)
+                    else:
+                        page = render_doc.load_page(page_index)
+                        zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
+                        pix = page.get_pixmap(matrix=zoom_matrix, clip=clip_rect, alpha=False)
+                else:
+                    page = render_doc.load_page(page_index)
                     zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
                     pix = page.get_pixmap(matrix=zoom_matrix, clip=clip_rect, alpha=False)
-            else:
-                page = doc.load_page(page_index)
-                zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
-                pix = page.get_pixmap(matrix=zoom_matrix, clip=clip_rect, alpha=False)
             surf, _ = pixmap_to_cairo_surface(pix, device_scale=scale_norm)
             return surf
         except Exception as e:
@@ -493,16 +502,22 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
         return _cairo_page_cache[cache_key]
 
     try:
-        lock = get_doc_lock(doc)
-        if lock:
-            with lock:
-                page = doc.load_page(page_index)
+        with acquire_worker_doc(doc, allow_readonly=use_worker_handle) as (render_doc, needs_main_lock):
+            if needs_main_lock:
+                lock = get_doc_lock(render_doc)
+                if lock:
+                    with lock:
+                        page = render_doc.load_page(page_index)
+                        zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
+                        pix = page.get_pixmap(matrix=zoom_matrix, alpha=False)
+                else:
+                    page = render_doc.load_page(page_index)
+                    zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
+                    pix = page.get_pixmap(matrix=zoom_matrix, alpha=False)
+            else:
+                page = render_doc.load_page(page_index)
                 zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
                 pix = page.get_pixmap(matrix=zoom_matrix, alpha=False)
-        else:
-            page = doc.load_page(page_index)
-            zoom_matrix = fitz.Matrix(effective_zoom, effective_zoom)
-            pix = page.get_pixmap(matrix=zoom_matrix, alpha=False)
 
         surf, _ = pixmap_to_cairo_surface(pix, device_scale=scale_norm)
         if surf is None:
@@ -701,7 +716,7 @@ class PageRasterizerPool:
             try:
                 if getattr(d, 'is_closed', False):
                     return
-                surf = get_page_cairo_surface(d, p_idx, z_val, device_scale=s_val)
+                surf = get_page_cairo_surface(d, p_idx, z_val, device_scale=s_val, use_worker_handle=True)
             except Exception:
                 surf = None
 
@@ -875,7 +890,7 @@ class TiledPageRenderer:
         with self._lock:
             return self._tile_cache.get(tile_key)
 
-    def render_tile(self, doc, page_index: int, zoom_level: float, col: int, row: int, device_scale: float = 1.0) -> Optional[cairo.ImageSurface]:
+    def render_tile(self, doc, page_index: int, zoom_level: float, col: int, row: int, device_scale: float = 1.0, use_worker_handle: bool = False) -> Optional[cairo.ImageSurface]:
         """Synchronously render and cache single tile at (col, row)."""
         if not doc or getattr(doc, 'is_closed', False) or not hasattr(doc, 'page_count') or not (0 <= page_index < doc.page_count):
             return None
@@ -889,10 +904,30 @@ class TiledPageRenderer:
                 return cached
 
         try:
-            lock = get_doc_lock(doc)
-            if lock:
-                with lock:
-                    page = doc.load_page(page_index)
+            with acquire_worker_doc(doc, allow_readonly=use_worker_handle) as (render_doc, needs_main_lock):
+                if needs_main_lock:
+                    lock = get_doc_lock(render_doc)
+                    if lock:
+                        with lock:
+                            page = render_doc.load_page(page_index)
+                            tx0 = float(col * self.tile_size)
+                            ty0 = float(row * self.tile_size)
+                            tx1 = min(page.rect.width * zoom_level, float((col + 1) * self.tile_size))
+                            ty1 = min(page.rect.height * zoom_level, float((row + 1) * self.tile_size))
+                            clip_rect = fitz.Rect(tx0 / zoom_level, ty0 / zoom_level, tx1 / zoom_level, ty1 / zoom_level)
+                            zoom_mat = fitz.Matrix(effective_zoom, effective_zoom)
+                            pix = page.get_pixmap(matrix=zoom_mat, clip=clip_rect, alpha=False)
+                    else:
+                        page = render_doc.load_page(page_index)
+                        tx0 = float(col * self.tile_size)
+                        ty0 = float(row * self.tile_size)
+                        tx1 = min(page.rect.width * zoom_level, float((col + 1) * self.tile_size))
+                        ty1 = min(page.rect.height * zoom_level, float((row + 1) * self.tile_size))
+                        clip_rect = fitz.Rect(tx0 / zoom_level, ty0 / zoom_level, tx1 / zoom_level, ty1 / zoom_level)
+                        zoom_mat = fitz.Matrix(effective_zoom, effective_zoom)
+                        pix = page.get_pixmap(matrix=zoom_mat, clip=clip_rect, alpha=False)
+                else:
+                    page = render_doc.load_page(page_index)
                     tx0 = float(col * self.tile_size)
                     ty0 = float(row * self.tile_size)
                     tx1 = min(page.rect.width * zoom_level, float((col + 1) * self.tile_size))
@@ -900,15 +935,6 @@ class TiledPageRenderer:
                     clip_rect = fitz.Rect(tx0 / zoom_level, ty0 / zoom_level, tx1 / zoom_level, ty1 / zoom_level)
                     zoom_mat = fitz.Matrix(effective_zoom, effective_zoom)
                     pix = page.get_pixmap(matrix=zoom_mat, clip=clip_rect, alpha=False)
-            else:
-                page = doc.load_page(page_index)
-                tx0 = float(col * self.tile_size)
-                ty0 = float(row * self.tile_size)
-                tx1 = min(page.rect.width * zoom_level, float((col + 1) * self.tile_size))
-                ty1 = min(page.rect.height * zoom_level, float((row + 1) * self.tile_size))
-                clip_rect = fitz.Rect(tx0 / zoom_level, ty0 / zoom_level, tx1 / zoom_level, ty1 / zoom_level)
-                zoom_mat = fitz.Matrix(effective_zoom, effective_zoom)
-                pix = page.get_pixmap(matrix=zoom_mat, clip=clip_rect, alpha=False)
 
             surf, _ = pixmap_to_cairo_surface(pix, device_scale=scale_norm)
             if surf is not None:
@@ -953,7 +979,7 @@ class TiledPageRenderer:
             try:
                 if getattr(d, 'is_closed', False):
                     return
-                surf = self.render_tile(d, p_idx, z_val, c, r, device_scale=s_val)
+                surf = self.render_tile(d, p_idx, z_val, c, r, device_scale=s_val, use_worker_handle=True)
             except Exception:
                 surf = None
 
@@ -1156,6 +1182,7 @@ def save_wspdf_vault(doc, save_path: str, password: str) -> Tuple[bool, Optional
         with open(temp_path, "wb") as f:
             f.write(vault_bytes)
         os.replace(temp_path, save_path)
+        invalidate_worker_doc_handles(doc=doc, filepath=save_path)
         return True, None
     except Exception as e:
         if os.path.exists(temp_path):
@@ -1234,6 +1261,7 @@ def save_encrypted_standard_pdf(
             permissions=permissions
         )
         os.replace(temp_path, save_path)
+        invalidate_worker_doc_handles(doc=doc, filepath=save_path)
         return True, None
     except Exception as e:
         if os.path.exists(temp_path):
@@ -1290,6 +1318,7 @@ def load_pdf_document(filepath, password=None):
 def close_pdf_document(doc):
     """Close PDF document and run generational garbage collection."""
     if doc is not None:
+        invalidate_worker_doc_handles(doc=doc)
         lock = get_doc_lock(doc)
         try:
             doc_id = id(doc)
@@ -1341,6 +1370,214 @@ def release_doc_lock(doc):
     doc_id = id(doc)
     with _DOC_LOCKS_LOCK:
         _DOC_LOCKS.pop(doc_id, None)
+
+
+class _WorkerHandleEntry:
+    """Thread-owned read-only fitz.Document handle with safe deferred close on invalidation."""
+
+    __slots__ = ("handle", "lock", "doc_id", "abs_path", "signature", "invalidated", "closed")
+
+    def __init__(self, handle, doc_id: int, abs_path: str, signature: Tuple[int, int]):
+        self.handle = handle
+        self.lock = threading.Lock()
+        self.doc_id = doc_id
+        self.abs_path = abs_path
+        self.signature = signature
+        self.invalidated = False
+        self.closed = False
+
+    def close_locked(self) -> None:
+        if not self.closed:
+            self.closed = True
+            try:
+                if self.handle is not None and not getattr(self.handle, "is_closed", False):
+                    self.handle.close()
+            except Exception:
+                pass
+            self.handle = None
+
+
+class WorkerDocHandlePool:
+    """Thread-local pool of read-only fitz.open(filepath) handles for unmodified on-disk PDFs.
+
+    Allows background page rasterizers and thumbnail workers to render without contending on
+    get_doc_lock(doc) or blocking the GTK main thread. Handles are invalidated and closed cleanly
+    on save, reload, document modification, or document close.
+    """
+
+    MAX_HANDLES_PER_THREAD = 4
+
+    def __init__(self, max_handles_per_thread: int = MAX_HANDLES_PER_THREAD):
+        self._max_per_thread = max(1, int(max_handles_per_thread))
+        self._registry_lock = threading.Lock()
+        self._entries: Dict[Tuple[int, int], _WorkerHandleEntry] = {}
+
+    @staticmethod
+    def _resolve_eligible_filepath(doc, filepath: Optional[str] = None) -> Optional[Tuple[str, Tuple[int, int]]]:
+        if doc is None or getattr(doc, "is_closed", False):
+            return None
+        if getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False):
+            return None
+        if getattr(doc, "_is_vault", False) or getattr(doc, "is_repaired", False):
+            return None
+        raw_fp = filepath or getattr(doc, "_file_path", None) or getattr(doc, "name", None)
+        if not raw_fp or not isinstance(raw_fp, (str, os.PathLike)):
+            return None
+        fp_str = str(raw_fp)
+        if fp_str.lower().endswith(".wspdf"):
+            return None
+        try:
+            abs_path = os.path.abspath(fp_str)
+            st = os.stat(abs_path)
+            if not os.path.isfile(abs_path):
+                return None
+            return abs_path, (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
+    @staticmethod
+    def _try_close_entry(entry: _WorkerHandleEntry) -> None:
+        entry.invalidated = True
+        if entry.lock.acquire(blocking=False):
+            try:
+                entry.close_locked()
+            finally:
+                entry.lock.release()
+
+    def _evict_thread_excess_locked(self, thread_id: int) -> List[_WorkerHandleEntry]:
+        thread_keys = [k for k in self._entries if k[0] == thread_id]
+        excess = len(thread_keys) - self._max_per_thread
+        evicted: List[_WorkerHandleEntry] = []
+        if excess > 0:
+            for k in thread_keys[:excess]:
+                entry = self._entries.pop(k, None)
+                if entry is not None:
+                    evicted.append(entry)
+        return evicted
+
+    def _get_or_open_entry(self, doc, filepath: Optional[str] = None) -> Optional[_WorkerHandleEntry]:
+        resolved = self._resolve_eligible_filepath(doc, filepath=filepath)
+        if resolved is None:
+            return None
+        abs_path, sig = resolved
+        thread_id = threading.get_ident()
+        doc_id = id(doc)
+        key = (thread_id, doc_id)
+
+        stale_to_close: Optional[_WorkerHandleEntry] = None
+        with self._registry_lock:
+            existing = self._entries.get(key)
+            if existing is not None:
+                if (
+                    not existing.invalidated
+                    and not existing.closed
+                    and existing.abs_path == abs_path
+                    and existing.signature == sig
+                ):
+                    # Refresh LRU position for this thread
+                    del self._entries[key]
+                    self._entries[key] = existing
+                    return existing
+                stale_to_close = self._entries.pop(key, None)
+
+        if stale_to_close is not None:
+            self._try_close_entry(stale_to_close)
+
+        try:
+            handle = fitz.open(abs_path)
+            if getattr(handle, "needs_pass", False):
+                pw = getattr(doc, "_pdf_password", None)
+                if not pw or handle.authenticate(pw) <= 0:
+                    handle.close()
+                    return None
+        except Exception:
+            return None
+
+        entry = _WorkerHandleEntry(handle=handle, doc_id=doc_id, abs_path=abs_path, signature=sig)
+        evicted: List[_WorkerHandleEntry] = []
+        with self._registry_lock:
+            prev = self._entries.pop(key, None)
+            if prev is not None:
+                evicted.append(prev)
+            self._entries[key] = entry
+            evicted.extend(self._evict_thread_excess_locked(thread_id))
+
+        for old_entry in evicted:
+            self._try_close_entry(old_entry)
+        return entry
+
+    @contextlib.contextmanager
+    def acquire(self, doc, filepath: Optional[str] = None, allow_readonly: bool = True):
+        """Yield (render_doc, needs_main_lock) for rendering without main-thread doc-lock contention."""
+        if not allow_readonly:
+            yield (doc, True)
+            return
+        entry = self._get_or_open_entry(doc, filepath=filepath)
+        if entry is None:
+            yield (doc, True)
+            return
+        with entry.lock:
+            if entry.invalidated or entry.closed or entry.handle is None or getattr(entry.handle, "is_closed", False):
+                entry.close_locked()
+                fallback = True
+            else:
+                fallback = False
+                try:
+                    yield (entry.handle, False)
+                finally:
+                    if entry.invalidated:
+                        entry.close_locked()
+        if fallback:
+            yield (doc, True)
+
+    def invalidate(self, doc=None, filepath: Optional[str] = None) -> int:
+        """Invalidate and close matching worker handles (all handles when both doc and filepath are None)."""
+        target_doc_id = id(doc) if doc is not None else None
+        target_path = None
+        if filepath:
+            try:
+                target_path = os.path.abspath(str(filepath))
+            except Exception:
+                target_path = str(filepath)
+
+        to_close: List[_WorkerHandleEntry] = []
+        with self._registry_lock:
+            if target_doc_id is None and target_path is None:
+                to_close = list(self._entries.values())
+                self._entries.clear()
+            else:
+                for key in list(self._entries.keys()):
+                    entry = self._entries[key]
+                    match_doc = (target_doc_id is not None and entry.doc_id == target_doc_id)
+                    match_path = (target_path is not None and entry.abs_path == target_path)
+                    if match_doc or match_path:
+                        to_close.append(self._entries.pop(key))
+
+        for entry in to_close:
+            self._try_close_entry(entry)
+        return len(to_close)
+
+    def active_handle_count(self) -> int:
+        with self._registry_lock:
+            return len(self._entries)
+
+
+_WORKER_DOC_POOL = WorkerDocHandlePool()
+
+
+def get_worker_doc_pool() -> WorkerDocHandlePool:
+    """Return the global thread-local read-only worker document handle pool."""
+    return _WORKER_DOC_POOL
+
+
+def acquire_worker_doc(doc, filepath: Optional[str] = None, allow_readonly: bool = True):
+    """Context manager yielding (render_doc, needs_main_lock) for lock-free worker rendering."""
+    return _WORKER_DOC_POOL.acquire(doc, filepath=filepath, allow_readonly=allow_readonly)
+
+
+def invalidate_worker_doc_handles(doc=None, filepath: Optional[str] = None) -> int:
+    """Invalidate and cleanly close read-only worker document handles on save, reload, or close."""
+    return _WORKER_DOC_POOL.invalidate(doc=doc, filepath=filepath)
 
 class DiskThumbnailCache:
     """Persistent multi-level disk cache for rendered page thumbnails with LRU quota management."""
@@ -1569,11 +1806,32 @@ class ThumbnailPipeline:
         self.max_workers = max_workers
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="thumb-worker")
         self._queue = queue.PriorityQueue()
+        self._deferred_items = []
         self._counter = itertools.count()
         self._lock = threading.Lock()
         self._tasks = {}
         self._active_workers = 0
+        self._paused = False
         self._shutdown = False
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    def set_paused(self, paused: bool):
+        """Pause or resume off-screen thumbnail dispatch (e.g., while actively scrolling)."""
+        with self._lock:
+            new_state = bool(paused)
+            if self._paused == new_state:
+                return
+            self._paused = new_state
+            if not self._paused and self._deferred_items:
+                for item in self._deferred_items:
+                    if not item[2].cancelled:
+                        self._queue.put(item)
+                self._deferred_items.clear()
+                self._check_dispatch_locked()
 
     def request(self, generation_id, doc, page_index, target_width=150, priority=PRIORITY_VISIBLE, callback=None, filepath=None, save_to_disk=None):
         """Enqueue a thumbnail render request with priority scheduling."""
@@ -1590,6 +1848,9 @@ class ThumbnailPipeline:
             task = ThumbnailTask(generation_id, doc, page_index, target_width, priority, callback, filepath=filepath, save_to_disk=save_to_disk)
             self._tasks[key] = task
             count = next(self._counter)
+            if self._paused and priority > PRIORITY_VISIBLE:
+                self._deferred_items.append((priority, count, task))
+                return task
             self._queue.put((priority, count, task))
             self._check_dispatch_locked()
             return task
@@ -1617,6 +1878,7 @@ class ThumbnailPipeline:
             for task in self._tasks.values():
                 task.cancel()
             self._tasks.clear()
+            self._deferred_items.clear()
 
     def shutdown(self, wait=False):
         """Shut down the thread pool and cancel pending jobs."""
@@ -1631,6 +1893,12 @@ class ThumbnailPipeline:
         """Dispatch queued items to executor if workers are available."""
         while not self._shutdown and self._active_workers < self.max_workers and not self._queue.empty():
             item = self._queue.get()
+            prio, _cnt, task = item
+            if task.cancelled:
+                continue
+            if self._paused and prio > PRIORITY_VISIBLE:
+                self._deferred_items.append(item)
+                continue
             self._active_workers += 1
             self.executor.submit(self._run_job, item)
 
@@ -1655,22 +1923,16 @@ class ThumbnailPipeline:
                     disk_cache = get_disk_thumbnail_cache()
                     thumb = disk_cache.get_thumbnail(doc, task.page_index, target_width=task.target_width, filepath=task.filepath)
 
-                # 2. If not cached on disk, render via PyMuPDF with doc lock
-                if thumb is None:
-                    lock = get_doc_lock(doc)
-                    if lock:
-                        with lock:
-                            if not task.cancelled and not getattr(doc, 'is_closed', False):
-                                thumb = generate_thumbnail(
-                                    doc, task.page_index, target_width=task.target_width,
-                                    filepath=task.filepath, save_to_disk=allow_disk
-                                )
-                    else:
-                        if not task.cancelled and not getattr(doc, 'is_closed', False):
-                            thumb = generate_thumbnail(
-                                doc, task.page_index, target_width=task.target_width,
-                                filepath=task.filepath, save_to_disk=allow_disk
-                            )
+                # 2. If not cached on disk, render via thread-local read-only handle (lock-free) or doc lock fallback
+                if thumb is None and not task.cancelled and not getattr(doc, 'is_closed', False):
+                    thumb = generate_thumbnail(
+                        doc,
+                        task.page_index,
+                        target_width=task.target_width,
+                        filepath=task.filepath,
+                        save_to_disk=allow_disk,
+                        use_worker_handle=True,
+                    )
             except Exception:
                 thumb = None
 
@@ -1716,6 +1978,23 @@ def cancel_generation_thumbnails(generation_id):
     pipeline = get_thumbnail_pipeline()
     pipeline.cancel_generation(generation_id)
 
+def set_thumbnail_pipeline_paused(paused: bool):
+    """Pause or resume off-screen thumbnail generation in the global pipeline."""
+    global _THUMBNAIL_PIPELINE
+    with _THUMBNAIL_PIPELINE_LOCK:
+        pipe = _THUMBNAIL_PIPELINE
+    if pipe is not None and not pipe._shutdown:
+        pipe.set_paused(bool(paused))
+
+
+def is_thumbnail_pipeline_paused() -> bool:
+    """Return True if the global thumbnail pipeline is currently paused."""
+    global _THUMBNAIL_PIPELINE
+    with _THUMBNAIL_PIPELINE_LOCK:
+        pipe = _THUMBNAIL_PIPELINE
+    return bool(pipe is not None and not pipe._shutdown and pipe.is_paused)
+
+
 def shutdown_thumbnail_pipeline(wait=False):
     """Shut down global thumbnail rendering pipeline."""
     global _THUMBNAIL_PIPELINE
@@ -1725,7 +2004,7 @@ def shutdown_thumbnail_pipeline(wait=False):
             _THUMBNAIL_PIPELINE = None
 
 
-def generate_thumbnail(doc, page_index, target_width=150, filepath=None, save_to_disk=None):
+def generate_thumbnail(doc, page_index, target_width=150, filepath=None, save_to_disk=None, use_worker_handle: bool = False):
     """Generate thumbnail, consulting persistent disk cache first.
     
     Thumbnails are only stored to disk cache when the document is clean (newly opened
@@ -1747,24 +2026,34 @@ def generate_thumbnail(doc, page_index, target_width=150, filepath=None, save_to
             return cached_pb
 
     try:
-        lock = get_doc_lock(doc)
-        if lock:
-            with lock:
-                page = doc.load_page(page_index)
+        with acquire_worker_doc(doc, filepath=filepath, allow_readonly=use_worker_handle) as (render_doc, needs_main_lock):
+            if needs_main_lock:
+                lock = get_doc_lock(render_doc)
+                if lock:
+                    with lock:
+                        page = render_doc.load_page(page_index)
+                        page_w = page.rect.width
+                        if page_w == 0:
+                            page_w = 1
+                        zoom_factor = target_width / page_w
+                        matrix = fitz.Matrix(zoom_factor, zoom_factor)
+                        pix = page.get_pixmap(matrix=matrix, alpha=False)
+                else:
+                    page = render_doc.load_page(page_index)
+                    page_w = page.rect.width
+                    if page_w == 0:
+                        page_w = 1
+                    zoom_factor = target_width / page_w
+                    matrix = fitz.Matrix(zoom_factor, zoom_factor)
+                    pix = page.get_pixmap(matrix=matrix, alpha=False)
+            else:
+                page = render_doc.load_page(page_index)
                 page_w = page.rect.width
                 if page_w == 0:
                     page_w = 1
                 zoom_factor = target_width / page_w
                 matrix = fitz.Matrix(zoom_factor, zoom_factor)
                 pix = page.get_pixmap(matrix=matrix, alpha=False)
-        else:
-            page = doc.load_page(page_index)
-            page_w = page.rect.width
-            if page_w == 0:
-                page_w = 1
-            zoom_factor = target_width / page_w
-            matrix = fitz.Matrix(zoom_factor, zoom_factor)
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
 
         # Store to disk cache
         if save_to_disk and (not is_modified or explicit_save):
@@ -2667,6 +2956,8 @@ def save_document(doc, save_path, incremental=False):
     if not doc or getattr(doc, 'is_closed', False):
         return False, "Kaydedilecek belge yok."
 
+    invalidate_worker_doc_handles(doc=doc, filepath=save_path)
+
     # If saving to .wspdf or the doc was opened as a vault container
     if save_path.lower().endswith(".wspdf") or getattr(doc, '_is_vault', False):
         vault_pw = getattr(doc, '_vault_password', None)
@@ -2697,6 +2988,7 @@ def save_document(doc, save_path, incremental=False):
 
                 try:
                     doc.save(save_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+                    invalidate_worker_doc_handles(doc=doc, filepath=save_path)
                     return True, None
                 except Exception as inc_err:
                     print(f"Incremental save failed, falling back to clean rewrite: {inc_err}")
@@ -2765,6 +3057,7 @@ def save_document(doc, save_path, incremental=False):
             copy_doc = None
 
         os.replace(temp_path, save_path)
+        invalidate_worker_doc_handles(doc=doc, filepath=save_path)
         return True, None
 
     except Exception as e:
