@@ -2326,6 +2326,10 @@ class TestLargeImageMemoryBounding:
             with patch.object(fitz, "Pixmap", wraps=fitz.Pixmap) as spy_pixmap:
                 imgs, err = pdf_handler.extract_editable_images(doc, 0)
                 assert err is None and len(imgs) == 1
+                assert imgs[0].image_bytes is None
+                assert (imgs[0].pixel_width, imgs[0].pixel_height) == (3000, 2000)
+                loaded_bytes = pdf_handler.ensure_image_bytes(doc, imgs[0])
+                assert loaded_bytes == jpeg_bytes
                 assert imgs[0].image_bytes == jpeg_bytes
                 assert spy_pixmap.call_count == 0
         finally:
@@ -2355,6 +2359,8 @@ class TestLargeImageMemoryBounding:
             for pno in range(5):
                 imgs, err = pdf_handler.extract_editable_images(doc, pno)
                 assert err is None and len(imgs) == 1
+                assert imgs[0].image_bytes is None
+                pdf_handler.ensure_image_bytes(doc, imgs[0])
                 extracted_all.append(imgs[0])
             # Stored compressed bytes across all 5 12-MP photos are < 2 MB (vs ~180 MB decoded)
             total_stored_bytes = sum(len(im.image_bytes) for im in extracted_all)

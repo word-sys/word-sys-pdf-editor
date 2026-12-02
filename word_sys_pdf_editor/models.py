@@ -668,8 +668,9 @@ class EditableText:
 
 class EditableImage:
     """Data model representing an extracted or inserted image, rubber stamp, or texture clone patch on a PDF page."""
-    def __init__(self, bbox, page_number, xref, image_bytes, is_new=False, rotation=0.0,
-                 opacity=1.0, is_stamp=False, stamp_name=None, is_patch=False):
+    def __init__(self, bbox, page_number, xref, image_bytes=None, is_new=False, rotation=0.0,
+                 opacity=1.0, is_stamp=False, stamp_name=None, is_patch=False,
+                 pixel_width=0, pixel_height=0):
         self.bbox = bbox
         self.original_bbox = bbox
         self.x = bbox[0] if bbox else 0.0
@@ -677,6 +678,8 @@ class EditableImage:
         self.page_number = page_number
         self.xref = xref
         self.image_bytes = image_bytes
+        self.pixel_width = int(pixel_width or 0)
+        self.pixel_height = int(pixel_height or 0)
         self.is_new = is_new
         self.selected = False
         self.modified = False
@@ -1668,6 +1671,130 @@ class PdfPage(GObject.GObject):
         super().__init__(index=index, thumbnail=thumbnail)
 
 
+class PageObjectsCache(dict):
+    """Bounded LRU cache for per-page editable object collections that preserves dirty pages."""
+
+    DEFAULT_MAX_UNMODIFIED = 10
+    ECO_MAX_UNMODIFIED = 4
+    _COLLECTION_KEYS = ("texts", "images", "shapes", "strokes", "form_fields")
+
+    def __init__(self, max_unmodified_pages: int = DEFAULT_MAX_UNMODIFIED):
+        super().__init__()
+        self.max_unmodified_pages = max(1, int(max_unmodified_pages))
+        self._dirty_pages: set[int] = set()
+
+    def mark_dirty(self, page_index: int) -> None:
+        """Pin page_index so it is never evicted while unsaved edits exist."""
+        if page_index is not None:
+            self._dirty_pages.add(int(page_index))
+
+    def clear_dirty(self, page_index: Optional[int] = None) -> None:
+        """Clear dirty pin for a specific page or all pages, then enforce LRU limit."""
+        if page_index is None:
+            self._dirty_pages.clear()
+        else:
+            self._dirty_pages.discard(int(page_index))
+        self._evict_unmodified()
+
+    def is_page_dirty(self, page_index: int, entry: Any = None) -> bool:
+        """Return True if page_index has unsaved edits and must not be evicted."""
+        if page_index in self._dirty_pages:
+            return True
+        if entry is None:
+            entry = super().get(page_index)
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("dirty") or entry.get("is_modified") or entry.get("modified"):
+            return True
+        for col_key in self._COLLECTION_KEYS:
+            for obj in entry.get(col_key) or ():
+                if (
+                    getattr(obj, "is_modified", False)
+                    or getattr(obj, "modified", False)
+                    or getattr(obj, "is_new", False)
+                ):
+                    return True
+                bbox = getattr(obj, "bbox", None)
+                orig_bbox = getattr(obj, "original_bbox", None)
+                if orig_bbox is not None and bbox is not None and tuple(bbox) != tuple(orig_bbox):
+                    return True
+                rot = getattr(obj, "rotation", 0.0)
+                orig_rot = getattr(obj, "original_rotation", rot)
+                if abs(float(rot or 0.0) - float(orig_rot or 0.0)) > 1e-6:
+                    return True
+        return False
+
+    def unmodified_count(self) -> int:
+        """Return the number of currently cached pages without unsaved edits."""
+        return sum(1 for k, v in super().items() if not self.is_page_dirty(k, v))
+
+    def dirty_count(self) -> int:
+        """Return the number of currently cached pages pinned with unsaved edits."""
+        return sum(1 for k, v in super().items() if self.is_page_dirty(k, v))
+
+    def set_max_unmodified(self, max_unmodified_pages: int) -> None:
+        """Update the maximum number of unmodified pages retained and evict excess entries."""
+        self.max_unmodified_pages = max(1, int(max_unmodified_pages))
+        self._evict_unmodified()
+
+    def configure_for_eco_mode(self, is_eco_mode: bool) -> None:
+        """Adjust unmodified page retention budget for Eco Mode vs Normal Mode."""
+        limit = self.ECO_MAX_UNMODIFIED if is_eco_mode else self.DEFAULT_MAX_UNMODIFIED
+        self.set_max_unmodified(limit)
+
+    def _touch(self, key: Any) -> Any:
+        val = super().__getitem__(key)
+        super().__delitem__(key)
+        super().__setitem__(key, val)
+        return val
+
+    def _evict_unmodified(self) -> None:
+        unmodified_keys = [k for k, v in super().items() if not self.is_page_dirty(k, v)]
+        excess = len(unmodified_keys) - self.max_unmodified_pages
+        if excess <= 0:
+            return
+        for key in unmodified_keys[:excess]:
+            super().pop(key, None)
+
+    def __getitem__(self, key):
+        return self._touch(key)
+
+    def get(self, key, default=None):
+        if super().__contains__(key):
+            return self._touch(key)
+        return default
+
+    def __setitem__(self, key, value):
+        if super().__contains__(key):
+            super().__delitem__(key)
+        super().__setitem__(key, value)
+        self._evict_unmodified()
+
+    def update(self, *args, **kwargs):
+        if args:
+            other = args[0]
+            if hasattr(other, "items"):
+                for k, v in other.items():
+                    self[k] = v
+            else:
+                for k, v in other:
+                    self[k] = v
+        for k, v in kwargs.items():
+            self[k] = v
+
+    def pop(self, key, *args):
+        self._dirty_pages.discard(key)
+        return super().pop(key, *args)
+
+    def __delitem__(self, key):
+        self._dirty_pages.discard(key)
+        super().__delitem__(key)
+
+    def clear(self):
+        self._dirty_pages.clear()
+        super().clear()
+
+
 @dataclass
 class DocumentSession:
     """Encapsulates the state of an open PDF document session.
@@ -1726,7 +1853,7 @@ class DocumentSession:
 
     # Page render caches
     page_cache: Dict[int, Any] = field(default_factory=dict)
-    page_objects_cache: Dict[int, Any] = field(default_factory=dict)
+    page_objects_cache: Dict[int, Any] = field(default_factory=PageObjectsCache)
 
     # Scale calibration
     scale_calibration: Optional[ScaleCalibration] = None

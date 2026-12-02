@@ -3000,8 +3000,29 @@ def get_image_rgba_bytes(doc, xref):
         except Exception:
             return None
 
+def ensure_image_bytes(doc, img_obj: Optional[EditableImage]) -> Optional[bytes]:
+    """Lazily load and cache raw/RGBA image payload bytes on an EditableImage on demand."""
+    if img_obj is None:
+        return None
+    existing = getattr(img_obj, "image_bytes", None)
+    if existing:
+        return existing
+    xref = getattr(img_obj, "xref", None)
+    if doc is None or getattr(doc, "is_closed", False) or not xref:
+        return None
+    data = get_image_rgba_bytes(doc, xref)
+    if data:
+        img_obj.image_bytes = data
+        if not getattr(img_obj, "pixel_width", 0) or not getattr(img_obj, "pixel_height", 0):
+            pw, ph = get_image_pixel_dimensions(data)
+            if pw > 0 and ph > 0:
+                img_obj.pixel_width = pw
+                img_obj.pixel_height = ph
+    return data
+
+
 def extract_editable_images(doc, page_index):
-    """Extract raster image objects and bounding boxes from a PDF page."""
+    """Extract lightweight raster image metadata and bounding boxes without copying raster bytes."""
     editable_images = []
     if not doc or not (0 <= page_index < doc.page_count):
         return [], _("err_invalid_doc_page_extract")
@@ -3032,10 +3053,9 @@ def extract_editable_images(doc, page_index):
                     continue
  
                 try:
-                    image_bytes = get_image_rgba_bytes(doc, xref)
-                    if not image_bytes:
-                        continue
-                    
+                    pixel_width = int(img_info.get('width', 0) or 0)
+                    pixel_height = int(img_info.get('height', 0) or 0)
+
                     img_rot = 0.0
                     transform = img_info.get('transform')
                     if transform and len(transform) >= 4:
@@ -3073,8 +3093,10 @@ def extract_editable_images(doc, page_index):
                         bbox=img_bbox,
                         page_number=page_index,
                         xref=xref,
-                        image_bytes=image_bytes,
-                        rotation=img_rot
+                        image_bytes=None,
+                        rotation=img_rot,
+                        pixel_width=pixel_width,
+                        pixel_height=pixel_height,
                     )
                     editable_images.append(image_obj)
                 except Exception:
@@ -3376,16 +3398,26 @@ def delete_stroke_from_page(doc, stroke_obj: EditableStroke):
 
 
 
-def extract_editable_shapes(doc, page_index):
+def extract_editable_shapes(doc, page_index, drawings=None, baselines=None, strikelines=None):
     """Extract editable geometric shapes (rectangles, ellipses)."""
     editable_shapes = []
     if not doc or not (0 <= page_index < doc.page_count):
         return [], "Invalid document or page index for shape extraction."
     try:
-        page = doc.load_page(page_index)
-        drawings = page.get_drawings()
-        baselines = _get_page_text_baselines(page)
-        strikelines = _get_page_text_strikelines(page)
+        page = None
+        if drawings is None:
+            page = doc.load_page(page_index)
+            drawings = page.get_drawings()
+        if not drawings:
+            return [], None
+        if baselines is None:
+            if page is None:
+                page = doc.load_page(page_index)
+            baselines = _get_page_text_baselines(page)
+        if strikelines is None:
+            if page is None:
+                page = doc.load_page(page_index)
+            strikelines = _get_page_text_strikelines(page)
         for drawing in drawings:
             try:
                 if _is_underline_drawing(drawing, baselines) or _is_strikethrough_drawing(drawing, strikelines):
@@ -3472,16 +3504,26 @@ def extract_editable_shapes(doc, page_index):
         return [], error_msg
 
 
-def extract_editable_strokes(doc, page_index):
+def extract_editable_strokes(doc, page_index, drawings=None, baselines=None, strikelines=None):
     """Extract editable freehand and highlighter strokes."""
     editable_strokes = []
     if not doc or not (0 <= page_index < doc.page_count):
         return [], "Invalid document or page index for stroke extraction."
     try:
-        page = doc.load_page(page_index)
-        drawings = page.get_drawings()
-        baselines = _get_page_text_baselines(page)
-        strikelines = _get_page_text_strikelines(page)
+        page = None
+        if drawings is None:
+            page = doc.load_page(page_index)
+            drawings = page.get_drawings()
+        if not drawings:
+            return [], None
+        if baselines is None:
+            if page is None:
+                page = doc.load_page(page_index)
+            baselines = _get_page_text_baselines(page)
+        if strikelines is None:
+            if page is None:
+                page = doc.load_page(page_index)
+            strikelines = _get_page_text_strikelines(page)
         for drawing in drawings:
             try:
                 if _is_underline_drawing(drawing, baselines) or _is_strikethrough_drawing(drawing, strikelines):
@@ -3555,6 +3597,33 @@ def extract_editable_strokes(doc, page_index):
         error_msg = f"Error extracting strokes from page {page_index}: {e}"
         print(error_msg)
         return [], error_msg
+
+
+def extract_editable_shapes_and_strokes(doc, page_index):
+    """Extract both shapes and strokes in a single page.get_drawings() pass."""
+    if not doc or not (0 <= page_index < doc.page_count):
+        return [], [], "Invalid document or page index for drawing extraction.", "Invalid document or page index for drawing extraction."
+    try:
+        page = doc.load_page(page_index)
+        drawings = page.get_drawings()
+        if not drawings:
+            baselines = []
+            strikelines = []
+        else:
+            baselines = _get_page_text_baselines(page)
+            strikelines = _get_page_text_strikelines(page)
+    except Exception as e:
+        err = f"Error reading drawings from page {page_index}: {e}"
+        print(err)
+        return [], [], err, err
+
+    shapes, shapes_err = extract_editable_shapes(
+        doc, page_index, drawings=drawings, baselines=baselines, strikelines=strikelines
+    )
+    strokes, strokes_err = extract_editable_strokes(
+        doc, page_index, drawings=drawings, baselines=baselines, strikelines=strikelines
+    )
+    return shapes or [], strokes or [], shapes_err, strokes_err
 
 
 _WIDGET_TYPE_MAP = {
@@ -5375,13 +5444,7 @@ def _apply_single_object_to_page(doc, page, obj):
         w = rect.x1 - rect.x0
         h = rect.y1 - rect.y0
 
-        img_bytes = getattr(obj, 'image_bytes', None)
-        if not img_bytes and getattr(obj, 'xref', None):
-            try:
-                img_bytes = get_image_rgba_bytes(doc, obj.xref)
-                obj.image_bytes = img_bytes
-            except Exception:
-                pass
+        img_bytes = ensure_image_bytes(doc, obj)
 
         if not img_bytes:
             return False, "Image bytes missing"
@@ -5976,8 +6039,7 @@ def clone_page_editor_objects(
             doc = src_session.doc
             t_list, _ = extract_editable_text(doc, src_page_idx)
             i_list, _ = extract_editable_images(doc, src_page_idx)
-            sh_list, _ = extract_editable_shapes(doc, src_page_idx)
-            st_list, _ = extract_editable_strokes(doc, src_page_idx)
+            sh_list, st_list, _, _ = extract_editable_shapes_and_strokes(doc, src_page_idx)
             f_list, _ = extract_acroform_fields(doc, src_page_idx)
             raw_texts = t_list or []
             raw_images = i_list or []
@@ -5994,8 +6056,14 @@ def clone_page_editor_objects(
         old_to_new[id(t)] = ct
         cloned_texts.append(ct)
 
+    src_doc_for_clone = getattr(src_session, "doc", None) if src_session is not None else None
+    dst_doc_for_clone = getattr(dst_session, "doc", None) if dst_session is not None else None
+    cross_doc_clone = src_doc_for_clone is not None and dst_doc_for_clone is not src_doc_for_clone
+
     cloned_images: List[Any] = []
     for img in raw_images:
+        if cross_doc_clone and not getattr(img, "image_bytes", None) and getattr(img, "xref", None):
+            ensure_image_bytes(src_doc_for_clone, img)
         cimg = copy.deepcopy(img)
         cimg.page_number = int(dst_page_idx)
         cimg.selected = False

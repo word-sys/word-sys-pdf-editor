@@ -379,6 +379,14 @@ class UndoManager:
                             command.new_properties['char_boxes'] = command.old_properties['char_boxes']
         self.undo_stack.append(command)
         self.redo_stack.clear()
+        try:
+            target_page = self._get_command_page(command)
+            if target_page is not None:
+                cache = getattr(self.window, '_page_objects_cache', None)
+                if cache is not None and hasattr(cache, 'mark_dirty'):
+                    cache.mark_dirty(target_page)
+        except Exception:
+            pass
         self._update_ui_callback()
         if hasattr(self.window, '_invalidate_spatial_index'):
             self.window._invalidate_spatial_index()
@@ -881,6 +889,8 @@ class DeleteObjectCommand(Command):
         self.is_text = isinstance(deleted_object, EditableText)
         self.is_shape = isinstance(deleted_object, EditableShape)
         self.is_stroke = isinstance(deleted_object, EditableStroke)
+        if isinstance(deleted_object, EditableImage):
+            pdf_handler.ensure_image_bytes(self._get_doc(), deleted_object)
 
     def execute(self):
         """Execute the command."""
@@ -1147,6 +1157,7 @@ class ReplaceImageCommand(Command):
     def __init__(self, window, target_image: EditableImage, new_raw_bytes: bytes):
         super().__init__(window)
         self.target_image = target_image
+        pdf_handler.ensure_image_bytes(self._get_doc(), target_image)
         self.old_image_bytes = target_image.image_bytes
         self.old_raw_bytes = getattr(target_image, 'raw_image_bytes', target_image.image_bytes)
         self.old_xref = getattr(target_image, 'xref', None)

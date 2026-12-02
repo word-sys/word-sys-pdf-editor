@@ -36,7 +36,7 @@ from . import print_handler
 from .welcome_view import WelcomeView
 from .models import (
     PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke,
-    DocumentSession, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
+    DocumentSession, PageObjectsCache, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
     StickyNoteObject, PatchObject, RedactionMark, measure_text_width, snapshot_object_state,
     simplify_stroke_points
 )
@@ -685,6 +685,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.sessions = []
         self._active_session = DocumentSession(undo_manager=UndoManager(self))
         self._active_session.continuous_scroll = is_cont
+        if hasattr(self._active_session.page_objects_cache, 'configure_for_eco_mode'):
+            self._active_session.page_objects_cache.configure_for_eco_mode(self.is_eco_mode)
         self.sessions.append(self._active_session)
         self.tab_view = None
         self.tab_bar = None
@@ -1631,6 +1633,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             continuous_scroll=self.continuous_scroll,
             undo_manager=UndoManager(self)
         )
+        if hasattr(session.page_objects_cache, 'configure_for_eco_mode'):
+            session.page_objects_cache.configure_for_eco_mode(getattr(self, 'is_eco_mode', False))
         return session
 
     def add_session(self, session: DocumentSession, switch_to: bool = True):
@@ -1849,7 +1853,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if sess is not None:
             return sess.page_objects_cache
         if not hasattr(self, '_fallback_page_objects_cache'):
-            self._fallback_page_objects_cache = {}
+            limit = (
+                PageObjectsCache.ECO_MAX_UNMODIFIED
+                if getattr(self, 'is_eco_mode', False)
+                else PageObjectsCache.DEFAULT_MAX_UNMODIFIED
+            )
+            self._fallback_page_objects_cache = PageObjectsCache(max_unmodified_pages=limit)
         return self._fallback_page_objects_cache
 
     @property
@@ -5147,6 +5156,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.is_eco_mode = bool(enabled)
         set_eco_mode_enabled(self.is_eco_mode)
         pdf_handler.configure_memory_limits(self.is_eco_mode)
+        for sess in list(getattr(self, 'sessions', []) or []):
+            cache = getattr(sess, 'page_objects_cache', None)
+            if cache is not None and hasattr(cache, 'configure_for_eco_mode'):
+                cache.configure_for_eco_mode(self.is_eco_mode)
+        fallback_cache = getattr(self, '_fallback_page_objects_cache', None)
+        if fallback_cache is not None and hasattr(fallback_cache, 'configure_for_eco_mode'):
+            fallback_cache.configure_for_eco_mode(self.is_eco_mode)
 
         action = self.lookup_action("toggle_eco_mode")
         if action and action.get_state().get_boolean() != self.is_eco_mode:
@@ -5549,8 +5565,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         texts, _ = pdf_handler.extract_editable_text(self.doc, page_index)
         images, _ = pdf_handler.extract_editable_images(self.doc, page_index)
-        shapes, _ = pdf_handler.extract_editable_shapes(self.doc, page_index)
-        strokes, _ = pdf_handler.extract_editable_strokes(self.doc, page_index)
+        shapes, strokes, _, _ = pdf_handler.extract_editable_shapes_and_strokes(self.doc, page_index)
         form_fields, _ = pdf_handler.extract_acroform_fields(self.doc, page_index)
 
         objs = {
@@ -5613,9 +5628,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.editable_texts = texts or []
             images, _ = pdf_handler.extract_editable_images(self.doc, page_index)
             self.editable_images = images or []
-            shapes, _ = pdf_handler.extract_editable_shapes(self.doc, page_index)
+            shapes, strokes, _, _ = pdf_handler.extract_editable_shapes_and_strokes(self.doc, page_index)
             self.editable_shapes = shapes or []
-            strokes, _ = pdf_handler.extract_editable_strokes(self.doc, page_index)
             self.editable_strokes = strokes or []
             if isinstance(existing_partial, dict) and 'form_fields' in existing_partial:
                 self.form_fields = existing_partial.get('form_fields', [])
@@ -5750,14 +5764,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self.editable_images = images
 
-            shapes, shapes_error = pdf_handler.extract_editable_shapes(self.doc, page_index)
+            shapes, strokes, shapes_error, strokes_error = pdf_handler.extract_editable_shapes_and_strokes(self.doc, page_index)
             if shapes_error:
                 print(f"Warning: Could not extract shapes from page {page_index + 1}: {shapes_error}")
                 self.editable_shapes = []
             else:
                 self.editable_shapes = shapes
 
-            strokes, strokes_error = pdf_handler.extract_editable_strokes(self.doc, page_index)
             if strokes_error:
                 print(f"Warning: Could not extract strokes from page {page_index + 1}: {strokes_error}")
                 self.editable_strokes = []
@@ -6488,20 +6501,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.set_dash([])
                 cr.restore()
 
-            if isinstance(self.dragged_object, EditableImage) and self.dragged_object.image_bytes:
-                try:
-                    pixbuf = utils.get_decoded_pixbuf(self.dragged_object.image_bytes)
-                    if pixbuf and ghost_w > 0 and ghost_h > 0:
-                        cr.save()
-                        cr.translate(ghost_x, ghost_y)
-                        cr.scale(ghost_w / pixbuf.get_width(), ghost_h / pixbuf.get_height())
-                        Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0)
-                        cr.paint_with_alpha(0.6)
-                        cr.restore()
-                except Exception as e:
-                    cr.set_source_rgba(0.2, 0.5, 0.8, 0.5)
-                    cr.rectangle(ghost_x, ghost_y, ghost_w, ghost_h)
-                    cr.fill()
+            if isinstance(self.dragged_object, EditableImage):
+                drag_img_bytes = pdf_handler.ensure_image_bytes(self.doc, self.dragged_object)
+                if drag_img_bytes:
+                    try:
+                        pixbuf = utils.get_decoded_pixbuf(drag_img_bytes)
+                        if pixbuf and ghost_w > 0 and ghost_h > 0:
+                            cr.save()
+                            cr.translate(ghost_x, ghost_y)
+                            cr.scale(ghost_w / pixbuf.get_width(), ghost_h / pixbuf.get_height())
+                            Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0)
+                            cr.paint_with_alpha(0.6)
+                            cr.restore()
+                    except Exception as e:
+                        cr.set_source_rgba(0.2, 0.5, 0.8, 0.5)
+                        cr.rectangle(ghost_x, ghost_y, ghost_w, ghost_h)
+                        cr.fill()
                 if lt and getattr(lt, 'bbox', None) and getattr(lt, 'text', None):
                     lx1, ly1, lx2, ly2 = lt.bbox
                     cr.save()
@@ -6649,7 +6664,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 continue
             if img_obj is self.dragged_object:
                 continue
-            if not getattr(img_obj, 'bbox', None) or not getattr(img_obj, 'image_bytes', None):
+            if not getattr(img_obj, 'bbox', None):
+                continue
+            img_bytes_to_draw = pdf_handler.ensure_image_bytes(self.doc, img_obj)
+            if not img_bytes_to_draw:
                 continue
             x1, y1, x2, y2 = img_obj.bbox
             if x2 < clip_x1 or x1 > clip_x2 or y2 < clip_y1 or y1 > clip_y2:
