@@ -1357,6 +1357,7 @@ class AddFormFieldCommand(Command):
         sess = self._get_target_session()
         if sess is not None:
             sess.document_modified = True
+            sess.has_acroforms = None
         self.window.document_modified = True
         doc = self._get_doc()
         if self._is_session_active():
@@ -1434,6 +1435,7 @@ class DeleteFormFieldCommand(Command):
         sess = self._get_target_session()
         if sess is not None:
             sess.document_modified = True
+            sess.has_acroforms = None
         self.window.document_modified = True
         doc = self._get_doc()
         if self._is_session_active():

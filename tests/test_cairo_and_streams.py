@@ -449,8 +449,12 @@ class TestContentStreamReplacement(unittest.TestCase):
         try:
             if hasattr(self.win, '_hide_inline_editor'):
                 self.win._hide_inline_editor()
-            if self.win.doc:
+            if hasattr(self.win, 'close_document'):
+                self.win.close_document()
+            elif self.win.doc:
                 self.win.doc.close()
+            if hasattr(self.win, 'destroy'):
+                self.win.destroy()
         except Exception:
             pass
         self.temp_dir.cleanup()

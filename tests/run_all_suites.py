@@ -1,6 +1,6 @@
 """Unified Multi-Suite Automated Regression Runner for word-sys-pdf-editor.
 
-Provides categorized suite discovery and execution across all 22 automated test suites:
+Provides categorized suite discovery and execution across all 23 automated test suites:
 - AcroForms & Form Builder
 - Corporate Tools (Stamps, Sticky Notes, Measurements, Compression, Merge & Export)
 - Digital Signatures & Security
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import unittest
 from typing import Dict, List
@@ -44,6 +45,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
     "continuous": [
         "test_continuous_scroll_suite.py",
         "test_core_and_navigation.py",
+        "test_view_mode_fast_path.py",
     ],
     "editing": [
         "test_text_editing_suite.py",
@@ -88,6 +90,11 @@ def main(argv: List[str] | None = None) -> int:
         action="store_true",
         help="List all registered suite files and exit.",
     )
+    parser.add_argument(
+        "--in-process",
+        action="store_true",
+        help="Run multiple suite files in a single Python process instead of sequential isolated subprocesses.",
+    )
     args, extra = parser.parse_known_args(argv)
 
     tests_dir = os.path.dirname(os.path.abspath(__file__))
@@ -100,6 +107,20 @@ def main(argv: List[str] | None = None) -> int:
     if args.list:
         for fname in target_files:
             print(os.path.join(tests_dir, fname))
+        return 0
+
+    if len(target_files) > 1 and not args.in_process:
+        failed_files: List[str] = []
+        for idx, fname in enumerate(target_files, start=1):
+            fpath = os.path.join(tests_dir, fname)
+            print(f"[{idx}/{len(target_files)}] Running {fname} ...", flush=True)
+            cmd = [sys.executable, "-m", "pytest", fpath, *extra]
+            proc = subprocess.run(cmd)
+            if proc.returncode != 0:
+                failed_files.append(f"{fname} (exit {proc.returncode})")
+        if failed_files:
+            print("Failed suites:", ", ".join(failed_files), flush=True)
+            return 1
         return 0
 
     try:

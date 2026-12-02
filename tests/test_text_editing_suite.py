@@ -71,6 +71,7 @@ class TestInlineTextEditorOverlay(unittest.TestCase):
             self.win.set_continuous_scroll_mode(False)
             doc_loaded, _ = pdf_handler.load_pdf_document(self.doc_path)
             self.win._finish_loading(doc_loaded, None, self.doc_path, 0, self.win._active_session)
+            self.win.view_mode = False
             self.doc = self.win.doc
         else:
             self.win = None
@@ -82,11 +83,14 @@ class TestInlineTextEditorOverlay(unittest.TestCase):
                 self.win.hide_text_editor()
             except Exception:
                 pass
-            if self.win.doc:
-                try:
-                    self.win.doc.close()
-                except Exception:
-                    pass
+            try:
+                self.win.close_document()
+            except Exception:
+                pass
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
         elif self.doc:
             try:
                 self.doc.close()
@@ -394,22 +398,25 @@ class TestInlineTextEditorOverlay(unittest.TestCase):
         doc_rot.close()
 
         win_rot = PdfEditorWindow(application=self.app)
-        win_rot.font_scan_in_progress = False
-        loaded, _ = pdf_handler.load_pdf_document(rot_path)
-        win_rot._finish_loading(loaded, None, rot_path, 0, win_rot._active_session)
+        try:
+            win_rot.font_scan_in_progress = False
+            loaded, _ = pdf_handler.load_pdf_document(rot_path)
+            win_rot._finish_loading(loaded, None, rot_path, 0, win_rot._active_session)
+            win_rot.view_mode = False
 
-        self.assertGreater(len(win_rot.editable_texts), 0)
-        target = win_rot.editable_texts[0]
+            self.assertGreater(len(win_rot.editable_texts), 0)
+            target = win_rot.editable_texts[0]
 
-        win_rot._show_inline_editor(target)
-        self.assertIsNotNone(win_rot.inline_editor_widget)
-        # Margin top and start should be strictly within visual boundaries
-        self.assertGreaterEqual(win_rot.inline_editor_widget.get_margin_start(), 0)
-        self.assertGreaterEqual(win_rot.inline_editor_widget.get_margin_top(), 0)
+            win_rot._show_inline_editor(target)
+            self.assertIsNotNone(win_rot.inline_editor_widget)
+            # Margin top and start should be strictly within visual boundaries
+            self.assertGreaterEqual(win_rot.inline_editor_widget.get_margin_start(), 0)
+            self.assertGreaterEqual(win_rot.inline_editor_widget.get_margin_top(), 0)
 
-        win_rot.hide_text_editor()
-        if win_rot.doc:
-            win_rot.doc.close()
+            win_rot.hide_text_editor()
+        finally:
+            win_rot.close_document()
+            win_rot.destroy()
 
     @unittest.skipUnless(has_screen_display(), "Screen display not available")
     def test_sequential_edits_and_undo_redo_cycle(self):
@@ -1911,57 +1918,67 @@ def test_multipage_rotate_page_change_undo_redo_and_save(tmp_path):
     doc.close()
 
     win = PdfEditorWindow()
-    loaded, err = pdf_handler.load_pdf_document(orig_path)
-    win._finish_loading(loaded, None, orig_path, 0, win._active_session)
+    win2 = None
+    try:
+        loaded, err = pdf_handler.load_pdf_document(orig_path)
+        win._finish_loading(loaded, None, orig_path, 0, win._active_session)
+        win.view_mode = False
 
-    assert len(win.editable_texts) == 1
-    obj = win.editable_texts[0]
-    assert obj.rotation == 0.0
+        assert len(win.editable_texts) == 1
+        obj = win.editable_texts[0]
+        assert obj.rotation == 0.0
 
-    from word_sys_pdf_editor.undo_manager import RotateObjectCommand
-    cmd = RotateObjectCommand(win, obj, 0.0, 90.0)
-    cmd.execute()
-    win.undo_manager.add_command(cmd)
-    assert obj.rotation == 90.0
+        from word_sys_pdf_editor.undo_manager import RotateObjectCommand
+        cmd = RotateObjectCommand(win, obj, 0.0, 90.0)
+        cmd.execute()
+        win.undo_manager.add_command(cmd)
+        assert obj.rotation == 90.0
 
-    # Switch to page 1
-    win._load_page(1)
-    assert win.current_page_index == 1
-    assert len(win.editable_texts) == 1
-    assert win.editable_texts[0].text == "Hello Page One"
+        # Switch to page 1
+        win._load_page(1)
+        assert win.current_page_index == 1
+        assert len(win.editable_texts) == 1
+        assert win.editable_texts[0].text == "Hello Page One"
 
-    # Switch back to page 0
-    win._load_page(0)
-    assert win.current_page_index == 0
-    assert len(win.editable_texts) == 1
-    restored_obj = win.editable_texts[0]
-    assert restored_obj.rotation == 90.0
+        # Switch back to page 0
+        win._load_page(0)
+        assert win.current_page_index == 0
+        assert len(win.editable_texts) == 1
+        restored_obj = win.editable_texts[0]
+        assert restored_obj.rotation == 90.0
 
-    # Switch to page 1 and undo
-    win._load_page(1)
-    assert win.current_page_index == 1
-    win.undo_manager.undo()
-    assert win.current_page_index == 0
-    assert win.editable_texts[0].rotation == 0.0
+        # Switch to page 1 and undo
+        win._load_page(1)
+        assert win.current_page_index == 1
+        win.undo_manager.undo()
+        assert win.current_page_index == 0
+        assert win.editable_texts[0].rotation == 0.0
 
-    # Redo
-    win.undo_manager.redo()
-    assert win.current_page_index == 0
-    assert win.editable_texts[0].rotation == 90.0
+        # Redo
+        win.undo_manager.redo()
+        assert win.current_page_index == 0
+        assert win.editable_texts[0].rotation == 90.0
 
-    # Save document
-    win.save_document(saved_path)
-    win.wait_for_save()
+        # Save document
+        win.save_document(saved_path)
+        win.wait_for_save()
 
-    # Reopen saved document fresh
-    win2 = PdfEditorWindow()
-    loaded2, err2 = pdf_handler.load_pdf_document(saved_path)
-    win2._finish_loading(loaded2, None, saved_path, 0, win2._active_session)
+        # Reopen saved document fresh
+        win2 = PdfEditorWindow()
+        loaded2, err2 = pdf_handler.load_pdf_document(saved_path)
+        win2._finish_loading(loaded2, None, saved_path, 0, win2._active_session)
+        win2.view_mode = False
 
-    assert len(win2.editable_texts) == 1
-    reopened_obj = win2.editable_texts[0]
-    assert reopened_obj.text == "Hello Page Zero"
-    assert reopened_obj.rotation == 90.0
+        assert len(win2.editable_texts) == 1
+        reopened_obj = win2.editable_texts[0]
+        assert reopened_obj.text == "Hello Page Zero"
+        assert reopened_obj.rotation == 90.0
+    finally:
+        win.close_document()
+        win.destroy()
+        if win2 is not None:
+            win2.close_document()
+            win2.destroy()
 
 
 

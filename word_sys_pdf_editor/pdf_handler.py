@@ -272,6 +272,8 @@ def invalidate_page_cache(doc=None, page_index=None):
             if surf is not None and getattr(surf, 'get_width', lambda: 0)() > 0:
                 with _stale_page_cache_lock:
                     _stale_page_cache[(k[0], k[1])] = (surf, float(k[2]))
+                    while len(_stale_page_cache) > 8:
+                        _stale_page_cache.pop(next(iter(_stale_page_cache)), None)
 
 def rotate_point(x, y, cx, cy, angle_degrees):
     """Rotate point (x, y) around pivot (cx, cy) by angle_degrees clockwise."""
@@ -3621,7 +3623,17 @@ def has_acroforms(doc) -> bool:
     try:
         if bool(getattr(doc, "is_form_pdf", False)):
             return True
-        for p_idx in range(len(doc)):
+        page_count = len(doc)
+        if page_count > 32 and getattr(doc, "is_pdf", True):
+            try:
+                catalog = doc.pdf_catalog()
+                if catalog > 0:
+                    key_type, _ = doc.xref_get_key(catalog, "AcroForm")
+                    if key_type == "null":
+                        return False
+            except Exception:
+                pass
+        for p_idx in range(page_count):
             page = doc.load_page(p_idx)
             for _ in page.widgets():
                 return True

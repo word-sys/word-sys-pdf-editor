@@ -1,0 +1,409 @@
+"""Regression tests for View-Mode zero-extraction fast path and debounced Edit-Mode loading."""
+
+import os
+import sys
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import fitz
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+from word_sys_pdf_editor import pdf_handler
+from word_sys_pdf_editor.models import DocumentSession, EditableText
+from word_sys_pdf_editor.window import PdfEditorWindow, ScrollVelocityTracker
+
+
+def _create_rich_pdf(page_count: int = 12, with_acroform_on_page: int | None = None) -> fitz.Document:
+    """Create an in-memory multi-page PDF containing text, vector drawings, and optional AcroForm."""
+    doc = fitz.open()
+    for idx in range(page_count):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), f"Page {idx + 1} Sample Heading", fontsize=14)
+        page.draw_rect(fitz.Rect(72, 140, 220, 200), color=(0, 0, 1), fill=(0.9, 0.9, 1.0))
+        if with_acroform_on_page is not None and idx == with_acroform_on_page:
+            widget = fitz.Widget()
+            widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+            widget.field_name = f"field_p{idx}"
+            widget.rect = fitz.Rect(72, 240, 250, 270)
+            widget.field_value = "initial"
+            page.add_widget(widget)
+    raw = doc.tobytes()
+    doc.close()
+    return fitz.open(stream=raw, filetype="pdf")
+
+
+class _StubNavigationWindow:
+    """Lightweight window harness binding PdfEditorWindow navigation, caching, and mode methods."""
+
+    def __init__(self, doc: fitz.Document, view_mode: bool = True):
+        self._active_session = DocumentSession(doc=doc, view_mode=view_mode, continuous_scroll=True)
+        self.sessions = [self._active_session]
+        self.doc = doc
+        self.current_page_index = 0
+        self.zoom_level = 1.0
+        self.page_gap = 16
+        self.continuous_page_offsets = []
+        self.continuous_total_height = 0.0
+        self.continuous_max_width = 0.0
+        self.current_pdf_page_width = 595
+        self.current_pdf_page_height = 842
+        self.inline_editor_widget = None
+        self.drag_start_page_index = 0
+        self.drag_threshold_passed = False
+        self.tool_mode = "select"
+        self.async_page_rendering = False
+        self.is_eco_mode = False
+        self._is_programmatic_scrolling = False
+        self._is_closing = False
+        self._scroll_tracker = ScrollVelocityTracker()
+        self._scroll_settle_timer_id = None
+        self._edit_objects_debounce_timer_id = None
+        self._edit_objects_debounce_target_page = None
+        self._page_objects_pending_extraction = None
+        self.EDIT_OBJECTS_DEBOUNCE_MS = 30
+
+        self.pdf_view = Gtk.DrawingArea()
+        self.pdf_view.set_content_width(595)
+        self.pdf_view.set_content_height(842)
+        self.pdf_scroll = Gtk.ScrolledWindow()
+        self.v_adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=12000.0, step_increment=20.0, page_increment=200.0, page_size=600.0)
+        self.h_adj = Gtk.Adjustment(value=0.0, lower=0.0, upper=1000.0, step_increment=20.0, page_increment=200.0, page_size=800.0)
+        self.pdf_scroll.set_vadjustment(self.v_adj)
+        self.pdf_scroll.set_hadjustment(self.h_adj)
+        self.window_title_widget = Adw.WindowTitle()
+        self.page_label = Gtk.Label()
+        self.status_label = Gtk.Label()
+        self.thumbnail_selection_model = None
+        self.undo_manager = MagicMock()
+        self.font_scan_in_progress = False
+        self.is_saving = False
+
+    view_mode = PdfEditorWindow.view_mode
+    continuous_scroll = PdfEditorWindow.continuous_scroll
+    _page_objects_cache = PdfEditorWindow._page_objects_cache
+    editable_texts = PdfEditorWindow.editable_texts
+    editable_images = PdfEditorWindow.editable_images
+    editable_shapes = PdfEditorWindow.editable_shapes
+    editable_strokes = PdfEditorWindow.editable_strokes
+    form_fields = PdfEditorWindow.form_fields
+    selected_text = PdfEditorWindow.selected_text
+    selected_image = PdfEditorWindow.selected_image
+    selected_shape = PdfEditorWindow.selected_shape
+    selected_stroke = PdfEditorWindow.selected_stroke
+    selected_form_field = PdfEditorWindow.selected_form_field
+    view_sel_start = PdfEditorWindow.view_sel_start
+    view_sel_rect = PdfEditorWindow.view_sel_rect
+    view_selected_text = PdfEditorWindow.view_selected_text
+
+    _fast_get_page_dimension = PdfEditorWindow._fast_get_page_dimension
+    _invalidate_continuous_layout = PdfEditorWindow._invalidate_continuous_layout
+    _recompute_continuous_layout = PdfEditorWindow._recompute_continuous_layout
+    _update_canvas_content_size = PdfEditorWindow._update_canvas_content_size
+    get_page_canvas_rect = PdfEditorWindow.get_page_canvas_rect
+    canvas_to_page_coords = PdfEditorWindow.canvas_to_page_coords
+    is_canvas_point_on_page = PdfEditorWindow.is_canvas_point_on_page
+    get_visible_viewport_rect = PdfEditorWindow.get_visible_viewport_rect
+    get_visible_page_indices = PdfEditorWindow.get_visible_page_indices
+    get_dominant_visible_page_index = PdfEditorWindow.get_dominant_visible_page_index
+    _on_canvas_scrolled = PdfEditorWindow._on_canvas_scrolled
+    _get_page_objects = PdfEditorWindow._get_page_objects
+    _stash_page_objects = PdfEditorWindow._stash_page_objects
+    _restore_page_objects = PdfEditorWindow._restore_page_objects
+    _switch_active_page = PdfEditorWindow._switch_active_page
+    _load_page = PdfEditorWindow._load_page
+    _toggle_view_edit_mode = PdfEditorWindow._toggle_view_edit_mode
+    _sync_window_title_and_subtitle = PdfEditorWindow._sync_window_title_and_subtitle
+    update_page_label = PdfEditorWindow.update_page_label
+
+    def commit_pending_format_change(self):
+        pass
+
+    def _apply_and_hide_editor(self, force_apply=False):
+        pass
+
+    def hide_text_editor(self):
+        pass
+
+    def _clear_form_field_overlays(self):
+        pass
+
+    def _create_form_field_overlays(self):
+        pass
+
+    def _close_active_form_field_editor(self):
+        pass
+
+    def _sync_thumbnail_selection(self):
+        pass
+
+    def _update_ui_state(self):
+        pass
+
+    def set_title(self, title):
+        self._title = title
+
+    def _trigger_directional_prefetch(self):
+        pass
+
+    def cleanup_timers(self):
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        if self._scroll_settle_timer_id is not None:
+            try:
+                GLib.source_remove(self._scroll_settle_timer_id)
+            except Exception:
+                pass
+            self._scroll_settle_timer_id = None
+
+
+def _pump_glib(duration_ms: int = 80):
+    ctx = GLib.MainContext.default()
+    deadline = time.monotonic() + (duration_ms / 1000.0)
+    while time.monotonic() < deadline:
+        while ctx.pending():
+            ctx.iteration(False)
+        time.sleep(0.005)
+
+
+class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
+    """Verify zero-extraction View-Mode navigation, cached AcroForm detection, and debounced Edit-Mode loading."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not Gtk.is_initialized():
+            Gtk.init()
+
+    def tearDown(self):
+        pdf_handler._page_snapshots.clear()
+
+    def test_view_mode_zero_extraction_on_load_and_switch(self):
+        """View Mode skips all text/image/shape/stroke/AcroForm extraction for non-form PDFs."""
+        doc = _create_rich_pdf(page_count=6, with_acroform_on_page=None)
+        win = _StubNavigationWindow(doc, view_mode=True)
+        try:
+            with (
+                patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text,
+                patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
+                patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
+                patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_acroform_fields", wraps=pdf_handler.extract_acroform_fields) as m_form,
+                patch.object(pdf_handler, "has_acroforms", wraps=pdf_handler.has_acroforms) as m_has_forms,
+            ):
+                win._load_page(0, reload_objects=True)
+                for p_idx in range(1, 6):
+                    win._switch_active_page(p_idx)
+                win._load_page(2, reload_objects=False)
+
+                self.assertEqual(m_text.call_count, 0)
+                self.assertEqual(m_img.call_count, 0)
+                self.assertEqual(m_shape.call_count, 0)
+                self.assertEqual(m_stroke.call_count, 0)
+                self.assertEqual(m_form.call_count, 0)
+                self.assertEqual(m_has_forms.call_count, 1)
+                self.assertIs(win._active_session.has_acroforms, False)
+                self.assertEqual(win.editable_texts, [])
+                self.assertEqual(win.form_fields, [])
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_view_mode_extracts_only_acroforms_when_present(self):
+        """View Mode loads lightweight AcroForm fields when document has forms while skipping heavy extractors."""
+        doc = _create_rich_pdf(page_count=4, with_acroform_on_page=1)
+        win = _StubNavigationWindow(doc, view_mode=True)
+        try:
+            with (
+                patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text,
+                patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
+                patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
+                patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_acroform_fields", wraps=pdf_handler.extract_acroform_fields) as m_form,
+            ):
+                win._load_page(0, reload_objects=True)
+                self.assertIs(win._active_session.has_acroforms, True)
+                self.assertEqual(win.form_fields, [])
+
+                win._switch_active_page(1)
+                self.assertEqual(len(win.form_fields), 1)
+                self.assertEqual(win.form_fields[0].field_name, "field_p1")
+
+                # Revisiting page 1 in View Mode reuses cached form fields without re-extracting
+                form_calls_after_first_visit = m_form.call_count
+                win._switch_active_page(0)
+                win._switch_active_page(1)
+                self.assertEqual(m_form.call_count, form_calls_after_first_visit)
+                self.assertEqual(len(win.form_fields), 1)
+
+                self.assertEqual(m_text.call_count, 0)
+                self.assertEqual(m_img.call_count, 0)
+                self.assertEqual(m_shape.call_count, 0)
+                self.assertEqual(m_stroke.call_count, 0)
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_switching_view_to_edit_mode_extracts_current_page_once_and_preserves_skipped_pages(self):
+        """Switching from View Mode to Edit Mode extracts current page on demand without poisoning skipped pages."""
+        doc = _create_rich_pdf(page_count=4)
+        win = _StubNavigationWindow(doc, view_mode=True)
+        try:
+            with (
+                patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text,
+                patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
+                patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
+                patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+            ):
+                win._load_page(0, reload_objects=True)
+                win._switch_active_page(2)
+                self.assertEqual(m_text.call_count, 0)
+
+                # Enter Edit Mode on page 2 -> extracts page 2 exactly once
+                win._toggle_view_edit_mode()
+                self.assertFalse(win.view_mode)
+                self.assertEqual(m_text.call_count, 1)
+                self.assertEqual(m_img.call_count, 1)
+                self.assertEqual(m_shape.call_count, 1)
+                self.assertEqual(m_stroke.call_count, 1)
+                self.assertTrue(any("Page 3" in t.text for t in win.editable_texts))
+
+                # Toggle View -> Edit again on same page -> zero redundant extractions
+                win._toggle_view_edit_mode()
+                self.assertTrue(win.view_mode)
+                win._toggle_view_edit_mode()
+                self.assertFalse(win.view_mode)
+                self.assertEqual(m_text.call_count, 1)
+
+                # Switch back to page 0 (previously visited only in View Mode) -> extracts page 0 cleanly
+                win._switch_active_page(0)
+                self.assertEqual(m_text.call_count, 2)
+                self.assertTrue(any("Page 1" in t.text for t in win.editable_texts))
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_rapid_scroll_in_edit_mode_debounces_and_skips_intermediate_pages(self):
+        """Rapid continuous scrolling in Edit Mode skips extracting intermediate pages and loads only settled page."""
+        doc = _create_rich_pdf(page_count=12)
+        win = _StubNavigationWindow(doc, view_mode=False)
+        win._recompute_continuous_layout()
+        try:
+            win._load_page(0, reload_objects=False)
+            _pump_glib(duration_ms=20)
+            win._is_programmatic_scrolling = False
+
+            with (
+                patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text,
+                patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
+                patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
+                patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+            ):
+                # Rapidly scroll across pages 1..9 without pausing
+                for p_idx in range(1, 10):
+                    target_y = win.continuous_page_offsets[p_idx][1] + 50.0
+                    win.v_adj.set_value(target_y)
+                    win._on_canvas_scrolled(win.v_adj)
+
+                self.assertEqual(win.current_page_index, 9)
+                # Zero synchronous extractions during rapid scroll!
+                self.assertEqual(m_text.call_count, 0)
+                self.assertEqual(m_img.call_count, 0)
+                self.assertEqual(m_shape.call_count, 0)
+                self.assertEqual(m_stroke.call_count, 0)
+
+                # Let debounce settle
+                _pump_glib(duration_ms=90)
+
+                # Only settled page 9 extracted once
+                self.assertEqual(m_text.call_count, 1)
+                self.assertEqual(m_text.call_args[0][1], 9)
+                self.assertTrue(any("Page 10" in t.text for t in win.editable_texts))
+
+                # Intermediate skipped pages (e.g. page 4) were not poisoned in cache
+                self.assertFalse(PdfEditorWindow._is_page_objects_extracted(win, 4))
+                win._switch_active_page(4)
+                self.assertEqual(m_text.call_count, 2)
+                self.assertTrue(any("Page 5" in t.text for t in win.editable_texts))
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_debounced_edit_page_flushes_immediately_on_demand_and_preserves_cached_edits(self):
+        """Pending debounced page extracts immediately on demand, while already-cached pages restore immediately."""
+        doc = _create_rich_pdf(page_count=6)
+        win = _StubNavigationWindow(doc, view_mode=False)
+        win._recompute_continuous_layout()
+        try:
+            win._load_page(0, reload_objects=False)
+            _pump_glib(duration_ms=20)
+            win._is_programmatic_scrolling = False
+            custom_text = EditableText(x=10.0, y=10.0, text="Unsaved Edit P0", page_number=0)
+            win.editable_texts.append(custom_text)
+
+            with patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text:
+                # Scroll to page 3 (debounced)
+                win.v_adj.set_value(win.continuous_page_offsets[3][1] + 40.0)
+                win._on_canvas_scrolled(win.v_adj)
+                self.assertEqual(win.current_page_index, 3)
+                self.assertEqual(m_text.call_count, 0)
+                self.assertIsNotNone(win._edit_objects_debounce_timer_id)
+
+                # Immediate on-demand flush (as triggered by click/drag before debounce expires)
+                PdfEditorWindow._ensure_current_page_objects_loaded(win)
+                self.assertIsNone(win._edit_objects_debounce_timer_id)
+                self.assertEqual(m_text.call_count, 1)
+                self.assertTrue(any("Page 4" in t.text for t in win.editable_texts))
+
+                # Scroll back to already-cached page 0 -> restores immediately without debounce or re-extraction
+                win.v_adj.set_value(win.continuous_page_offsets[0][1] + 40.0)
+                win._on_canvas_scrolled(win.v_adj)
+                self.assertEqual(win.current_page_index, 0)
+                self.assertIsNone(win._edit_objects_debounce_timer_id)
+                self.assertEqual(m_text.call_count, 1)
+                self.assertTrue(any(t.text == "Unsaved Edit P0" for t in win.editable_texts))
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_no_blocking_gc_collect_in_page_switch_hot_paths(self):
+        """Neither _switch_active_page nor _load_page invokes blocking gc.collect on page jumps."""
+        doc = _create_rich_pdf(page_count=8)
+        win = _StubNavigationWindow(doc, view_mode=True)
+        try:
+            with patch("word_sys_pdf_editor.window.gc.collect") as mock_gc:
+                win._load_page(0, reload_objects=True)
+                win._switch_active_page(5)
+                win._switch_active_page(0)
+                win._load_page(6)
+                win.view_mode = False
+                win._switch_active_page(1)
+                win._load_page(7)
+                self.assertEqual(mock_gc.call_count, 0)
+        finally:
+            win.cleanup_timers()
+            doc.close()
+
+    def test_has_acroforms_fast_catalog_check_on_large_non_form_pdf(self):
+        """Large non-form PDFs skip full per-page widget scanning in has_acroforms."""
+        doc = _create_rich_pdf(page_count=40, with_acroform_on_page=None)
+        try:
+            with patch.object(doc, "load_page", wraps=doc.load_page) as mock_load_page:
+                self.assertFalse(pdf_handler.has_acroforms(doc))
+                self.assertEqual(mock_load_page.call_count, 0)
+        finally:
+            doc.close()
+
+        session = DocumentSession()
+        self.assertIsNone(session.has_acroforms)
+        session.has_acroforms = True
+        session.close()
+        self.assertIsNone(session.has_acroforms)
+
+
+if __name__ == "__main__":
+    unittest.main()

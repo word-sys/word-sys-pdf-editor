@@ -62,24 +62,26 @@ class TestPerformanceBenchmarks(unittest.TestCase):
             doc.close()
 
             win = PdfEditorWindow()
-            win.font_scan_in_progress = False
+            try:
+                win.font_scan_in_progress = False
 
-            t0 = time.perf_counter()
-            loaded_doc, err = pdf_handler.load_pdf_document(pdf_path)
-            self.assertIsNone(err)
-            self.assertIsNotNone(loaded_doc)
-            win._finish_loading(loaded_doc, None, pdf_path, 0, win._active_session)
-            open_ms = (time.perf_counter() - t0) * 1000.0
+                t0 = time.perf_counter()
+                loaded_doc, err = pdf_handler.load_pdf_document(pdf_path)
+                self.assertIsNone(err)
+                self.assertIsNotNone(loaded_doc)
+                win._finish_loading(loaded_doc, None, pdf_path, 0, win._active_session)
+                open_ms = (time.perf_counter() - t0) * 1000.0
 
-            self.assertEqual(len(win.doc), 1000)
-            # Measured baseline ~25-70 ms; generous threshold 500 ms for slower CI machines
-            self.assertLess(
-                open_ms,
-                500.0,
-                f"Opening 1,000-page document took {open_ms:.1f} ms (expected < 500 ms)",
-            )
-
-            loaded_doc.close()
+                self.assertEqual(len(win.doc), 1000)
+                # Measured baseline ~25-70 ms; generous threshold 500 ms for slower CI machines
+                self.assertLess(
+                    open_ms,
+                    500.0,
+                    f"Opening 1,000-page document took {open_ms:.1f} ms (expected < 500 ms)",
+                )
+            finally:
+                win.close_document()
+                win.destroy()
         finally:
             if os.path.exists(pdf_path):
                 os.remove(pdf_path)
@@ -120,30 +122,32 @@ class TestPerformanceBenchmarks(unittest.TestCase):
 
             # Verify background save in PdfEditorWindow returns immediately and keeps UI responsive
             win = PdfEditorWindow()
-            win.font_scan_in_progress = False
-            win.doc = live_doc
-            win._active_session.doc = live_doc
-            win._active_session.pdf_path = pdf_path
-            win.load_document = MagicMock()
+            try:
+                win.font_scan_in_progress = False
+                win.doc = live_doc
+                win._active_session.doc = live_doc
+                win._active_session.pdf_path = pdf_path
+                win.load_document = MagicMock()
 
-            completed = []
-            t_call0 = time.perf_counter()
-            win.save_document(
-                pdf_path,
-                incremental=True,
-                background=True,
-                on_finish=lambda ok, err: completed.append((ok, err)),
-            )
-            dispatch_ms = (time.perf_counter() - t_call0) * 1000.0
+                completed = []
+                t_call0 = time.perf_counter()
+                win.save_document(
+                    pdf_path,
+                    incremental=True,
+                    background=True,
+                    on_finish=lambda ok, err: completed.append((ok, err)),
+                )
+                dispatch_ms = (time.perf_counter() - t_call0) * 1000.0
 
-            # Main-thread dispatch returns in well under 50 ms (measured ~1-3 ms)
-            self.assertLess(dispatch_ms, 50.0, f"Background save dispatch blocked main thread for {dispatch_ms:.1f} ms")
+                # Main-thread dispatch returns in well under 50 ms (measured ~1-3 ms)
+                self.assertLess(dispatch_ms, 50.0, f"Background save dispatch blocked main thread for {dispatch_ms:.1f} ms")
 
-            win.wait_for_save(timeout=5.0)
-            self.assertEqual(len(completed), 1)
-            self.assertTrue(completed[0][0], completed[0][1])
-
-            live_doc.close()
+                win.wait_for_save(timeout=5.0)
+                self.assertEqual(len(completed), 1)
+                self.assertTrue(completed[0][0], completed[0][1])
+            finally:
+                win.close_document()
+                win.destroy()
         finally:
             for p in (pdf_path, full_path):
                 if os.path.exists(p):

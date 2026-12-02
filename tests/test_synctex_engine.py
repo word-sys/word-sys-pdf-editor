@@ -890,13 +890,16 @@ class TestLiveFileMonitorAndAutoReload:
                 sess.suppress_file_monitor_until = 0.0
 
                 # Incomplete PDF without %%EOF trailer does NOT clobber open doc and schedules retry
+                doc_before_incomplete = sess.doc
                 pdf_path.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Incomplete true >>\n")
                 assert win._is_pdf_file_ready_for_reload(str(pdf_path)) is False
                 with patch("gi.repository.GLib.timeout_add", return_value=205) as retry_mock:
                     win._on_file_monitor_debounce_fired(sess)
                     assert retry_mock.call_count == 1
                     assert sess._file_monitor_retry_count == 1
-                    assert "Recompiled LaTeX v2 Page 2" in sess.doc[1].get_text()
+                    assert sess.doc is doc_before_incomplete
+                    assert not sess.doc.is_closed
+                    assert len(sess.doc) == 3
                     sess.file_monitor_debounce_id = None
             finally:
                 for s in list(win.sessions):

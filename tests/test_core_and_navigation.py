@@ -226,95 +226,105 @@ class TestWindowIntegration(unittest.TestCase):
     def test_window_session_pool_initialization(self):
         """Verify PdfEditorWindow initializes sessions pool and active_session."""
         win = PdfEditorWindow(application=self.app)
-        self.assertIsNotNone(win.sessions)
-        self.assertGreaterEqual(len(win.sessions), 1)
-        self.assertIsNotNone(win.active_session)
-        self.assertEqual(win.active_session, win.sessions[0])
+        try:
+            self.assertIsNotNone(win.sessions)
+            self.assertGreaterEqual(len(win.sessions), 1)
+            self.assertIsNotNone(win.active_session)
+            self.assertEqual(win.active_session, win.sessions[0])
+        finally:
+            win.destroy()
 
     def test_window_property_delegation(self):
         """Verify properties on PdfEditorWindow transparently read and write active session."""
         win = PdfEditorWindow(application=self.app)
+        try:
+            # File path
+            win.current_file_path = "/tmp/test.pdf"
+            self.assertEqual(win.active_session.pdf_path, "/tmp/test.pdf")
+            self.assertEqual(win.current_file_path, "/tmp/test.pdf")
 
-        # File path
-        win.current_file_path = "/tmp/test.pdf"
-        self.assertEqual(win.active_session.pdf_path, "/tmp/test.pdf")
-        self.assertEqual(win.current_file_path, "/tmp/test.pdf")
+            # Page index
+            win.current_page_index = 3
+            self.assertEqual(win.active_session.current_page_index, 3)
+            self.assertEqual(win.current_page_index, 3)
 
-        # Page index
-        win.current_page_index = 3
-        self.assertEqual(win.active_session.current_page_index, 3)
-        self.assertEqual(win.current_page_index, 3)
+            # Zoom level
+            win.zoom_level = 1.75
+            self.assertEqual(win.active_session.zoom_level, 1.75)
+            self.assertEqual(win.zoom_level, 1.75)
 
-        # Zoom level
-        win.zoom_level = 1.75
-        self.assertEqual(win.active_session.zoom_level, 1.75)
-        self.assertEqual(win.zoom_level, 1.75)
+            # View mode
+            win.view_mode = False
+            self.assertEqual(win.active_session.view_mode, False)
+            self.assertEqual(win.view_mode, False)
+            self.assertTrue(win.edit_mode)
 
-        # View mode
-        win.view_mode = False
-        self.assertEqual(win.active_session.view_mode, False)
-        self.assertEqual(win.view_mode, False)
-        self.assertTrue(win.edit_mode)
+            # Modified status
+            win.document_modified = True
+            self.assertTrue(win.active_session.is_modified)
+            self.assertTrue(win.document_modified)
 
-        # Modified status
-        win.document_modified = True
-        self.assertTrue(win.active_session.is_modified)
-        self.assertTrue(win.document_modified)
-
-        # Collections
-        text_obj = EditableText(20, 20, "Delegated")
-        win.editable_texts = [text_obj]
-        self.assertEqual(len(win.active_session.editable_texts), 1)
-        self.assertEqual(win.editable_texts[0].text, "Delegated")
+            # Collections
+            text_obj = EditableText(20, 20, "Delegated")
+            win.editable_texts = [text_obj]
+            self.assertEqual(len(win.active_session.editable_texts), 1)
+            self.assertEqual(win.editable_texts[0].text, "Delegated")
+        finally:
+            win.destroy()
 
     def test_window_multi_session_switching_and_isolation(self):
         """Verify switching sessions updates window properties and isolates undo stacks."""
         win = PdfEditorWindow(application=self.app)
+        try:
+            # Create session 1 (Edit Mode to verify isolated editable_texts per session)
+            doc1 = fitz.open()
+            p1 = doc1.new_page(width=200, height=200)
+            p1.insert_text((50, 50), "Doc 1 Text")
+            s1 = win.create_session(doc=doc1, filepath="/tmp/doc1.pdf")
+            s1.current_page_index = 0
+            s1.view_mode = False
 
-        # Create session 1
-        doc1 = fitz.open()
-        p1 = doc1.new_page(width=200, height=200)
-        p1.insert_text((50, 50), "Doc 1 Text")
-        s1 = win.create_session(doc=doc1, filepath="/tmp/doc1.pdf")
-        s1.current_page_index = 0
+            # Create session 2
+            doc2 = fitz.open()
+            doc2.new_page(width=300, height=300)
+            p2 = doc2.new_page(width=300, height=300)
+            p2.insert_text((50, 50), "Doc 2 Text")
+            s2 = win.create_session(doc=doc2, filepath="/tmp/doc2.pdf")
+            s2.current_page_index = 1
+            s2.view_mode = False
 
-        # Create session 2
-        doc2 = fitz.open()
-        doc2.new_page(width=300, height=300)
-        p2 = doc2.new_page(width=300, height=300)
-        p2.insert_text((50, 50), "Doc 2 Text")
-        s2 = win.create_session(doc=doc2, filepath="/tmp/doc2.pdf")
-        s2.current_page_index = 1
+            # Add and switch to s1
+            win.add_session(s1, switch_to=True)
+            self.assertEqual(win.active_session, s1)
+            self.assertEqual(win.doc, doc1)
+            self.assertEqual(win.current_file_path, "/tmp/doc1.pdf")
+            self.assertIn("Doc 1 Text", [t.text for t in win.editable_texts])
 
-        # Add and switch to s1
-        win.add_session(s1, switch_to=True)
-        self.assertEqual(win.active_session, s1)
-        self.assertEqual(win.doc, doc1)
-        self.assertEqual(win.current_file_path, "/tmp/doc1.pdf")
-        self.assertIn("Doc 1 Text", [t.text for t in win.editable_texts])
+            # Add and switch to s2
+            win.add_session(s2, switch_to=True)
+            self.assertEqual(win.active_session, s2)
+            self.assertEqual(win.doc, doc2)
+            self.assertEqual(win.current_file_path, "/tmp/doc2.pdf")
+            self.assertEqual(win.current_page_index, 1)
+            self.assertIn("Doc 2 Text", [t.text for t in win.editable_texts])
 
-        # Add and switch to s2
-        win.add_session(s2, switch_to=True)
-        self.assertEqual(win.active_session, s2)
-        self.assertEqual(win.doc, doc2)
-        self.assertEqual(win.current_file_path, "/tmp/doc2.pdf")
-        self.assertEqual(win.current_page_index, 1)
-        self.assertIn("Doc 2 Text", [t.text for t in win.editable_texts])
+            # Lookup helpers
+            self.assertEqual(win.get_session_by_id(s1.session_id), s1)
+            self.assertEqual(win.get_session_by_id(s2.session_id), s2)
+            self.assertEqual(win.get_session_by_path("/tmp/doc1.pdf"), s1)
+            self.assertEqual(win.get_session_by_path("/tmp/doc2.pdf"), s2)
 
-        # Lookup helpers
-        self.assertEqual(win.get_session_by_id(s1.session_id), s1)
-        self.assertEqual(win.get_session_by_id(s2.session_id), s2)
-        self.assertEqual(win.get_session_by_path("/tmp/doc1.pdf"), s1)
-        self.assertEqual(win.get_session_by_path("/tmp/doc2.pdf"), s2)
+            # Remove s2
+            win.remove_session(s2)
+            self.assertNotIn(s2, win.sessions)
+            self.assertIsNone(s2.doc)
+            self.assertEqual(win.active_session, s1)
 
-        # Remove s2
-        win.remove_session(s2)
-        self.assertNotIn(s2, win.sessions)
-        self.assertIsNone(s2.doc)
-        self.assertEqual(win.active_session, s1)
-
-        # Cleanup
-        win.remove_session(s1)
+            # Cleanup
+            win.remove_session(s1)
+        finally:
+            win.close_document()
+            win.destroy()
 
 
 if __name__ == "__main__":

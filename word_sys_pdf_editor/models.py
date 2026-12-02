@@ -1698,6 +1698,7 @@ class DocumentSession:
 
     # Page models & Object collections
     pages_model: Any = None
+    has_acroforms: Optional[bool] = None
     editable_texts: List[Any] = field(default_factory=list)
     editable_images: List[Any] = field(default_factory=list)
     editable_shapes: List[Any] = field(default_factory=list)
@@ -1872,6 +1873,7 @@ class DocumentSession:
             self.doc = None
         self.page_cache.clear()
         self.page_objects_cache.clear()
+        self.has_acroforms = None
         self.editable_texts.clear()
         self.editable_images.clear()
         self.editable_shapes.clear()

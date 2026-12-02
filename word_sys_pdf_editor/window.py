@@ -15,6 +15,7 @@ import gi
 import os
 import gc
 import time
+import weakref
 from pathlib import Path
 import cairo
 import threading
@@ -659,6 +660,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     sessions = None
     tab_view = None
     tab_bar = None
+    EDIT_OBJECTS_DEBOUNCE_MS = 150
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -669,6 +671,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._scroll_anim_id = None
         self._scroll_tracker = ScrollVelocityTracker()
         self._scroll_settle_timer_id = None
+        self._edit_objects_debounce_timer_id = None
+        self._edit_objects_debounce_target_page = None
+        self._page_objects_pending_extraction = None
 
         saved_view_mode = get_setting("view_mode", "single")
         is_cont = (saved_view_mode == "continuous")
@@ -887,10 +892,50 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._setup_controllers()
         self._connect_actions()
         self._apply_css()
-        self._update_ui_state() 
+        self._update_ui_state()
+        self.connect("destroy", self._on_window_destroyed)
 
         self.status_label.set_text(_("scan_fonts"))
-        utils.scan_system_fonts_async(callback_on_done=self._on_font_scan_complete)
+        _self_ref = weakref.ref(self)
+
+        def _on_font_scan_complete_weak():
+            win_obj = _self_ref()
+            if win_obj is not None:
+                win_obj._on_font_scan_complete()
+            return False
+
+        utils.scan_system_fonts_async(callback_on_done=_on_font_scan_complete_weak)
+
+    def _on_window_destroyed(self, *_args):
+        """Cancel pending timers and file monitors when the window is destroyed."""
+        self._is_closing = True
+        self._is_closed = True
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        for timer_attr in (
+            "_scroll_settle_timer_id",
+            "_scroll_anim_id",
+            "_tab_hover_switch_timer_id",
+            "_search_debounce_source",
+            "_zoom_settle_timer_id",
+        ):
+            tid = getattr(self, timer_attr, None)
+            if tid is not None:
+                try:
+                    GLib.source_remove(tid)
+                except Exception:
+                    pass
+                setattr(self, timer_attr, None)
+        if hasattr(self, "search_engine") and self.search_engine is not None:
+            try:
+                self.search_engine.cancel_async_search()
+            except Exception:
+                pass
+        for sess in list(getattr(self, "sessions", []) or []):
+            try:
+                if hasattr(sess, "stop_file_monitor"):
+                    sess.stop_file_monitor()
+            except Exception:
+                pass
 
     def _on_font_scan_complete(self):
         """Callback when background system font scan finishes, populating font combo."""
@@ -979,8 +1024,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         
         self._update_ui_state()
 
+    _css_provider_displays: set = set()
+
     def _apply_css(self):
-        """Apply custom application stylesheet for toolbars, canvas, and popovers."""
+        """Apply custom application stylesheet once per Gdk.Display."""
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        disp_key = id(display)
+        if disp_key in PdfEditorWindow._css_provider_displays:
+            return
         css_provider = Gtk.CssProvider()
         css_provider.load_from_data(b"""
             .toolbar { padding: 6px; }
@@ -1145,9 +1198,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             }
         """)
         Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css_provider,
+            display, css_provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
+        PdfEditorWindow._css_provider_displays.add(disp_key)
 
     @property
     def active_session(self) -> DocumentSession:
@@ -1203,6 +1257,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        self._page_objects_pending_extraction = None
         self._active_session = session
         self.pending_format_change_obj = None
         self.before_format_change_state = None
@@ -1251,7 +1307,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.tab_bar.set_autohide(False)
                 self.tab_bar.set_visible(True)
             if hasattr(self, 'pdf_scroll'):
-                has_objects = bool(session.editable_texts or session.editable_shapes or session.editable_strokes or session.editable_images or session.form_fields or session.is_modified)
+                has_objects = bool(
+                    session.editable_texts
+                    or session.editable_shapes
+                    or session.editable_strokes
+                    or session.editable_images
+                    or session.form_fields
+                    or session.is_modified
+                    or PdfEditorWindow._is_page_objects_extracted(self, session.current_page_index)
+                )
                 self._load_page(session.current_page_index, reload_objects=(not has_objects))
             if (
                 session.pages_model is not None
@@ -1736,8 +1800,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     @view_mode.setter
     def view_mode(self, val):
+        new_val = bool(val)
+        was_view_mode = self._active_session.view_mode if self._active_session else True
         if self._active_session:
-            self._active_session.view_mode = val
+            self._active_session.view_mode = new_val
+        if new_val:
+            PdfEditorWindow._cancel_edit_objects_debounce(self)
+        elif was_view_mode and not new_val:
+            PdfEditorWindow._ensure_current_page_objects_loaded(self)
 
     @property
     def continuous_scroll(self) -> bool:
@@ -4000,6 +4070,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 pdf_handler.close_pdf_document(target_sess.doc)
                 target_sess.doc = None
             target_sess.page_cache.clear()
+            target_sess.page_objects_cache.clear()
+            target_sess.has_acroforms = None
             target_sess.editable_texts.clear()
             target_sess.editable_shapes.clear()
             target_sess.editable_strokes.clear()
@@ -4043,7 +4115,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         def _load_async():
             doc, error_msg = pdf_handler.load_pdf_document(filepath, password=pw_to_try)
-            GLib.idle_add(self._finish_loading, doc, error_msg, filepath, target_page, target_sess)
+            has_forms = pdf_handler.has_acroforms(doc) if (doc and not error_msg) else None
+            GLib.idle_add(self._finish_loading, doc, error_msg, filepath, target_page, target_sess, has_forms)
 
         thread = threading.Thread(target=_load_async)
         thread.daemon = True
@@ -4111,7 +4184,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.stack.set_visible_child_name("welcome")
 
 
-    def _finish_loading(self, doc, error_msg, filepath, target_page=0, target_session=None):
+    def _finish_loading(self, doc, error_msg, filepath, target_page=0, target_session=None, has_acroforms=None):
         """Finalize document loading, set active session state, and start thumbnail generation."""
         sess = target_session or getattr(self, '_active_session', None)
         if error_msg in ("PASSWORD_REQUIRED_WSPDF", "PASSWORD_REQUIRED_STANDARD", "INVALID_PASSWORD"):
@@ -4124,7 +4197,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self._current_unlock_dialog = None
                 def _retry_load():
                     doc2, err2 = pdf_handler.load_pdf_document(filepath, password=entered_pw)
-                    GLib.idle_add(self._finish_loading, doc2, err2, filepath, target_page, sess)
+                    has_forms2 = pdf_handler.has_acroforms(doc2) if (doc2 and not err2) else None
+                    GLib.idle_add(self._finish_loading, doc2, err2, filepath, target_page, sess, has_forms2)
                 t = threading.Thread(target=_retry_load)
                 t.daemon = True
                 t.start()
@@ -4173,6 +4247,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         elif doc and sess:
             sess.doc = doc
+            sess.has_acroforms = has_acroforms
             sess.is_repaired_file = getattr(doc, 'is_repaired', False)
             sess.pdf_path = filepath
             sess.original_file_path = filepath
@@ -4949,7 +5024,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         dominant = self.get_dominant_visible_page_index()
         if dominant != self.current_page_index:
-            self._switch_active_page(dominant)
+            self._switch_active_page(dominant, defer_object_extraction=not getattr(self, 'view_mode', False))
         if hasattr(self, 'pdf_view') and self.pdf_view:
             self.pdf_view.queue_draw()
 
@@ -5270,6 +5345,188 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         px, py, pw, ph = self.get_page_canvas_rect(page_index)
         return (px <= canvas_x < px + pw) and (py <= canvas_y < py + ph)
 
+    def _session_has_acroforms(self) -> bool:
+        """Return cached document-level AcroForm presence flag, computing lazily once per document."""
+        doc = getattr(self, 'doc', None)
+        if not doc or getattr(doc, 'is_closed', False):
+            return False
+        if bool(getattr(doc, 'is_form_pdf', False)):
+            sess = getattr(self, '_active_session', None)
+            if sess is not None:
+                sess.has_acroforms = True
+            return True
+        sess = getattr(self, '_active_session', None)
+        if sess is not None:
+            cached = getattr(sess, 'has_acroforms', None)
+            if cached is not None:
+                return bool(cached)
+            detected = bool(pdf_handler.has_acroforms(doc))
+            sess.has_acroforms = detected
+            return detected
+        doc_key = id(doc)
+        fallback = getattr(self, '_fallback_has_acroforms', None)
+        if isinstance(fallback, tuple) and len(fallback) == 2 and fallback[0] == doc_key:
+            return bool(fallback[1])
+        detected = bool(pdf_handler.has_acroforms(doc))
+        self._fallback_has_acroforms = (doc_key, detected)
+        return detected
+
+    def _is_page_objects_extracted(self, page_index: int) -> bool:
+        """Return True if full editable objects for page_index are already cached."""
+        cache = getattr(self, '_page_objects_cache', None)
+        if not cache or page_index not in cache:
+            return False
+        entry = cache[page_index]
+        if not isinstance(entry, dict):
+            return False
+        return bool(entry.get('objects_extracted', True))
+
+    def _cancel_edit_objects_debounce(self):
+        """Cancel any pending debounced edit-mode object extraction timer."""
+        timer_id = getattr(self, '_edit_objects_debounce_timer_id', None)
+        if timer_id is not None:
+            try:
+                GLib.source_remove(timer_id)
+            except Exception:
+                pass
+            self._edit_objects_debounce_timer_id = None
+        self._edit_objects_debounce_target_page = None
+
+    def _restore_view_mode_objects(self, page_index: int):
+        """Fast path for View Mode: zero text/image/shape/stroke extraction; AcroForms only if present."""
+        if page_index is None or not self.doc or not (0 <= page_index < len(self.doc)):
+            return
+        cache = getattr(self, '_page_objects_cache', None)
+        if PdfEditorWindow._is_page_objects_extracted(self, page_index):
+            cached = cache[page_index]
+            self.editable_texts = cached.get('texts', [])
+            self.editable_images = cached.get('images', [])
+            self.editable_shapes = cached.get('shapes', [])
+            self.editable_strokes = cached.get('strokes', [])
+            self.form_fields = cached.get('form_fields', [])
+            self._page_objects_pending_extraction = None
+        else:
+            self.editable_texts = []
+            self.editable_images = []
+            self.editable_shapes = []
+            self.editable_strokes = []
+            if cache is not None and page_index in cache:
+                self.form_fields = cache[page_index].get('form_fields', [])
+            elif PdfEditorWindow._session_has_acroforms(self):
+                form_fields, _ = pdf_handler.extract_acroform_fields(self.doc, page_index)
+                self.form_fields = form_fields or []
+                if cache is not None:
+                    cache[page_index] = {
+                        'texts': [],
+                        'images': [],
+                        'shapes': [],
+                        'strokes': [],
+                        'form_fields': self.form_fields,
+                        'objects_extracted': False,
+                    }
+            else:
+                self.form_fields = []
+            self._page_objects_pending_extraction = page_index
+        if hasattr(self, '_invalidate_spatial_index'):
+            self._invalidate_spatial_index(page_index)
+
+    def _schedule_debounced_edit_objects(self, page_index: int):
+        """Defer edit-mode object extraction until continuous scrolling settles."""
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        self.editable_texts = []
+        self.editable_images = []
+        self.editable_shapes = []
+        self.editable_strokes = []
+        cache = getattr(self, '_page_objects_cache', None)
+        if cache is not None and page_index in cache:
+            self.form_fields = cache[page_index].get('form_fields', [])
+        else:
+            self.form_fields = []
+        self._page_objects_pending_extraction = page_index
+        self._edit_objects_debounce_target_page = page_index
+
+        expected_doc = self.doc
+        expected_session = getattr(self, '_active_session', None)
+        delay_ms = int(getattr(self, 'EDIT_OBJECTS_DEBOUNCE_MS', PdfEditorWindow.EDIT_OBJECTS_DEBOUNCE_MS))
+
+        def _on_edit_objects_debounce_timeout():
+            self._edit_objects_debounce_timer_id = None
+            self._edit_objects_debounce_target_page = None
+            if getattr(self, '_is_closing', False):
+                return GLib.SOURCE_REMOVE
+            if self.doc is not expected_doc or not self.doc or getattr(self.doc, 'is_closed', False):
+                return GLib.SOURCE_REMOVE
+            if getattr(self, '_active_session', None) is not expected_session:
+                return GLib.SOURCE_REMOVE
+            if getattr(self, 'view_mode', False):
+                return GLib.SOURCE_REMOVE
+            if getattr(self, 'current_page_index', None) != page_index:
+                return GLib.SOURCE_REMOVE
+
+            if hasattr(self, '_restore_page_objects'):
+                self._restore_page_objects(page_index)
+            else:
+                PdfEditorWindow._restore_page_objects(self, page_index)
+            if self.doc:
+                key = (id(self.doc), page_index)
+                if key not in pdf_handler._page_snapshots:
+                    pdf_handler.save_page_snapshot(self.doc, page_index)
+            if hasattr(self, '_create_form_field_overlays'):
+                self._create_form_field_overlays()
+            if hasattr(self, '_update_ui_state'):
+                self._update_ui_state()
+            if hasattr(self, 'pdf_view') and self.pdf_view:
+                self.pdf_view.queue_draw()
+            return GLib.SOURCE_REMOVE
+
+        self._edit_objects_debounce_timer_id = GLib.timeout_add(
+            delay_ms,
+            _on_edit_objects_debounce_timeout,
+        )
+
+    def _ensure_current_page_objects_loaded(self):
+        """Synchronously extract editable objects for the current page on demand when entering/using Edit Mode."""
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        if getattr(self, 'view_mode', False):
+            return
+        doc = getattr(self, 'doc', None)
+        if not doc or getattr(doc, 'is_closed', False):
+            return
+        page_index = getattr(self, 'current_page_index', None)
+        try:
+            total_pages = len(doc)
+        except Exception:
+            return
+        if page_index is None or not (0 <= page_index < total_pages):
+            return
+        if PdfEditorWindow._is_page_objects_extracted(self, page_index):
+            if getattr(self, '_page_objects_pending_extraction', None) == page_index:
+                if hasattr(self, '_restore_page_objects'):
+                    self._restore_page_objects(page_index)
+                else:
+                    PdfEditorWindow._restore_page_objects(self, page_index)
+            self._page_objects_pending_extraction = None
+            return
+
+        has_inline_objs = bool(
+            getattr(self, 'editable_texts', None)
+            or getattr(self, 'editable_images', None)
+            or getattr(self, 'editable_shapes', None)
+            or getattr(self, 'editable_strokes', None)
+        )
+        if getattr(self, '_page_objects_pending_extraction', None) != page_index and has_inline_objs:
+            return
+
+        if hasattr(self, '_restore_page_objects'):
+            self._restore_page_objects(page_index)
+        else:
+            PdfEditorWindow._restore_page_objects(self, page_index)
+        key = (id(doc), page_index)
+        if key not in pdf_handler._page_snapshots:
+            pdf_handler.save_page_snapshot(doc, page_index)
+        if hasattr(self, '_create_form_field_overlays'):
+            self._create_form_field_overlays()
+
     def _get_page_objects(self, page_index: int, extract_if_missing: bool = False) -> Dict[str, Any]:
         """Retrieve editable objects for a page, using cache if available."""
         if not self.doc or not (0 <= page_index < len(self.doc)):
@@ -5283,7 +5540,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 'form_fields': self.form_fields,
             }
         if page_index in self._page_objects_cache:
-            return self._page_objects_cache[page_index]
+            cached = self._page_objects_cache[page_index]
+            if not extract_if_missing or cached.get('objects_extracted', True):
+                return cached
 
         if not extract_if_missing:
             return {'texts': [], 'images': [], 'shapes': [], 'strokes': [], 'form_fields': []}
@@ -5300,6 +5559,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             'shapes': shapes or [],
             'strokes': strokes or [],
             'form_fields': form_fields or [],
+            'objects_extracted': True,
         }
         self._page_objects_cache[page_index] = objs
         return objs
@@ -5308,19 +5568,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Stash active collections into page objects cache."""
         if page_index is None or not self.doc or not (0 <= page_index < len(self.doc)):
             return
+        if (
+            getattr(self, '_page_objects_pending_extraction', None) == page_index
+            and not (
+                self.editable_texts
+                or self.editable_images
+                or self.editable_shapes
+                or self.editable_strokes
+            )
+        ):
+            if self.form_fields and not PdfEditorWindow._is_page_objects_extracted(self, page_index):
+                self._page_objects_cache[page_index] = {
+                    'texts': [],
+                    'images': [],
+                    'shapes': [],
+                    'strokes': [],
+                    'form_fields': list(self.form_fields),
+                    'objects_extracted': False,
+                }
+            return
         self._page_objects_cache[page_index] = {
             'texts': list(self.editable_texts),
             'images': list(self.editable_images),
             'shapes': list(self.editable_shapes),
             'strokes': list(self.editable_strokes),
             'form_fields': list(self.form_fields),
+            'objects_extracted': True,
         }
 
     def _restore_page_objects(self, page_index: int):
         """Restore collections for page_index from cache or extract from PDF."""
         if page_index is None or not self.doc or not (0 <= page_index < len(self.doc)):
             return
-        if page_index in self._page_objects_cache:
+        if PdfEditorWindow._is_page_objects_extracted(self, page_index):
             cached = self._page_objects_cache[page_index]
             self.editable_texts = cached.get('texts', [])
             self.editable_images = cached.get('images', [])
@@ -5328,6 +5608,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.editable_strokes = cached.get('strokes', [])
             self.form_fields = cached.get('form_fields', [])
         else:
+            existing_partial = self._page_objects_cache.get(page_index)
             texts, _ = pdf_handler.extract_editable_text(self.doc, page_index)
             self.editable_texts = texts or []
             images, _ = pdf_handler.extract_editable_images(self.doc, page_index)
@@ -5336,25 +5617,31 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.editable_shapes = shapes or []
             strokes, _ = pdf_handler.extract_editable_strokes(self.doc, page_index)
             self.editable_strokes = strokes or []
-            form_fields, _ = pdf_handler.extract_acroform_fields(self.doc, page_index)
-            self.form_fields = form_fields or []
+            if isinstance(existing_partial, dict) and 'form_fields' in existing_partial:
+                self.form_fields = existing_partial.get('form_fields', [])
+            else:
+                form_fields, _ = pdf_handler.extract_acroform_fields(self.doc, page_index)
+                self.form_fields = form_fields or []
             self._page_objects_cache[page_index] = {
                 'texts': self.editable_texts,
                 'images': self.editable_images,
                 'shapes': self.editable_shapes,
                 'strokes': self.editable_strokes,
                 'form_fields': self.form_fields,
+                'objects_extracted': True,
             }
+        self._page_objects_pending_extraction = None
         if hasattr(self, '_invalidate_spatial_index'):
             self._invalidate_spatial_index(page_index)
 
-    def _switch_active_page(self, page_index: int):
+    def _switch_active_page(self, page_index: int, defer_object_extraction: bool = False):
         """Switch active page without resetting entire canvas layout in continuous mode."""
         if not self.doc or not (0 <= page_index < len(self.doc)):
             return
         if page_index == self.current_page_index:
             return
 
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
         self.commit_pending_format_change()
         if self.inline_editor_widget is not None:
             self._apply_and_hide_editor(force_apply=True)
@@ -5362,8 +5649,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         old_page = self.current_page_index
         if old_page is not None and (0 <= old_page < len(self.doc)):
             self._stash_page_objects(old_page)
-            if abs(page_index - old_page) > 2:
-                gc.collect(1)
 
         self.current_page_index = page_index
         self.selected_text = None
@@ -5374,7 +5659,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.hide_text_editor()
         self._clear_form_field_overlays()
 
-        self._restore_page_objects(page_index)
+        if getattr(self, 'view_mode', False):
+            PdfEditorWindow._restore_view_mode_objects(self, page_index)
+        elif defer_object_extraction and not PdfEditorWindow._is_page_objects_extracted(self, page_index):
+            PdfEditorWindow._schedule_debounced_edit_objects(self, page_index)
+        else:
+            self._restore_page_objects(page_index)
 
         page = self.doc.load_page(page_index)
         self.current_pdf_page_width = int(page.rect.width * self.zoom_level)
@@ -5406,6 +5696,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             print(f"Warning: Invalid attempt to load page {page_index}.")
             return
 
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
         self.commit_pending_format_change()
 
         old_page_idx = getattr(self, 'current_page_index', None)
@@ -5418,12 +5709,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._scroll_tracker._last_velocity = -200.0
         if self.doc and old_page_idx is not None and (0 <= old_page_idx < pdf_handler.get_page_count(self.doc)):
             if old_page_idx != page_index:
-                old_key = (id(self.doc), old_page_idx)
-                if old_key not in pdf_handler._page_snapshots:
-                    pdf_handler.save_page_snapshot(self.doc, old_page_idx)
+                if not getattr(self, 'view_mode', False):
+                    old_key = (id(self.doc), old_page_idx)
+                    if old_key not in pdf_handler._page_snapshots:
+                        pdf_handler.save_page_snapshot(self.doc, old_page_idx)
                 self._stash_page_objects(old_page_idx)
-                if abs(page_index - old_page_idx) > 2:
-                    gc.collect(1)
 
         # Do not clear undo_manager on page navigation! Undo history belongs to the document session.
 
@@ -5436,7 +5726,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.hide_text_editor()
         self._clear_form_field_overlays()
 
-        if reload_objects:
+        if getattr(self, 'view_mode', False):
+            if reload_objects:
+                pdf_handler.invalidate_page_cache(self.doc, page_index)
+                was_cached = page_index in self._page_objects_cache
+                self._page_objects_cache.pop(page_index, None)
+                if was_cached and getattr(self, '_active_session', None) is not None:
+                    self._active_session.has_acroforms = None
+            PdfEditorWindow._restore_view_mode_objects(self, page_index)
+        elif reload_objects:
             pdf_handler.invalidate_page_cache(self.doc, page_index)
             texts, error = pdf_handler.extract_editable_text(self.doc, page_index)
             if error:
@@ -5479,7 +5777,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 'shapes': self.editable_shapes,
                 'strokes': self.editable_strokes,
                 'form_fields': self.form_fields,
+                'objects_extracted': True,
             }
+            self._page_objects_pending_extraction = None
         else:
             self._restore_page_objects(page_index)
 
@@ -5556,13 +5856,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if fallback_font:
             self.status_label.set_text(f"font cannot be determinated, using {fallback_font}")
         
-        if self.doc:
+        if self.doc and not getattr(self, 'view_mode', False):
             key = (id(self.doc), page_index)
             if key not in pdf_handler._page_snapshots:
                 pdf_handler.save_page_snapshot(self.doc, page_index)
 
     def close_document(self):
         """Close document."""
+        PdfEditorWindow._cancel_edit_objects_debounce(self)
+        self._page_objects_pending_extraction = None
         if hasattr(self, '_active_session') and self._active_session:
             if self._active_session.undo_manager:
                 self._active_session.undo_manager.clear()
@@ -9415,6 +9717,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         fields, err = pdf_handler.extract_acroform_fields(self.doc, page_index)
         if not err:
             self.form_fields = fields
+            if fields and getattr(self, '_active_session', None) is not None:
+                self._active_session.has_acroforms = True
         else:
             self.form_fields = []
         if hasattr(self, '_create_form_field_overlays'):
@@ -13643,6 +13947,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_on_page = self.is_canvas_point_on_page(x, y, target_page)
         if is_on_page and target_page != self.current_page_index:
             self._switch_active_page(target_page)
+        elif (
+            is_on_page
+            and not getattr(self, 'view_mode', False)
+            and getattr(self, '_page_objects_pending_extraction', None) == target_page
+        ):
+            PdfEditorWindow._ensure_current_page_objects_loaded(self)
 
         modifiers = Gtk.EventController.get_current_event_state(gesture) if isinstance(gesture, Gtk.EventController) else 0
         self._last_placement_modifiers = int(modifiers) if isinstance(modifiers, (int, Gdk.ModifierType)) else 0
@@ -15391,6 +15701,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not self.view_mode and self.is_canvas_point_on_page(start_x, start_y, target_page):
             if target_page != self.current_page_index:
                 self._switch_active_page(target_page)
+            elif getattr(self, '_page_objects_pending_extraction', None) == target_page:
+                PdfEditorWindow._ensure_current_page_objects_loaded(self)
 
         if self.view_mode:
             unrot_px, unrot_py = self._visual_to_unrotated_page_coords(page_x, page_y)
@@ -17357,6 +17669,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.view_mode = not self.view_mode
         self._close_active_form_field_editor()
         if self.view_mode:
+            PdfEditorWindow._cancel_edit_objects_debounce(self)
             self._apply_and_hide_editor()
             self.selected_text = None
             self.selected_image = None
@@ -17368,6 +17681,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.view_sel_rect = None
             self.view_selected_text = ""
             self.selected_form_field = None
+            PdfEditorWindow._ensure_current_page_objects_loaded(self)
         if hasattr(self, '_invalidate_spatial_index'):
             self._invalidate_spatial_index(self.current_page_index)
         self.drag_threshold_passed = False
@@ -18391,6 +18705,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_on_page = self.is_canvas_point_on_page(x, y, target_page)
         if is_on_page and target_page != self.current_page_index:
             self._switch_active_page(target_page)
+        elif (
+            is_on_page
+            and not getattr(self, 'view_mode', False)
+            and getattr(self, '_page_objects_pending_extraction', None) == target_page
+        ):
+            PdfEditorWindow._ensure_current_page_objects_loaded(self)
         
         if self.view_mode:
             clicked_word = pdf_handler.get_word_at_pos(self.doc, self.current_page_index, (page_x, page_y))
@@ -18499,6 +18819,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_on_page = self.is_canvas_point_on_page(x, y, target_page)
         if is_on_page and target_page != self.current_page_index:
             self._switch_active_page(target_page)
+        elif (
+            is_on_page
+            and not getattr(self, 'view_mode', False)
+            and getattr(self, '_page_objects_pending_extraction', None) == target_page
+        ):
+            PdfEditorWindow._ensure_current_page_objects_loaded(self)
         
         modifiers = Gtk.EventController.get_current_event_state(gesture)
         ctrl_pressed = bool(modifiers & Gdk.ModifierType.CONTROL_MASK)
@@ -20741,10 +21067,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 print(f"Warning closing previous PDF handle during auto-reload: {e}")
 
         session.doc = new_doc
+        session.has_acroforms = None
         session.is_modified = False
         session.external_change_pending = False
         session.page_cache.clear()
         session.page_objects_cache.clear()
+        if is_active:
+            PdfEditorWindow._cancel_edit_objects_debounce(self)
+            self._page_objects_pending_extraction = None
         session.editable_texts.clear()
         session.editable_images.clear()
         session.editable_shapes.clear()

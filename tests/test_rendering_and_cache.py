@@ -1721,12 +1721,10 @@ class TestLargeDocumentPerformance(unittest.TestCase):
             cls.app = Gtk.Application()
         except Exception:
             cls.app = None
+        cls._shared_temp_dir = tempfile.TemporaryDirectory()
+        cls._shared_pdf_path = os.path.join(cls._shared_temp_dir.name, "complex_131_pages.pdf")
 
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.pdf_path = os.path.join(self.temp_dir.name, "complex_131_pages.pdf")
-
-        # Build a 131-page test PDF with Chinese text, alignment grids, and images
+        # Build the 131-page test PDF once per class instead of repeating on every test method
         doc = fitz.open()
         img_pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), 0)
         img_bytes = img_pix.tobytes()
@@ -1739,8 +1737,18 @@ class TestLargeDocumentPerformance(unittest.TestCase):
             if pno % 10 == 0:
                 page.insert_image(fitz.Rect(50, 400, 150, 500), stream=img_bytes)
 
-        doc.save(self.pdf_path)
+        doc.save(cls._shared_pdf_path)
         doc.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "_shared_temp_dir") and cls._shared_temp_dir:
+            cls._shared_temp_dir.cleanup()
+
+    def setUp(self):
+        self.win = None
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.pdf_path = self._shared_pdf_path
 
     def tearDown(self):
         if hasattr(self, 'win') and self.win:
@@ -1749,6 +1757,7 @@ class TestLargeDocumentPerformance(unittest.TestCase):
                 self.win.destroy()
             except Exception:
                 pass
+            self.win = None
         self.temp_dir.cleanup()
 
     def test_hardware_detection_accuracy(self):
@@ -2053,40 +2062,44 @@ class TestHighDpiAndFractionalScaling(unittest.TestCase):
         """Verify canvas_to_page_coords and page_to_canvas_coords have zero offset across 125%, 150%, 175%, and 200% scales."""
         app = Gtk.Application.new("com.wordsys.pdfeditor.hidpi_test", 0)
         win = PdfEditorWindow(application=app)
-        win.font_scan_in_progress = False
-        win.doc = self.doc
-        win._active_session.doc = self.doc
-        win.current_page_index = 0
+        try:
+            win.font_scan_in_progress = False
+            win.doc = self.doc
+            win._active_session.doc = self.doc
+            win.current_page_index = 0
 
-        for continuous in (False, True):
-            win.continuous_scroll = continuous
-            for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
-                win._device_scale_override = scale
-                for zoom in (1.0, 1.25, 1.5, 2.0):
-                    win.zoom_level = zoom
-                    win.current_pdf_page_width = int(200 * zoom)
-                    win.current_pdf_page_height = int(100 * zoom)
-                    if continuous:
-                        win._recompute_continuous_layout()
+            for continuous in (False, True):
+                win.continuous_scroll = continuous
+                for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+                    win._device_scale_override = scale
+                    for zoom in (1.0, 1.25, 1.5, 2.0):
+                        win.zoom_level = zoom
+                        win.current_pdf_page_width = int(200 * zoom)
+                        win.current_pdf_page_height = int(100 * zoom)
+                        if continuous:
+                            win._recompute_continuous_layout()
 
-                    # Verify round-trip coordinate accuracy on sample PDF points
-                    for pdf_x, pdf_y in ((15.0, 45.0), (100.5, 50.25), (189.75, 89.5)):
-                        cx, cy = win.page_to_canvas_coords(0, pdf_x, pdf_y)
-                        p_idx, mapped_x, mapped_y = win.canvas_to_page_coords(cx, cy)
-                        self.assertEqual(p_idx, 0)
-                        self.assertAlmostEqual(mapped_x, pdf_x, places=4)
-                        self.assertAlmostEqual(mapped_y, pdf_y, places=4)
+                        # Verify round-trip coordinate accuracy on sample PDF points
+                        for pdf_x, pdf_y in ((15.0, 45.0), (100.5, 50.25), (189.75, 89.5)):
+                            cx, cy = win.page_to_canvas_coords(0, pdf_x, pdf_y)
+                            p_idx, mapped_x, mapped_y = win.canvas_to_page_coords(cx, cy)
+                            self.assertEqual(p_idx, 0)
+                            self.assertAlmostEqual(mapped_x, pdf_x, places=4)
+                            self.assertAlmostEqual(mapped_y, pdf_y, places=4)
 
-                    # Also verify rendering _draw_page_content onto a scaled Cairo surface succeeds cleanly
-                    target = cairo.ImageSurface(
-                        cairo.FORMAT_ARGB32,
-                        max(1, int(round(220 * zoom * scale))),
-                        max(1, int(round(120 * zoom * scale))),
-                    )
-                    target.set_device_scale(scale, scale)
-                    cr = cairo.Context(target)
-                    px, py, pw, ph = win.get_page_canvas_rect(0)
-                    win._draw_page_content(win.pdf_view, cr, 0, px, py, pw, ph)
+                        # Also verify rendering _draw_page_content onto a scaled Cairo surface succeeds cleanly
+                        target = cairo.ImageSurface(
+                            cairo.FORMAT_ARGB32,
+                            max(1, int(round(220 * zoom * scale))),
+                            max(1, int(round(120 * zoom * scale))),
+                        )
+                        target.set_device_scale(scale, scale)
+                        cr = cairo.Context(target)
+                        px, py, pw, ph = win.get_page_canvas_rect(0)
+                        win._draw_page_content(win.pdf_view, cr, 0, px, py, pw, ph)
+        finally:
+            win._active_session.doc = None
+            win.destroy()
 
 
 if __name__ == "__main__":
