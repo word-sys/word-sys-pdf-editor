@@ -50,7 +50,7 @@ Comment: Third-Party Dependencies and Compatibility
   - certifi: MPL-2.0
     Copyright (c) Kenneth Reitz and Mozilla Contributors
  .
-  - anyconvert: GPL-3.0-or-later
+  - anyconvert: Apache-2.0
     Copyright (c) 2026 Barın Güzeldemirci
  .
   - NumPy: BSD-3-Clause

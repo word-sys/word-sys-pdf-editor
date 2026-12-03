@@ -4268,7 +4268,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 "pyhanko-certvalidator (MIT / Will Bond, Matthias Valvekens)",
                 "cryptography (Apache-2.0 or BSD-3-Clause / PyCA)",
                 "certifi (MPL-2.0 / Kenneth Reitz, Mozilla)",
-                "anyconvert (GPL-3.0-or-later / Barın Güzeldemirci)",
+                "anyconvert (Apache-2.0 / Barın Güzeldemirci)",
                 "NumPy (BSD-3-Clause / NumPy Developers)",
                 "Pillow (HPND / Jeffrey 'Alex' Clark, Secret Labs)",
                 "asn1crypto (MIT / Will Bond)",

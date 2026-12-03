@@ -10,7 +10,7 @@ All third-party libraries listed below are licensed under permissive or compatib
 ## Table of Components
 
 1. [PyMuPDF (MuPDF)](#1-pymupdf-mupdf) - GNU AGPL v3.0 / Artifex Commercial
-2. [anyconvert](#2-anyconvert) - GNU GPL v3.0 or later
+2. [anyconvert](#2-anyconvert) - Apache License 2.0 (Apache-2.0)
 3. [NumPy](#3-numpy) - BSD-3-Clause
 4. [cryptography](#4-cryptography) - Apache-2.0 or BSD-3-Clause
 5. [pyHanko](#5-pyhanko) - MIT License
@@ -36,7 +36,7 @@ All third-party libraries listed below are licensed under permissive or compatib
 ## 2. anyconvert
 - **Homepage:** https://github.com/word-sys/anyconvert
 - **Copyright:** Copyright (c) 2026 Barın Güzeldemirci (word-sys) <baringuzeldemir@gmail.com>
-- **License:** GNU General Public License v3.0 or later (GPL-3.0-or-later)
+- **License:** Apache License 2.0 (Apache-2.0)
 
 ---
 
