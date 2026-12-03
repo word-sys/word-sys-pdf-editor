@@ -79,6 +79,17 @@ export PYTHONDONTWRITEBYTECODE=1
 if [ -d "$SELF_DIR/../share/tessdata" ] && [ -z "$TESSDATA_PREFIX" ]; then
     export TESSDATA_PREFIX="$SELF_DIR/../share/tessdata"
 fi
+# Isolate GIO/GLib modules and GSettings from host libraries (prevents ABI mismatches on newer distros such as Debian 13)
+export GIO_MODULE_DIR="$SELF_DIR/../lib/gio/modules"
+export GIO_EXTRA_MODULES=""
+export GVFS_DISABLE_FUSE=1
+if [ -d "$SELF_DIR/../share/glib-2.0/schemas" ]; then
+    export GSETTINGS_SCHEMA_DIR="$SELF_DIR/../share/glib-2.0/schemas"
+fi
+if [ ! -f "$SELF_DIR/../lib/gio/modules/libdconfsettings.so" ]; then
+    export GSETTINGS_BACKEND="memory"
+fi
+export GTK_USE_PORTAL="${GTK_USE_PORTAL:-0}"
 export GDK_PIXBUF_MODULEDIR="$SELF_DIR/../lib/gdk-pixbuf-2.0/2.10.0/loaders"
 export GDK_PIXBUF_MODULE_FILE="$SELF_DIR/../lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
 export LD_LIBRARY_PATH="$SELF_DIR/../lib:$SELF_DIR/../lib/gdk-pixbuf-2.0/2.10.0/loaders:$LD_LIBRARY_PATH"
@@ -120,6 +131,24 @@ build_tmp/linuxdeploy --appdir AppDir --plugin gtk --desktop-file=word-sys-pdf-e
 
 cp AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/ 2>/dev/null || true
 cp AppDir/usr/lib/librsvg-2.so* AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/ 2>/dev/null || true
+
+echo "--- Isolating GIO modules & GSettings schemas ---"
+mkdir -p AppDir/usr/lib/gio/modules
+for GIO_MOD in libdconfsettings.so libgioenvironmentproxy.so; do
+    if [ -f "${LIB_DIR}/gio/modules/${GIO_MOD}" ]; then
+        cp -L "${LIB_DIR}/gio/modules/${GIO_MOD}" AppDir/usr/lib/gio/modules/
+    fi
+done
+if command -v gio-querymodules >/dev/null 2>&1; then
+    gio-querymodules AppDir/usr/lib/gio/modules
+fi
+if [ -d "/usr/share/glib-2.0/schemas" ] && [ ! -f "AppDir/usr/share/glib-2.0/schemas/gschemas.compiled" ]; then
+    mkdir -p AppDir/usr/share/glib-2.0/schemas
+    cp /usr/share/glib-2.0/schemas/*.xml AppDir/usr/share/glib-2.0/schemas/ 2>/dev/null || true
+    if command -v glib-compile-schemas >/dev/null 2>&1; then
+        glib-compile-schemas AppDir/usr/share/glib-2.0/schemas
+    fi
+fi
 
 echo "--- Generating AppImage ---"
 build_tmp/linuxdeploy --appdir AppDir --output appimage --desktop-file=word-sys-pdf-editor.desktop --icon-file=word_sys_pdf_editor/img/f-pv1.png

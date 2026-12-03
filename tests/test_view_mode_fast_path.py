@@ -1,9 +1,15 @@
 """Regression tests for View-Mode zero-extraction fast path and debounced Edit-Mode loading."""
 
+import json
 import os
+import re
+import stat
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -15,8 +21,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk
 
-from word_sys_pdf_editor import pdf_handler
+from word_sys_pdf_editor import i18n, pdf_handler
 from word_sys_pdf_editor.models import DocumentSession, EditableText
+from word_sys_pdf_editor.settings_manager import SettingsManager
 from word_sys_pdf_editor.window import PdfEditorWindow, ScrollVelocityTracker
 
 
@@ -403,6 +410,198 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
         session.has_acroforms = True
         session.close()
         self.assertIsNone(session.has_acroforms)
+
+
+class TestAppImageGioIsolation(unittest.TestCase):
+    """Verify AppImage launcher isolates GIO/GLib modules and GSettings from host libraries."""
+
+    @staticmethod
+    def _read_build_script() -> str:
+        script_path = Path(__file__).resolve().parent.parent / "build-appimage.sh"
+        return script_path.read_text(encoding="utf-8")
+
+    @classmethod
+    def _extract_launcher_script(cls) -> str:
+        script = cls._read_build_script()
+        match = re.search(
+            r"cat << 'EOF' > AppDir/usr/bin/word-sys-pdf-editor\n(.*?)\nEOF",
+            script,
+            re.DOTALL,
+        )
+        assert match is not None, "Could not locate AppDir/usr/bin/word-sys-pdf-editor heredoc"
+        return match.group(1) + "\n"
+
+    def test_build_script_syntax_and_gio_packaging_steps(self):
+        """build-appimage.sh passes bash -n and isolates bundled GIO modules and GSettings."""
+        script_path = Path(__file__).resolve().parent.parent / "build-appimage.sh"
+        syntax_res = subprocess.run(
+            ["bash", "-n", str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax_res.returncode, 0, f"bash -n failed: {syntax_res.stderr}")
+
+        script = self._read_build_script()
+        self.assertIn("mkdir -p AppDir/usr/lib/gio/modules", script)
+        self.assertIn("libdconfsettings.so", script)
+        self.assertIn("gio-querymodules AppDir/usr/lib/gio/modules", script)
+        self.assertIn("glib-compile-schemas AppDir/usr/share/glib-2.0/schemas", script)
+        self.assertNotIn("libgvfsdbus.so", script)
+        self.assertNotIn("libgioremote-volume-monitor.so", script)
+
+    def test_launcher_isolates_gio_and_gsettings_at_runtime(self):
+        """AppImage launcher overrides host GIO_MODULE_DIR/GIO_EXTRA_MODULES and falls back safely."""
+        launcher_src = self._extract_launcher_script()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir) / "AppDir"
+            usr_bin = root / "usr" / "bin"
+            gio_dir = root / "usr" / "lib" / "gio" / "modules"
+            schemas_dir = root / "usr" / "share" / "glib-2.0" / "schemas"
+            usr_bin.mkdir(parents=True)
+            gio_dir.mkdir(parents=True)
+            schemas_dir.mkdir(parents=True)
+
+            launcher_path = usr_bin / "word-sys-pdf-editor"
+            launcher_path.write_text(launcher_src, encoding="utf-8")
+            launcher_path.chmod(launcher_path.stat().st_mode | stat.S_IXUSR)
+
+            # Fake python3 executable that dumps relevant environment variables as JSON
+            fake_python = usr_bin / "python3"
+            fake_python.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os\n"
+                "keys = ['GIO_MODULE_DIR', 'GIO_EXTRA_MODULES', 'GVFS_DISABLE_FUSE', "
+                "'GSETTINGS_SCHEMA_DIR', 'GSETTINGS_BACKEND', 'GTK_USE_PORTAL']\n"
+                "print(json.dumps({k: os.environ.get(k) for k in keys}))\n",
+                encoding="utf-8",
+            )
+            fake_python.chmod(fake_python.stat().st_mode | stat.S_IXUSR)
+            (usr_bin / "word-sys-pdf-editor.py").write_text("", encoding="utf-8")
+
+            polluted_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "GIO_MODULE_DIR": "/usr/lib/x86_64-linux-gnu/gio/modules",
+                "GIO_EXTRA_MODULES": "/usr/lib/x86_64-linux-gnu/gio/modules",
+            }
+
+            # Case 1: without libdconfsettings.so -> memory GSettings backend fallback
+            res1 = subprocess.run(
+                [str(launcher_path)],
+                env=polluted_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            env1 = json.loads(res1.stdout)
+            self.assertEqual(os.path.realpath(env1["GIO_MODULE_DIR"]), os.path.realpath(str(gio_dir)))
+            self.assertEqual(env1["GIO_EXTRA_MODULES"], "")
+            self.assertEqual(env1["GVFS_DISABLE_FUSE"], "1")
+            self.assertEqual(os.path.realpath(env1["GSETTINGS_SCHEMA_DIR"]), os.path.realpath(str(schemas_dir)))
+            self.assertEqual(env1["GSETTINGS_BACKEND"], "memory")
+            self.assertEqual(env1["GTK_USE_PORTAL"], "0")
+
+            # Case 2: with bundled libdconfsettings.so + explicit GTK_USE_PORTAL=1 override
+            (gio_dir / "libdconfsettings.so").write_bytes(b"")
+            override_env = dict(polluted_env)
+            override_env["GTK_USE_PORTAL"] = "1"
+            res2 = subprocess.run(
+                [str(launcher_path)],
+                env=override_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            env2 = json.loads(res2.stdout)
+            self.assertIsNone(env2["GSETTINGS_BACKEND"])
+            self.assertEqual(env2["GTK_USE_PORTAL"], "1")
+
+
+class TestViewModeDiscoverabilityUI(unittest.TestCase):
+    """Verify View Mode tools hint bar, one-click Edit button, locked tooltips, and 7-language parity."""
+
+    def test_all_seven_languages_have_view_mode_hint_strings(self):
+        """All 7 locales define non-empty translations for View Mode hint and locked tool tooltips."""
+        langs = ("en", "tr", "fr", "de", "es", "it", "ru")
+        keys = (
+            "view_mode_tools_hint",
+            "view_mode_switch_to_edit_tip",
+            "view_mode_tool_locked_tip",
+        )
+        for lang in langs:
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing translation for '{key}' in locale '{lang}'",
+                )
+
+    def test_view_mode_hint_visibility_tooltips_and_one_click_edit_switch(self):
+        """Hint bar appears only in View Mode with an open doc and unlocks tools via its Edit button."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_view_mode_discoverability")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+
+            doc = _create_rich_pdf(page_count=2)
+            try:
+                # 1. Welcome state (no open document): hint bar is hidden, tools are disabled
+                win.doc = None
+                win.view_mode = True
+                win._update_ui_state()
+                self.assertFalse(win.view_mode_tools_hint_box.get_visible())
+                self.assertFalse(win.select_tool_button.get_sensitive())
+                self.assertEqual(
+                    win.select_tool_button.get_tooltip_text(),
+                    win.select_tool_button._base_tooltip,
+                )
+
+                # 2. Document open in View Mode: hint bar visible, Edit button enabled, tooltips explain lock
+                win.doc = doc
+                win.view_mode = True
+                win._update_ui_state()
+                self.assertTrue(win.view_mode_tools_hint_box.get_visible())
+                self.assertTrue(win.view_mode_tools_edit_btn.get_sensitive())
+                self.assertFalse(win.select_tool_button.get_sensitive())
+                self.assertFalse(win.add_text_tool_button.get_sensitive())
+                locked_tip = i18n._("view_mode_tool_locked_tip")
+                self.assertIn(locked_tip, win.select_tool_button.get_tooltip_text() or "")
+                self.assertIn(locked_tip, win.add_text_tool_button.get_tooltip_text() or "")
+
+                # 3. Clicking the inline Edit button switches to Edit Mode and unlocks tools
+                win.view_mode_tools_edit_btn.emit("clicked")
+                _pump_glib(duration_ms=20)
+                self.assertFalse(win.view_mode)
+                self.assertFalse(win.view_mode_tools_hint_box.get_visible())
+                self.assertTrue(win.select_tool_button.get_sensitive())
+                self.assertTrue(win.add_text_tool_button.get_sensitive())
+                self.assertEqual(
+                    win.select_tool_button.get_tooltip_text(),
+                    win.select_tool_button._base_tooltip,
+                )
+
+                # 4. Switching back to View Mode re-displays the hint bar
+                win._toggle_view_edit_mode()
+                self.assertTrue(win.view_mode)
+                self.assertTrue(win.view_mode_tools_hint_box.get_visible())
+
+                # 5. Closing document hides the hint bar again
+                win.close_document()
+                self.assertFalse(win.view_mode_tools_hint_box.get_visible())
+            finally:
+                if win.doc is not None:
+                    win.doc = None
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+                win.destroy()
 
 
 if __name__ == "__main__":

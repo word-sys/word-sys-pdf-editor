@@ -1117,6 +1117,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             }
 
             .tool-button.active { background-color: @theme_selected_bg_color; }
+            .view-mode-hint-bar {
+                background-color: alpha(@accent_color, 0.10);
+                border: 1px solid alpha(@accent_color, 0.25);
+                border-radius: 8px;
+                padding: 5px 8px;
+            }
+            .view-mode-hint-edit-btn {
+                min-height: 24px;
+                padding: 2px 10px;
+                font-size: 0.85em;
+            }
             .acroform-entry {
                 background-color: rgba(255, 255, 255, 0.95);
                 border: 1px solid rgba(53, 132, 228, 0.6);
@@ -2602,6 +2613,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         tools_label.add_css_class('title-4')
         self.tools_section.append(tools_label)
 
+        # Compact View Mode discoverability hint (shown only when a document is open in View Mode)
+        self.view_mode_tools_hint_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+        )
+        self.view_mode_tools_hint_box.add_css_class("view-mode-hint-bar")
+        self.view_mode_tools_hint_box.set_visible(False)
+
+        hint_icon = Gtk.Image.new_from_icon_name("changes-prevent-symbolic")
+        hint_icon.set_pixel_size(14)
+        hint_icon.add_css_class("dim-label")
+        self.view_mode_tools_hint_box.append(hint_icon)
+
+        self.view_mode_tools_hint_label = Gtk.Label(
+            label=_("view_mode_tools_hint"),
+            xalign=0.0,
+            hexpand=True,
+            wrap=True,
+        )
+        self.view_mode_tools_hint_label.add_css_class("caption")
+        self.view_mode_tools_hint_label.add_css_class("dim-label")
+        self.view_mode_tools_hint_box.append(self.view_mode_tools_hint_label)
+
+        self.view_mode_tools_edit_btn = Gtk.Button(label=_("mode_edit"))
+        self.view_mode_tools_edit_btn.add_css_class("suggested-action")
+        self.view_mode_tools_edit_btn.add_css_class("view-mode-hint-edit-btn")
+        self.view_mode_tools_edit_btn.set_valign(Gtk.Align.CENTER)
+        self.view_mode_tools_edit_btn.set_tooltip_text(_("view_mode_switch_to_edit_tip"))
+        self.view_mode_tools_edit_btn.connect("clicked", self._toggle_view_edit_mode)
+        self.view_mode_tools_hint_box.append(self.view_mode_tools_edit_btn)
+
+        self.tools_section.append(self.view_mode_tools_hint_box)
+
         tools_grid = Gtk.Grid(
             row_spacing=6, 
             column_spacing=6,
@@ -2617,6 +2661,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             box.append(img)
             box.append(lbl)
             btn.set_child(box)
+            btn._base_tooltip = tooltip
             btn.set_tooltip_text(tooltip)
             btn.add_css_class("tool-button")
             btn.connect('clicked', self.on_tool_selected, tool_id)
@@ -3822,6 +3867,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self.mode_toggle_button.set_label(_("mode_view"))
 
+        show_view_mode_hint = bool(has_doc and self.view_mode)
+        if hasattr(self, 'view_mode_tools_hint_box') and self.view_mode_tools_hint_box:
+            self.view_mode_tools_hint_box.set_visible(show_view_mode_hint)
+        if hasattr(self, 'view_mode_tools_edit_btn') and self.view_mode_tools_edit_btn:
+            self.view_mode_tools_edit_btn.set_sensitive(show_view_mode_hint)
+
         sidebar_tools = [self.select_tool_button, self.add_text_tool_button,
                          self.add_image_tool_button, self.drag_tool_button,
                          self.add_ellipse_tool_button, self.add_rectangle_tool_button,
@@ -3835,9 +3886,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                          getattr(self, 'clone_patch_tool_button', None),
                          getattr(self, 'signature_tool_button', None),
                          getattr(self, 'redact_tool_button', None)]
+        locked_tip_suffix = _("view_mode_tool_locked_tip") if show_view_mode_hint else None
         for btn in sidebar_tools:
             if btn:
                 btn.set_sensitive(in_edit and has_doc)
+                base_tip = getattr(btn, "_base_tooltip", None)
+                if isinstance(base_tip, str) and base_tip:
+                    if locked_tip_suffix:
+                        btn.set_tooltip_text(f"{base_tip}\n({locked_tip_suffix})")
+                    else:
+                        btn.set_tooltip_text(base_tip)
+
+        more_btn = getattr(self, 'more_tools_button', None)
+        if more_btn is not None:
+            more_btn.set_sensitive(in_edit and has_doc)
+            more_base_tip = _("more_tools_tip")
+            if locked_tip_suffix:
+                more_btn.set_tooltip_text(f"{more_base_tip}\n({locked_tip_suffix})")
+            else:
+                more_btn.set_tooltip_text(more_base_tip)
             
         if hasattr(self, 'add_page_button'):
             self.add_page_button.set_sensitive(in_edit and has_doc)
