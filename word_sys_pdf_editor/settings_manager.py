@@ -332,6 +332,55 @@ LEFT_SIDEBAR_MIN_WIDTH: int = 160
 LEFT_SIDEBAR_MAX_WIDTH: int = 600
 LEFT_SIDEBAR_DEFAULT_WIDTH: int = 200
 
+FLOATING_PALETTE_IDS: Tuple[str, ...] = (
+    "tools",
+    "properties",
+    "navigation",
+    "annotations",
+)
+FLOATING_PALETTE_DEFAULT_SIZES: Dict[str, Tuple[int, int]] = {
+    "tools": (92, 340),
+    "properties": (520, 72),
+    "navigation": (210, 480),
+    "annotations": (250, 440),
+}
+FLOATING_PALETTE_MIN_WIDTH: int = 72
+FLOATING_PALETTE_MAX_WIDTH: int = 1200
+FLOATING_PALETTE_MIN_HEIGHT: int = 54
+FLOATING_PALETTE_MAX_HEIGHT: int = 1200
+
+
+def validate_floating_palettes(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """Validate and normalize persisted floating palette states and window size hints."""
+    result: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(raw, dict):
+        return result
+    for panel_id, entry in raw.items():
+        if not isinstance(panel_id, str):
+            continue
+        pid = panel_id.strip()
+        if not pid or len(pid) > 64:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        def_w, def_h = FLOATING_PALETTE_DEFAULT_SIZES.get(pid, (240, 320))
+        try:
+            w = int(round(float(entry.get("width", def_w))))
+            w = max(FLOATING_PALETTE_MIN_WIDTH, min(FLOATING_PALETTE_MAX_WIDTH, w))
+        except (TypeError, ValueError):
+            w = def_w
+        try:
+            h = int(round(float(entry.get("height", def_h))))
+            h = max(FLOATING_PALETTE_MIN_HEIGHT, min(FLOATING_PALETTE_MAX_HEIGHT, h))
+        except (TypeError, ValueError):
+            h = def_h
+        result[pid] = {
+            "floating": bool(entry.get("floating", False)),
+            "width": w,
+            "height": h,
+        }
+    return result
+
 
 def get_default_settings() -> Dict[str, Any]:
     """Return a fresh copy of the canonical default configuration dictionary."""
@@ -345,6 +394,7 @@ def get_default_settings() -> Dict[str, Any]:
         "show_ocr_overlay": False,
         "left_sidebar_visible": True,
         "left_sidebar_width": LEFT_SIDEBAR_DEFAULT_WIDTH,
+        "floating_palettes": {},
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
         "hamburger_menu_preset": "standard",
@@ -419,6 +469,9 @@ def validate_setting_value(key: str, value: Any) -> Any:
             return max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, ival))
         except (TypeError, ValueError):
             return LEFT_SIDEBAR_DEFAULT_WIDTH
+
+    if key == "floating_palettes":
+        return validate_floating_palettes(value)
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():
