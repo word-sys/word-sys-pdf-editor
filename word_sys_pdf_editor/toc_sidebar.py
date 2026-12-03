@@ -1,9 +1,9 @@
-"""Hierarchical Bookmarks / Table of Contents (TOC) sidebar viewer with active-section sync."""
+"""Hierarchical Bookmarks / Table of Contents (TOC) sidebar viewer & interactive editor."""
 
 from __future__ import annotations
 
 import unicodedata
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import gi
 
@@ -36,7 +36,6 @@ def build_toc_tree_meta(entries: List[TocEntry]) -> Tuple[List[int], List[bool],
     has_children: List[bool] = [False] * n
     subtree_end: List[int] = [i + 1 for i in range(n)]
 
-    # Stack of (index, level) representing active ancestor chain
     stack: List[Tuple[int, int]] = []
     for i, entry in enumerate(entries):
         lvl = max(1, int(getattr(entry, "level", 1)))
@@ -99,13 +98,7 @@ def find_active_toc_entry_index(
     current_page: int,
     preferred_entry_id: Optional[str] = None,
 ) -> int:
-    """Resolve the active TOC entry flat index matching `current_page` (0-based).
-
-    - Returns -1 if no bookmark starts at or before `current_page`.
-    - If `preferred_entry_id` matches an entry on the active page, preserves it.
-    - When `current_page` itself hosts one or more bookmarks, selects the first bookmark on that page.
-    - When `current_page` falls between sections, selects the last bookmark started before `current_page`.
-    """
+    """Resolve the active TOC entry flat index matching `current_page` (0-based)."""
     if not entries or current_page < 0:
         return -1
 
@@ -129,6 +122,361 @@ def find_active_toc_entry_index(
     if best_page == current_page:
         return candidates[0]
     return candidates[-1]
+
+
+# ---------------------------------------------------------------------------
+# Pure TOC hierarchy editing operations (all return cloned normalized lists)
+# ---------------------------------------------------------------------------
+
+def toc_add_entry(
+    entries: List[TocEntry],
+    title: str,
+    page_number: int,
+    dest_y: Optional[float] = None,
+    parent_index: Optional[int] = None,
+    after_index: Optional[int] = None,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], TocEntry]:
+    """Insert a new TocEntry as either a top-level heading or a child of `parent_index`."""
+    cloned = [e.clone() for e in (entries or [])]
+    _parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+
+    clean_title = " ".join(str(title or "").splitlines()).strip() or _("toc_untitled_bookmark")
+    if parent_index is not None and 0 <= parent_index < len(cloned):
+        new_level = cloned[parent_index].level + 1
+        insert_pos = subtree_end[parent_index]
+    else:
+        new_level = 1
+        if after_index is not None and 0 <= after_index < len(cloned):
+            insert_pos = subtree_end[after_index]
+        else:
+            insert_pos = len(cloned)
+
+    new_entry = TocEntry(
+        level=new_level,
+        title=clean_title,
+        page_number=max(0, int(page_number)),
+        dest_y=dest_y,
+    )
+    cloned.insert(insert_pos, new_entry)
+    normalized = pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count)
+    created = next((e for e in normalized if e.entry_id == new_entry.entry_id), normalized[insert_pos])
+    return normalized, created
+
+
+def toc_edit_entry(
+    entries: List[TocEntry],
+    target_index: int,
+    title: str,
+    page_number: int,
+    dest_y: Optional[float] = None,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], bool]:
+    """Update title, 0-based page_number, and dest_y for the bookmark at `target_index`."""
+    if not entries or not (0 <= target_index < len(entries)):
+        return [e.clone() for e in (entries or [])], False
+    cloned = [e.clone() for e in entries]
+    clean_title = " ".join(str(title or "").splitlines()).strip() or cloned[target_index].title or _("toc_untitled_bookmark")
+    cloned[target_index].title = clean_title
+    cloned[target_index].page_number = max(0, int(page_number))
+    cloned[target_index].dest_y = float(dest_y) if dest_y is not None else None
+    return pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count), True
+
+
+def toc_indent_entry(
+    entries: List[TocEntry],
+    target_index: int,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], bool]:
+    """Indent `target_index` and its subtree by +1 level if a valid preceding parent/sibling exists."""
+    if not entries or not (1 <= target_index < len(entries)):
+        return [e.clone() for e in (entries or [])], False
+    if entries[target_index].level > entries[target_index - 1].level:
+        # Already one level deeper than immediate predecessor; cannot skip a level
+        return [e.clone() for e in entries], False
+
+    cloned = [e.clone() for e in entries]
+    _parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+    end_idx = subtree_end[target_index]
+    for i in range(target_index, end_idx):
+        cloned[i].level += 1
+    return pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count), True
+
+
+def toc_outdent_entry(
+    entries: List[TocEntry],
+    target_index: int,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], bool]:
+    """Outdent `target_index` and its subtree by -1 level (when level > 1)."""
+    if not entries or not (0 <= target_index < len(entries)):
+        return [e.clone() for e in (entries or [])], False
+    if entries[target_index].level <= 1:
+        return [e.clone() for e in entries], False
+
+    cloned = [e.clone() for e in entries]
+    _parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+    end_idx = subtree_end[target_index]
+    for i in range(target_index, end_idx):
+        cloned[i].level = max(1, cloned[i].level - 1)
+    return pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count), True
+
+
+def toc_move_entry(
+    entries: List[TocEntry],
+    target_index: int,
+    direction: int,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], int, bool]:
+    """Move `target_index` (together with its subtree) up (direction < 0) or down (direction > 0)."""
+    n = len(entries or [])
+    if n < 2 or not (0 <= target_index < n) or direction == 0:
+        return [e.clone() for e in (entries or [])], target_index, False
+
+    cloned = [e.clone() for e in entries]
+    parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+    src_end = subtree_end[target_index]
+    src_block = cloned[target_index:src_end]
+    src_parent = parent_of[target_index]
+
+    if direction < 0:
+        if target_index == 0:
+            return cloned, target_index, False
+        # Prefer swapping with immediately preceding sibling under the same parent
+        prev_sibling = -1
+        for i in range(target_index - 1, -1, -1):
+            if parent_of[i] == src_parent:
+                prev_sibling = i
+                break
+            if cloned[i].level < cloned[target_index].level:
+                break
+        if prev_sibling >= 0:
+            insert_at = prev_sibling
+        else:
+            # Move above immediate predecessor
+            insert_at = target_index - 1
+        del cloned[target_index:src_end]
+        cloned[insert_at:insert_at] = src_block
+        normalized = pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count)
+        return normalized, insert_at, True
+
+    # direction > 0 (move down)
+    if src_end >= n:
+        return cloned, target_index, False
+    # Swap with the subtree starting immediately after src_end
+    next_end = subtree_end[src_end]
+    next_block = cloned[src_end:next_end]
+    cloned[target_index:next_end] = next_block + src_block
+    new_idx = target_index + len(next_block)
+    normalized = pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count)
+    return normalized, new_idx, True
+
+
+def toc_reorder_entry(
+    entries: List[TocEntry],
+    source_index: int,
+    dest_index: int,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], int, bool]:
+    """Move subtree at `source_index` to `dest_index` (for drag-and-drop row reordering)."""
+    n = len(entries or [])
+    if n < 2 or not (0 <= source_index < n) or not (0 <= dest_index < n):
+        return [e.clone() for e in (entries or [])], source_index, False
+
+    cloned = [e.clone() for e in entries]
+    _parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+    src_end = subtree_end[source_index]
+    # Dropping inside own subtree is a no-op
+    if source_index <= dest_index < src_end:
+        return cloned, source_index, False
+
+    src_block = cloned[source_index:src_end]
+    src_len = len(src_block)
+    del cloned[source_index:src_end]
+
+    if dest_index > source_index:
+        # Insert after dest's subtree in the reduced list so dragging downward lands cleanly below target
+        adjusted_dest = dest_index - src_len
+        _p2, _hc2, se2 = build_toc_tree_meta(cloned)
+        insert_pos = se2[adjusted_dest] if 0 <= adjusted_dest < len(cloned) else len(cloned)
+    else:
+        insert_pos = dest_index
+
+    cloned[insert_pos:insert_pos] = src_block
+    normalized = pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count)
+    return normalized, insert_pos, True
+
+
+def toc_delete_entry(
+    entries: List[TocEntry],
+    target_index: int,
+    delete_subtree: bool = False,
+    page_count: Optional[int] = None,
+) -> Tuple[List[TocEntry], bool]:
+    """Delete bookmark at `target_index`, either removing its subtree or promoting its children."""
+    if not entries or not (0 <= target_index < len(entries)):
+        return [e.clone() for e in (entries or [])], False
+
+    cloned = [e.clone() for e in entries]
+    _parent_of, _has_children, subtree_end = build_toc_tree_meta(cloned)
+    end_idx = subtree_end[target_index]
+
+    if delete_subtree:
+        del cloned[target_index:end_idx]
+    else:
+        for i in range(target_index + 1, end_idx):
+            cloned[i].level = max(1, cloned[i].level - 1)
+        del cloned[target_index]
+
+    return pdf_handler.validate_toc_hierarchy(cloned, page_count=page_count), True
+
+
+# ---------------------------------------------------------------------------
+# Add / Edit Bookmark Dialog (Libadwaita 1.1 / GTK4 compatible)
+# ---------------------------------------------------------------------------
+
+class TocEntryDialog(Gtk.Window):
+    """Modal dialog for adding or editing a TOC bookmark entry (Title, Page 1..N, optional Y)."""
+
+    def __init__(
+        self,
+        parent_window,
+        mode: str = "add",
+        page_count: int = 1,
+        initial_title: str = "",
+        initial_page: int = 0,
+        initial_dest_y: Optional[float] = None,
+        allow_as_child: bool = False,
+        initial_as_child: bool = False,
+        get_current_view_cb: Optional[Callable[[], Tuple[int, Optional[float]]]] = None,
+        on_confirm: Optional[Callable[[str, int, Optional[float], bool], None]] = None,
+    ):
+        super().__init__(
+            title=_("toc_dialog_add_title") if mode == "add" else _("toc_dialog_edit_title"),
+            modal=True,
+            resizable=False,
+        )
+        if parent_window is not None and isinstance(parent_window, Gtk.Window):
+            self.set_transient_for(parent_window)
+        self.set_default_size(360, -1)
+
+        self._mode = mode
+        self._page_count = max(1, int(page_count))
+        self._get_current_view_cb = get_current_view_cb
+        self._on_confirm = on_confirm
+
+        outer = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=14,
+            margin_bottom=14,
+            margin_start=16,
+            margin_end=16,
+        )
+
+        # Title field
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        title_box.append(Gtk.Label(label=_("toc_field_title"), xalign=0.0))
+        self.title_entry = Gtk.Entry()
+        self.title_entry.set_text(initial_title or "")
+        self.title_entry.set_placeholder_text(_("toc_untitled_bookmark"))
+        self.title_entry.connect("activate", lambda _e: self._submit())
+        title_box.append(self.title_entry)
+        outer.append(title_box)
+
+        # Target Page (1-based) + Use Current View button
+        page_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        page_row.append(Gtk.Label(label=_("toc_field_page"), xalign=0.0, hexpand=True))
+        page_adj = Gtk.Adjustment(
+            value=float(max(1, min(self._page_count, int(initial_page) + 1))),
+            lower=1.0,
+            upper=float(self._page_count),
+            step_increment=1.0,
+            page_increment=5.0,
+        )
+        self.page_spin = Gtk.SpinButton(adjustment=page_adj, climb_rate=1.0, digits=0)
+        self.page_spin.set_numeric(True)
+        page_row.append(self.page_spin)
+        outer.append(page_row)
+
+        # Optional Y position + Use Current View button
+        y_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.use_y_check = Gtk.CheckButton(label=_("toc_field_dest_y"))
+        self.use_y_check.set_active(initial_dest_y is not None)
+        self.use_y_check.set_hexpand(True)
+        y_row.append(self.use_y_check)
+
+        y_adj = Gtk.Adjustment(
+            value=float(max(0.0, initial_dest_y if initial_dest_y is not None else 0.0)),
+            lower=0.0,
+            upper=20000.0,
+            step_increment=10.0,
+            page_increment=50.0,
+        )
+        self.dest_y_spin = Gtk.SpinButton(adjustment=y_adj, climb_rate=1.0, digits=1)
+        self.dest_y_spin.set_numeric(True)
+        self.dest_y_spin.set_sensitive(initial_dest_y is not None)
+        self.use_y_check.connect("toggled", lambda cb: self.dest_y_spin.set_sensitive(cb.get_active()))
+        y_row.append(self.dest_y_spin)
+        outer.append(y_row)
+
+        self.use_current_view_btn = Gtk.Button(label=_("toc_btn_use_current_view"))
+        self.use_current_view_btn.set_halign(Gtk.Align.START)
+        self.use_current_view_btn.connect("clicked", lambda _b: self.apply_current_view())
+        outer.append(self.use_current_view_btn)
+
+        # Optional child placement toggle (Add mode only when a bookmark is selected)
+        self.as_child_check = Gtk.CheckButton(label=_("toc_field_as_child"))
+        self.as_child_check.set_active(bool(allow_as_child and initial_as_child))
+        self.as_child_check.set_visible(bool(mode == "add" and allow_as_child))
+        outer.append(self.as_child_check)
+
+        # Action buttons
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_halign(Gtk.Align.END)
+        btn_row.set_margin_top(6)
+
+        cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        cancel_btn.connect("clicked", lambda _b: self.close())
+        btn_row.append(cancel_btn)
+
+        self.confirm_btn = Gtk.Button(label=_("btn_apply"))
+        self.confirm_btn.add_css_class("suggested-action")
+        self.confirm_btn.connect("clicked", lambda _b: self._submit())
+        btn_row.append(self.confirm_btn)
+        outer.append(btn_row)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.set_child(outer)
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def apply_current_view(self):
+        """Fill Page and Y position fields from the active viewport scroll state."""
+        if callable(self._get_current_view_cb):
+            p_idx, cur_y = self._get_current_view_cb()
+            self.page_spin.set_value(float(max(1, min(self._page_count, int(p_idx) + 1))))
+            if cur_y is not None:
+                self.use_y_check.set_active(True)
+                self.dest_y_spin.set_value(max(0.0, float(cur_y)))
+            else:
+                self.use_y_check.set_active(False)
+
+    def _submit(self):
+        title = (self.title_entry.get_text() or "").strip() or _("toc_untitled_bookmark")
+        page_0 = max(0, min(self._page_count - 1, int(self.page_spin.get_value()) - 1))
+        dest_y = float(self.dest_y_spin.get_value()) if self.use_y_check.get_active() else None
+        as_child = bool(self.as_child_check.get_visible() and self.as_child_check.get_active())
+        if callable(self._on_confirm):
+            self._on_confirm(title, page_0, dest_y, as_child)
+        self.close()
 
 
 class TocRowItem(GObject.Object):
@@ -158,9 +506,10 @@ class TocRowItem(GObject.Object):
 
 
 class TocSidebar(Gtk.Box):
-    """Hierarchical Bookmarks / TOC tree viewer mounted in the Left Sidebar's Bookmarks tab."""
+    """Hierarchical Bookmarks / TOC tree viewer and interactive editor in the Left Sidebar."""
 
     INDENT_STEP_PX: int = 14
+    DRAG_PREFIX: str = "toc-entry:"
 
     def __init__(self, editor_window=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -178,11 +527,12 @@ class TocSidebar(Gtk.Box):
         self._entry_id_to_store_pos: Dict[str, int] = {}
         self._syncing_selection: bool = False
         self._syncing_filter: bool = False
+        self._active_popover: Optional[Gtk.Popover] = None
 
         self._build_ui()
 
     def _build_ui(self):
-        """Build header, quick filter entry, virtualized ListView tree, and empty-state stack."""
+        """Build header, inline editing toolbar, quick filter, virtualized ListView, and empty-state stack."""
         header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
 
         self.title_label = Gtk.Label(label=_("sidebar_tab_bookmarks"), xalign=0.0, hexpand=True)
@@ -208,9 +558,52 @@ class TocSidebar(Gtk.Box):
 
         self.append(header_box)
 
-        # Reserved toolbar slot for interactive TOC editing controls (Part 11 / 12)
-        self.editor_toolbar_slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.editor_toolbar_slot.set_visible(False)
+        # Inline editing toolbar
+        self.editor_toolbar_slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self.editor_toolbar_slot.set_visible(True)
+
+        self.add_bookmark_btn = Gtk.Button.new_from_icon_name("list-add-symbolic")
+        self.add_bookmark_btn.add_css_class("flat")
+        self.add_bookmark_btn.set_tooltip_text(_("toc_add_bookmark_tip"))
+        self.add_bookmark_btn.connect("clicked", lambda _b: self.open_add_dialog(as_child=False))
+        self.editor_toolbar_slot.append(self.add_bookmark_btn)
+
+        self.edit_bookmark_btn = Gtk.Button.new_from_icon_name("document-edit-symbolic")
+        self.edit_bookmark_btn.add_css_class("flat")
+        self.edit_bookmark_btn.set_tooltip_text(_("toc_edit_bookmark_tip"))
+        self.edit_bookmark_btn.connect("clicked", lambda _b: self.open_edit_dialog())
+        self.editor_toolbar_slot.append(self.edit_bookmark_btn)
+
+        self.indent_bookmark_btn = Gtk.Button.new_from_icon_name("format-indent-more-symbolic")
+        self.indent_bookmark_btn.add_css_class("flat")
+        self.indent_bookmark_btn.set_tooltip_text(_("toc_indent_tip"))
+        self.indent_bookmark_btn.connect("clicked", lambda _b: self.indent_entry())
+        self.editor_toolbar_slot.append(self.indent_bookmark_btn)
+
+        self.outdent_bookmark_btn = Gtk.Button.new_from_icon_name("format-indent-less-symbolic")
+        self.outdent_bookmark_btn.add_css_class("flat")
+        self.outdent_bookmark_btn.set_tooltip_text(_("toc_outdent_tip"))
+        self.outdent_bookmark_btn.connect("clicked", lambda _b: self.outdent_entry())
+        self.editor_toolbar_slot.append(self.outdent_bookmark_btn)
+
+        self.move_up_btn = Gtk.Button.new_from_icon_name("go-up-symbolic")
+        self.move_up_btn.add_css_class("flat")
+        self.move_up_btn.set_tooltip_text(_("toc_move_up_tip"))
+        self.move_up_btn.connect("clicked", lambda _b: self.move_entry(-1))
+        self.editor_toolbar_slot.append(self.move_up_btn)
+
+        self.move_down_btn = Gtk.Button.new_from_icon_name("go-down-symbolic")
+        self.move_down_btn.add_css_class("flat")
+        self.move_down_btn.set_tooltip_text(_("toc_move_down_tip"))
+        self.move_down_btn.connect("clicked", lambda _b: self.move_entry(1))
+        self.editor_toolbar_slot.append(self.move_down_btn)
+
+        self.delete_bookmark_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+        self.delete_bookmark_btn.add_css_class("flat")
+        self.delete_bookmark_btn.set_tooltip_text(_("toc_delete_bookmark_tip"))
+        self.delete_bookmark_btn.connect("clicked", lambda _b: self.delete_entry(delete_subtree=False))
+        self.editor_toolbar_slot.append(self.delete_bookmark_btn)
+
         self.append(self.editor_toolbar_slot)
 
         # Quick filter entry
@@ -267,6 +660,8 @@ class TocSidebar(Gtk.Box):
         self.content_stack.set_visible_child_name("empty")
         self.append(self.content_stack)
 
+        self._update_edit_controls_sensitivity()
+
     def _on_factory_setup(self, _factory, list_item):
         row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         row_box.set_margin_top(2)
@@ -292,7 +687,24 @@ class TocSidebar(Gtk.Box):
         page_badge.set_valign(Gtk.Align.CENTER)
         row_box.append(page_badge)
 
+        # Right-click row context menu
+        right_click = Gtk.GestureClick.new()
+        right_click.set_button(3)
+        right_click.connect("pressed", self._on_row_right_clicked, row_box)
+        row_box.add_controller(right_click)
+
+        # Drag-and-drop row reordering
+        drag_src = Gtk.DragSource.new()
+        drag_src.set_actions(Gdk.DragAction.MOVE)
+        drag_src.connect("prepare", self._on_row_drag_prepare, row_box)
+        row_box.add_controller(drag_src)
+
+        drop_tgt = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+        drop_tgt.connect("drop", self._on_row_drop, row_box)
+        row_box.add_controller(drop_tgt)
+
         row_box._entry_id = None
+        row_box._flat_index = -1
         row_box._expander_btn = expander_btn
         row_box._title_lbl = title_lbl
         row_box._page_badge = page_badge
@@ -305,6 +717,7 @@ class TocSidebar(Gtk.Box):
             return
 
         row_box._entry_id = item.entry_id
+        row_box._flat_index = item.flat_index
         indent_px = 4 + max(0, item.level - 1) * self.INDENT_STEP_PX
         row_box.set_margin_start(indent_px)
 
@@ -334,6 +747,134 @@ class TocSidebar(Gtk.Box):
         if entry_id:
             self.toggle_expand(entry_id)
 
+    def _on_row_drag_prepare(self, _drag_src, _x, _y, row_box):
+        entry_id = getattr(row_box, "_entry_id", None)
+        if not entry_id:
+            return None
+        return Gdk.ContentProvider.new_for_value(f"{self.DRAG_PREFIX}{entry_id}")
+
+    def _on_row_drop(self, _drop_tgt, value, _x, _y, row_box) -> bool:
+        if not isinstance(value, str) or not value.startswith(self.DRAG_PREFIX):
+            return False
+        source_id = value[len(self.DRAG_PREFIX):]
+        dest_id = getattr(row_box, "_entry_id", None)
+        if not source_id or not dest_id or source_id == dest_id:
+            return False
+        src_idx = self._find_flat_index_by_id(source_id)
+        dst_idx = self._find_flat_index_by_id(dest_id)
+        if src_idx < 0 or dst_idx < 0:
+            return False
+        return self.reorder_entry(src_idx, dst_idx)
+
+    def _on_row_right_clicked(self, _gesture, _n_press, x, y, row_box):
+        flat_idx = getattr(row_box, "_flat_index", -1)
+        if not (0 <= flat_idx < len(self._entries)):
+            return
+        entry_id = getattr(row_box, "_entry_id", None)
+        if entry_id and entry_id in self._entry_id_to_store_pos:
+            self._syncing_selection = True
+            try:
+                self.selection_model.set_selected(self._entry_id_to_store_pos[entry_id])
+            finally:
+                self._syncing_selection = False
+            self._update_edit_controls_sensitivity()
+        self._show_row_context_menu(row_box, flat_idx, x, y)
+
+    def _show_row_context_menu(self, anchor_widget, flat_index: int, x: float = 0.0, y: float = 0.0):
+        """Display a context popover with Add Child, Edit, Indent/Outdent, Move, and Delete actions."""
+        if self._active_popover is not None:
+            try:
+                self._active_popover.popdown()
+                self._active_popover.unparent()
+            except Exception:
+                pass
+            self._active_popover = None
+
+        if not (0 <= flat_index < len(self._entries)):
+            return
+
+        _parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
+        entry_has_children = has_children[flat_index]
+        can_indent = flat_index > 0 and self._entries[flat_index].level <= self._entries[flat_index - 1].level
+        can_outdent = self._entries[flat_index].level > 1
+
+        popover = Gtk.Popover()
+        popover.set_parent(anchor_widget)
+        popover.set_has_arrow(True)
+        rect = Gdk.Rectangle()
+        rect.x = int(x)
+        rect.y = int(y)
+        rect.width = 1
+        rect.height = 1
+        popover.set_pointing_to(rect)
+
+        menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        menu_box.set_margin_top(4)
+        menu_box.set_margin_bottom(4)
+        menu_box.set_margin_start(4)
+        menu_box.set_margin_end(4)
+
+        def _add_item(label: str, callback, sensitive: bool = True, destructive: bool = False):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("flat")
+            if destructive:
+                btn.add_css_class("destructive-action")
+            child = btn.get_child()
+            if isinstance(child, Gtk.Label):
+                child.set_xalign(0.0)
+            btn.set_sensitive(sensitive)
+
+            def _on_clicked(_b):
+                popover.popdown()
+                callback()
+
+            btn.connect("clicked", _on_clicked)
+            menu_box.append(btn)
+
+        _add_item(_("toc_add_child_bookmark"), lambda: self.open_add_dialog(as_child=True, parent_index=flat_index))
+        _add_item(_("toc_edit_bookmark_tip"), lambda: self.open_edit_dialog(target_index=flat_index))
+        menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        _add_item(_("toc_indent_tip"), lambda: self.indent_entry(target_index=flat_index), sensitive=can_indent)
+        _add_item(_("toc_outdent_tip"), lambda: self.outdent_entry(target_index=flat_index), sensitive=can_outdent)
+        _add_item(_("toc_move_up_tip"), lambda: self.move_entry(-1, target_index=flat_index), sensitive=(flat_index > 0))
+        _add_item(
+            _("toc_move_down_tip"),
+            lambda: self.move_entry(1, target_index=flat_index),
+            sensitive=(_subtree_end[flat_index] < len(self._entries)),
+        )
+        menu_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        if entry_has_children:
+            _add_item(
+                _("toc_delete_promote"),
+                lambda: self.delete_entry(target_index=flat_index, delete_subtree=False),
+                destructive=True,
+            )
+            _add_item(
+                _("toc_delete_subtree"),
+                lambda: self.delete_entry(target_index=flat_index, delete_subtree=True),
+                destructive=True,
+            )
+        else:
+            _add_item(
+                _("toc_delete_bookmark_tip"),
+                lambda: self.delete_entry(target_index=flat_index, delete_subtree=False),
+                destructive=True,
+            )
+
+        popover.set_child(menu_box)
+
+        def _on_closed(_p):
+            try:
+                popover.unparent()
+            except Exception:
+                pass
+            if self._active_popover is popover:
+                self._active_popover = None
+
+        popover.connect("closed", _on_closed)
+        self._active_popover = popover
+        popover.popup()
+
     def _on_filter_changed(self, entry, *_args):
         if self._syncing_filter:
             return
@@ -347,7 +888,7 @@ class TocSidebar(Gtk.Box):
             sess.toc_filter_query = new_query
         self._rebuild_visible_rows()
 
-    def _on_list_key_pressed(self, _controller, keyval, _keycode, _state) -> bool:
+    def _on_list_key_pressed(self, _controller, keyval, _keycode, state) -> bool:
         n = self.list_store.get_n_items()
         if n == 0:
             return False
@@ -357,6 +898,28 @@ class TocSidebar(Gtk.Box):
         item = self.list_store.get_item(pos)
         if item is None:
             return False
+
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        alt = bool(state & Gdk.ModifierType.ALT_MASK)
+
+        if keyval == Gdk.KEY_ISO_Left_Tab or (keyval == Gdk.KEY_Tab and shift):
+            self.outdent_entry(target_index=item.flat_index)
+            return True
+        if keyval == Gdk.KEY_Tab:
+            self.indent_entry(target_index=item.flat_index)
+            return True
+        if keyval == Gdk.KEY_F2:
+            self.open_edit_dialog(target_index=item.flat_index)
+            return True
+        if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+            self.delete_entry(target_index=item.flat_index, delete_subtree=False)
+            return True
+        if alt and keyval == Gdk.KEY_Up:
+            self.move_entry(-1, target_index=item.flat_index)
+            return True
+        if alt and keyval == Gdk.KEY_Down:
+            self.move_entry(1, target_index=item.flat_index)
+            return True
 
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             return self.activate_row_at_position(pos)
@@ -377,10 +940,12 @@ class TocSidebar(Gtk.Box):
                         self.selection_model.set_selected(p_pos)
                     finally:
                         self._syncing_selection = False
+                    self._update_edit_controls_sensitivity()
                     return True
         return False
 
     def _on_selection_changed(self, selection_model, _position, _n_items):
+        self._update_edit_controls_sensitivity()
         if self._syncing_selection:
             return
         pos = selection_model.get_selected()
@@ -390,6 +955,289 @@ class TocSidebar(Gtk.Box):
 
     def _on_row_activated(self, _list_view, pos: int):
         self.activate_row_at_position(pos)
+
+    def _find_flat_index_by_id(self, entry_id: str) -> int:
+        for idx, e in enumerate(self._entries):
+            if e.entry_id == entry_id:
+                return idx
+        return -1
+
+    def get_selected_flat_index(self) -> int:
+        """Return 0-based flat index of currently selected bookmark in self._entries, or -1."""
+        pos = self.selection_model.get_selected()
+        if pos == Gtk.INVALID_LIST_POSITION or pos >= self.list_store.get_n_items():
+            return -1
+        item = self.list_store.get_item(pos)
+        return item.flat_index if item is not None else -1
+
+    def _select_entry_by_id(self, entry_id: Optional[str]):
+        if not entry_id:
+            return
+        pos = self._entry_id_to_store_pos.get(entry_id)
+        if pos is not None and pos < self.list_store.get_n_items():
+            self._syncing_selection = True
+            try:
+                self.selection_model.set_selected(pos)
+            finally:
+                self._syncing_selection = False
+            self._update_edit_controls_sensitivity()
+
+    def _get_page_count(self) -> int:
+        win = self.editor_window
+        doc = getattr(win, "doc", None) if win is not None else None
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                return max(1, len(doc))
+            except Exception:
+                return 1
+        return 1
+
+    def _has_open_doc(self) -> bool:
+        win = self.editor_window
+        doc = getattr(win, "doc", None) if win is not None else None
+        return doc is not None and not getattr(doc, "is_closed", False)
+
+    def _commit_entries(self, new_entries: List[TocEntry], description: str, select_entry_id: Optional[str] = None) -> bool:
+        win = self.editor_window
+        if win is not None and hasattr(win, "apply_toc_edit"):
+            ok = win.apply_toc_edit(new_entries, description=description)
+            if ok and select_entry_id:
+                self._select_entry_by_id(select_entry_id)
+            return bool(ok)
+        # Fallback when TocSidebar is tested standalone without a full PdfEditorWindow
+        self._entries = pdf_handler.validate_toc_hierarchy(new_entries)
+        self._rebuild_visible_rows()
+        if select_entry_id:
+            self._select_entry_by_id(select_entry_id)
+        return True
+
+    def _update_edit_controls_sensitivity(self):
+        has_doc = self._has_open_doc()
+        sel_idx = self.get_selected_flat_index()
+        has_sel = has_doc and (0 <= sel_idx < len(self._entries))
+
+        self.add_bookmark_btn.set_sensitive(has_doc)
+        self.edit_bookmark_btn.set_sensitive(has_sel)
+        self.delete_bookmark_btn.set_sensitive(has_sel)
+
+        if has_sel:
+            _p, _hc, subtree_end = build_toc_tree_meta(self._entries)
+            can_indent = sel_idx > 0 and self._entries[sel_idx].level <= self._entries[sel_idx - 1].level
+            can_outdent = self._entries[sel_idx].level > 1
+            can_move_up = sel_idx > 0
+            can_move_down = subtree_end[sel_idx] < len(self._entries)
+        else:
+            can_indent = False
+            can_outdent = False
+            can_move_up = False
+            can_move_down = False
+
+        self.indent_bookmark_btn.set_sensitive(can_indent)
+        self.outdent_bookmark_btn.set_sensitive(can_outdent)
+        self.move_up_btn.set_sensitive(can_move_up)
+        self.move_down_btn.set_sensitive(can_move_down)
+
+    # -----------------------------------------------------------------------
+    # Public interactive editing actions (all undoable via EditTocCommand)
+    # -----------------------------------------------------------------------
+
+    def add_entry(
+        self,
+        title: str,
+        page_number: int,
+        dest_y: Optional[float] = None,
+        as_child: bool = False,
+        parent_index: Optional[int] = None,
+    ) -> Optional[TocEntry]:
+        """Add a top-level or child bookmark entry through EditTocCommand."""
+        if not self._has_open_doc():
+            return None
+        sel_idx = self.get_selected_flat_index()
+        p_idx = parent_index if parent_index is not None else (sel_idx if as_child and sel_idx >= 0 else None)
+        after_idx = sel_idx if (p_idx is None and sel_idx >= 0) else None
+        new_entries, created = toc_add_entry(
+            self._entries,
+            title=title,
+            page_number=page_number,
+            dest_y=dest_y,
+            parent_index=p_idx,
+            after_index=after_idx,
+            page_count=self._get_page_count(),
+        )
+        # Ensure parent is expanded if adding a child so the new bookmark is immediately visible
+        if p_idx is not None and 0 <= p_idx < len(self._entries):
+            self._collapsed_ids.discard(self._entries[p_idx].entry_id)
+        if self._commit_entries(new_entries, description="Add Bookmark", select_entry_id=created.entry_id):
+            return created
+        return None
+
+    def edit_entry(
+        self,
+        target_index: int,
+        title: str,
+        page_number: int,
+        dest_y: Optional[float] = None,
+    ) -> bool:
+        """Edit title, page_number, and dest_y of the bookmark at `target_index` through EditTocCommand."""
+        if not (0 <= target_index < len(self._entries)):
+            return False
+        target_id = self._entries[target_index].entry_id
+        new_entries, changed = toc_edit_entry(
+            self._entries,
+            target_index=target_index,
+            title=title,
+            page_number=page_number,
+            dest_y=dest_y,
+            page_count=self._get_page_count(),
+        )
+        if not changed:
+            return False
+        return self._commit_entries(new_entries, description="Edit Bookmark", select_entry_id=target_id)
+
+    def indent_entry(self, target_index: Optional[int] = None) -> bool:
+        """Indent selected (or target) bookmark and its subtree by +1 level through EditTocCommand."""
+        idx = self.get_selected_flat_index() if target_index is None else int(target_index)
+        if not (0 <= idx < len(self._entries)):
+            return False
+        target_id = self._entries[idx].entry_id
+        new_entries, changed = toc_indent_entry(self._entries, idx, page_count=self._get_page_count())
+        if not changed:
+            return False
+        # Ensure new parent is expanded so the indented node stays visible
+        if idx > 0:
+            self._collapsed_ids.discard(self._entries[idx - 1].entry_id)
+        return self._commit_entries(new_entries, description="Indent Bookmark", select_entry_id=target_id)
+
+    def outdent_entry(self, target_index: Optional[int] = None) -> bool:
+        """Outdent selected (or target) bookmark and its subtree by -1 level through EditTocCommand."""
+        idx = self.get_selected_flat_index() if target_index is None else int(target_index)
+        if not (0 <= idx < len(self._entries)):
+            return False
+        target_id = self._entries[idx].entry_id
+        new_entries, changed = toc_outdent_entry(self._entries, idx, page_count=self._get_page_count())
+        if not changed:
+            return False
+        return self._commit_entries(new_entries, description="Outdent Bookmark", select_entry_id=target_id)
+
+    def move_entry(self, direction: int, target_index: Optional[int] = None) -> bool:
+        """Move selected (or target) bookmark subtree up (-1) or down (+1) through EditTocCommand."""
+        idx = self.get_selected_flat_index() if target_index is None else int(target_index)
+        if not (0 <= idx < len(self._entries)):
+            return False
+        target_id = self._entries[idx].entry_id
+        new_entries, _new_idx, changed = toc_move_entry(
+            self._entries, idx, direction=direction, page_count=self._get_page_count()
+        )
+        if not changed:
+            return False
+        desc = "Move Bookmark Up" if direction < 0 else "Move Bookmark Down"
+        return self._commit_entries(new_entries, description=desc, select_entry_id=target_id)
+
+    def reorder_entry(self, source_index: int, dest_index: int) -> bool:
+        """Drag-and-drop reorder subtree from `source_index` to `dest_index` through EditTocCommand."""
+        if not (0 <= source_index < len(self._entries)):
+            return False
+        target_id = self._entries[source_index].entry_id
+        new_entries, _new_idx, changed = toc_reorder_entry(
+            self._entries, source_index, dest_index, page_count=self._get_page_count()
+        )
+        if not changed:
+            return False
+        return self._commit_entries(new_entries, description="Reorder Bookmarks", select_entry_id=target_id)
+
+    def delete_entry(self, target_index: Optional[int] = None, delete_subtree: bool = False) -> bool:
+        """Delete selected (or target) bookmark, promoting children or deleting its subtree."""
+        idx = self.get_selected_flat_index() if target_index is None else int(target_index)
+        if not (0 <= idx < len(self._entries)):
+            return False
+        new_entries, changed = toc_delete_entry(
+            self._entries, idx, delete_subtree=delete_subtree, page_count=self._get_page_count()
+        )
+        if not changed:
+            return False
+        next_sel_id = None
+        if new_entries:
+            next_sel_id = new_entries[min(idx, len(new_entries) - 1)].entry_id
+        desc = "Delete Bookmark Section" if delete_subtree else "Delete Bookmark"
+        return self._commit_entries(new_entries, description=desc, select_entry_id=next_sel_id)
+
+    def _get_current_view_destination(self) -> Tuple[int, Optional[float]]:
+        win = self.editor_window
+        if win is not None and hasattr(win, "get_current_toc_destination"):
+            return win.get_current_toc_destination()
+        curr_p = int(getattr(win, "current_page_index", 0) or 0) if win is not None else 0
+        return (curr_p, None)
+
+    def open_add_dialog(
+        self,
+        as_child: bool = False,
+        parent_index: Optional[int] = None,
+        present: bool = True,
+    ) -> Optional[TocEntryDialog]:
+        """Open Add Bookmark dialog pre-filled with current page number and current scroll Y."""
+        if not self._has_open_doc():
+            return None
+        sel_idx = parent_index if parent_index is not None else self.get_selected_flat_index()
+        allow_child = 0 <= sel_idx < len(self._entries)
+        cur_page, cur_y = self._get_current_view_destination()
+
+        def _on_confirm(title: str, page_0: int, dest_y: Optional[float], child_flag: bool):
+            self.add_entry(
+                title=title,
+                page_number=page_0,
+                dest_y=dest_y,
+                as_child=child_flag,
+                parent_index=sel_idx if child_flag and allow_child else None,
+            )
+
+        dlg = TocEntryDialog(
+            parent_window=self.editor_window,
+            mode="add",
+            page_count=self._get_page_count(),
+            initial_title="",
+            initial_page=cur_page,
+            initial_dest_y=cur_y,
+            allow_as_child=allow_child,
+            initial_as_child=bool(as_child and allow_child),
+            get_current_view_cb=self._get_current_view_destination,
+            on_confirm=_on_confirm,
+        )
+        if present:
+            dlg.present()
+        return dlg
+
+    def open_edit_dialog(
+        self,
+        target_index: Optional[int] = None,
+        present: bool = True,
+    ) -> Optional[TocEntryDialog]:
+        """Open Edit / Rename Bookmark dialog for the selected (or specified) entry."""
+        idx = self.get_selected_flat_index() if target_index is None else int(target_index)
+        if not (0 <= idx < len(self._entries)):
+            return None
+        entry = self._entries[idx]
+
+        def _on_confirm(title: str, page_0: int, dest_y: Optional[float], _as_child: bool):
+            self.edit_entry(target_index=idx, title=title, page_number=page_0, dest_y=dest_y)
+
+        dlg = TocEntryDialog(
+            parent_window=self.editor_window,
+            mode="edit",
+            page_count=self._get_page_count(),
+            initial_title=entry.title,
+            initial_page=entry.page_number,
+            initial_dest_y=entry.dest_y,
+            allow_as_child=False,
+            get_current_view_cb=self._get_current_view_destination,
+            on_confirm=_on_confirm,
+        )
+        if present:
+            dlg.present()
+        return dlg
+
+    # -----------------------------------------------------------------------
+    # Navigation, collapse, filter, and active-section synchronization
+    # -----------------------------------------------------------------------
 
     def activate_row_at_position(self, pos: int) -> bool:
         """Jump smoothly to the bookmark at list store position `pos`."""
@@ -473,7 +1321,7 @@ class TocSidebar(Gtk.Box):
         total = len(self._entries)
         self.count_label.set_text(str(total))
 
-        parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
+        _parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
         has_any_parent = any(has_children)
         self.expand_all_btn.set_sensitive(has_any_parent)
         self.collapse_all_btn.set_sensitive(has_any_parent)
@@ -489,6 +1337,7 @@ class TocSidebar(Gtk.Box):
                 self._syncing_selection = False
             self.empty_label.set_text(_("sidebar_bookmarks_empty"))
             self.content_stack.set_visible_child_name("empty")
+            self._update_edit_controls_sensitivity()
             return
 
         visible_indices = compute_visible_toc_indices(
@@ -508,10 +1357,10 @@ class TocSidebar(Gtk.Box):
                 self._syncing_selection = False
             self.empty_label.set_text(_("toc_filter_no_matches").format(self._filter_query.strip()))
             self.content_stack.set_visible_child_name("empty")
+            self._update_edit_controls_sensitivity()
             return
 
         is_filtering = bool(self._filter_query.strip())
-        # Compute which visible entry should carry active highlight
         active_flat_idx = -1
         if self._active_entry_id:
             for idx, e in enumerate(self._entries):
@@ -535,7 +1384,6 @@ class TocSidebar(Gtk.Box):
                 )
             )
 
-        # Highlight either the active entry itself or its closest visible collapsed ancestor
         highlight_id = self._resolve_visible_active_id(active_flat_idx)
         highlight_pos = self._entry_id_to_store_pos.get(highlight_id) if highlight_id else None
         if highlight_pos is not None and 0 <= highlight_pos < len(rows):
@@ -553,6 +1401,7 @@ class TocSidebar(Gtk.Box):
             self._syncing_selection = False
 
         self.content_stack.set_visible_child_name("tree")
+        self._update_edit_controls_sensitivity()
 
     def sync_active_page(self, page_index: int, preferred_entry_id: Optional[str] = None) -> Optional[str]:
         """Highlight the TOC section matching `page_index` (0-based) while scrolling or navigating."""
@@ -568,7 +1417,6 @@ class TocSidebar(Gtk.Box):
         )
         new_active_id = self._entries[target_idx].entry_id if target_idx >= 0 else None
         if new_active_id == self._active_entry_id:
-            # Ensure selection still points to the visible row (or collapsed ancestor)
             vis_id = self._resolve_visible_active_id(target_idx) if target_idx >= 0 else None
             vis_pos = self._entry_id_to_store_pos.get(vis_id) if vis_id else None
             if vis_pos is not None and self.selection_model.get_selected() != vis_pos:
@@ -577,6 +1425,7 @@ class TocSidebar(Gtk.Box):
                     self.selection_model.set_selected(vis_pos)
                 finally:
                     self._syncing_selection = False
+                self._update_edit_controls_sensitivity()
             return new_active_id
 
         self._active_entry_id = new_active_id
@@ -597,7 +1446,6 @@ class TocSidebar(Gtk.Box):
         doc = getattr(sess, "doc", None) if sess is not None else getattr(win, "doc", None)
         has_doc = doc is not None and not getattr(doc, "is_closed", False)
 
-        # Switch per-session collapsed set
         sess_id = getattr(sess, "session_id", None) if sess is not None else None
         if sess_id != self._active_session_id:
             self._active_session_id = sess_id
@@ -606,7 +1454,6 @@ class TocSidebar(Gtk.Box):
             else:
                 self._collapsed_ids = set()
 
-        # Sync per-session filter query
         saved_filter = (getattr(sess, "toc_filter_query", "") or "") if sess is not None else ""
         self._filter_query = saved_filter
         self._syncing_filter = True
@@ -632,7 +1479,6 @@ class TocSidebar(Gtk.Box):
             self._entries = pdf_handler.extract_toc_entries(doc)
             curr_page = int(getattr(win, "current_page_index", 0) or 0)
 
-        # Keep active entry aligned with current page
         target_idx = find_active_toc_entry_index(
             self._entries,
             curr_page,

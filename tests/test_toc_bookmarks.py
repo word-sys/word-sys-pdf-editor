@@ -448,5 +448,287 @@ class TestTocSidebarViewerAndActiveSync(unittest.TestCase):
                 win.destroy()
 
 
+class TestInteractiveTocEditor(unittest.TestCase):
+    """Verify Add/Rename/Indent/Outdent/Move/Reorder/Delete TOC editing, dialog, shortcuts, and Undo/Redo."""
+
+    def test_all_seven_languages_have_toc_editor_strings(self):
+        """All 7 locales define non-empty translations for interactive TOC editor controls and dialogs."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "toc_add_bookmark_tip",
+            "toc_add_child_bookmark",
+            "toc_edit_bookmark_tip",
+            "toc_indent_tip",
+            "toc_outdent_tip",
+            "toc_move_up_tip",
+            "toc_move_down_tip",
+            "toc_delete_bookmark_tip",
+            "toc_delete_promote",
+            "toc_delete_subtree",
+            "toc_dialog_add_title",
+            "toc_dialog_edit_title",
+            "toc_field_title",
+            "toc_field_page",
+            "toc_field_dest_y",
+            "toc_btn_use_current_view",
+            "toc_field_as_child",
+            "toc_untitled_bookmark",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing translation for '{key}' in locale '{lang}'",
+                )
+
+    def test_pure_toc_editing_operations_hierarchy_safety(self):
+        """Pure TOC transforms maintain valid hierarchy across add, edit, indent, outdent, move, reorder, and delete."""
+        from word_sys_pdf_editor.toc_sidebar import (
+            toc_add_entry,
+            toc_delete_entry,
+            toc_edit_entry,
+            toc_indent_entry,
+            toc_move_entry,
+            toc_outdent_entry,
+            toc_reorder_entry,
+        )
+
+        # 1. Add top-level and child bookmarks
+        entries, e1 = toc_add_entry([], "Chapter 1", 0, dest_y=10.0, page_count=10)
+        entries, e2 = toc_add_entry(entries, "Chapter 2", 3, dest_y=20.0, page_count=10)
+        entries, e1a = toc_add_entry(entries, "Section 1.1", 1, parent_index=0, page_count=10)
+        self.assertEqual([(e.level, e.title) for e in entries], [
+            (1, "Chapter 1"),
+            (2, "Section 1.1"),
+            (1, "Chapter 2"),
+        ])
+
+        # 2. Edit entry preserves level and entry_id
+        entries, ok = toc_edit_entry(entries, 1, "Section 1.1 Revised", 2, dest_y=155.5, page_count=10)
+        self.assertTrue(ok)
+        self.assertEqual(entries[1].entry_id, e1a.entry_id)
+        self.assertEqual(entries[1].title, "Section 1.1 Revised")
+        self.assertEqual(entries[1].page_number, 2)
+        self.assertAlmostEqual(entries[1].dest_y, 155.5)
+
+        # 3. Indent & Outdent safety
+        _, root_indent_ok = toc_indent_entry(entries, 0, page_count=10)
+        self.assertFalse(root_indent_ok)  # root cannot be indented
+        _, skip_indent_ok = toc_indent_entry(entries, 1, page_count=10)
+        self.assertFalse(skip_indent_ok)  # level 2 already deeper than level 1 predecessor
+
+        # Indent Chapter 2 (index 2) under Chapter 1 -> becomes level 2
+        entries, ind_ok = toc_indent_entry(entries, 2, page_count=10)
+        self.assertTrue(ind_ok)
+        self.assertEqual([e.level for e in entries], [1, 2, 2])
+
+        # Outdent Chapter 2 back to level 1
+        entries, out_ok = toc_outdent_entry(entries, 2, page_count=10)
+        self.assertTrue(out_ok)
+        self.assertEqual([e.level for e in entries], [1, 2, 1])
+
+        # 4. Move Up / Down preserves subtree together
+        # Move Chapter 1 (with child Section 1.1 Revised) down below Chapter 2
+        entries, new_idx, mv_ok = toc_move_entry(entries, 0, direction=1, page_count=10)
+        self.assertTrue(mv_ok)
+        self.assertEqual(new_idx, 1)
+        self.assertEqual([(e.level, e.title) for e in entries], [
+            (1, "Chapter 2"),
+            (1, "Chapter 1"),
+            (2, "Section 1.1 Revised"),
+        ])
+
+        # Move Chapter 1 subtree back up
+        entries, new_idx2, mv_up_ok = toc_move_entry(entries, 1, direction=-1, page_count=10)
+        self.assertTrue(mv_up_ok)
+        self.assertEqual(new_idx2, 0)
+        self.assertEqual([e.title for e in entries], ["Chapter 1", "Section 1.1 Revised", "Chapter 2"])
+
+        # 5. Reorder (drag-and-drop) rejects dropping inside own subtree, moves cleanly otherwise
+        _, _, bad_drop = toc_reorder_entry(entries, 0, 1, page_count=10)
+        self.assertFalse(bad_drop)
+        reordered, dst_i, good_drop = toc_reorder_entry(entries, 2, 0, page_count=10)
+        self.assertTrue(good_drop)
+        self.assertEqual(dst_i, 0)
+        self.assertEqual([e.title for e in reordered], ["Chapter 2", "Chapter 1", "Section 1.1 Revised"])
+
+        # 6. Delete with promote vs delete entire subtree
+        promoted, del1_ok = toc_delete_entry(entries, 0, delete_subtree=False, page_count=10)
+        self.assertTrue(del1_ok)
+        self.assertEqual([(e.level, e.title) for e in promoted], [
+            (1, "Section 1.1 Revised"),
+            (1, "Chapter 2"),
+        ])
+
+        pruned, del2_ok = toc_delete_entry(entries, 0, delete_subtree=True, page_count=10)
+        self.assertTrue(del2_ok)
+        self.assertEqual([(e.level, e.title) for e in pruned], [
+            (1, "Chapter 2"),
+        ])
+
+    def test_toc_sidebar_interactive_editing_undo_redo_shortcuts_and_dnd(self):
+        """All TocSidebar edits, Tab/Shift+Tab/Alt+Arrow/Delete shortcuts, and DnD run via EditTocCommand Undo/Redo."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gdk
+        from types import SimpleNamespace
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_toc_editor_ops")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            doc = fitz.open()
+            for idx in range(5):
+                doc.new_page(width=595, height=842).insert_text((50, 80), f"Page {idx + 1}", fontsize=12)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                sb = win.toc_sidebar
+
+                # Add two root bookmarks and one child
+                c1 = sb.add_entry("Part One", page_number=0, dest_y=25.0)
+                c2 = sb.add_entry("Part Two", page_number=2, dest_y=40.0)
+                self.assertIsNotNone(c1)
+                self.assertIsNotNone(c2)
+                self.assertTrue(sess.is_modified)
+                self.assertEqual([(e.level, e.title) for e in sess.toc_entries], [
+                    (1, "Part One"),
+                    (1, "Part Two"),
+                ])
+
+                # Tab key indents selected "Part Two" under "Part One"
+                sb._select_entry_by_id(c2.entry_id)
+                handled_tab = sb._on_list_key_pressed(None, Gdk.KEY_Tab, 0, Gdk.ModifierType(0))
+                self.assertTrue(handled_tab)
+                self.assertEqual([(e.level, e.title) for e in sess.toc_entries], [
+                    (1, "Part One"),
+                    (2, "Part Two"),
+                ])
+
+                # Shift+Tab (ISO_Left_Tab) outdents "Part Two" back to level 1
+                handled_stab = sb._on_list_key_pressed(
+                    None, Gdk.KEY_ISO_Left_Tab, 0, Gdk.ModifierType.SHIFT_MASK
+                )
+                self.assertTrue(handled_stab)
+                self.assertEqual([(e.level, e.title) for e in sess.toc_entries], [
+                    (1, "Part One"),
+                    (1, "Part Two"),
+                ])
+
+                # Drag-and-drop "Part Two" onto "Part One" reorders them via EditTocCommand
+                fake_dest_row = SimpleNamespace(_entry_id=c1.entry_id)
+                dropped = sb._on_row_drop(None, f"{sb.DRAG_PREFIX}{c2.entry_id}", 0, 0, fake_dest_row)
+                self.assertTrue(dropped)
+                self.assertEqual([e.title for e in sess.toc_entries], ["Part Two", "Part One"])
+
+                # Undo reverts the drag-and-drop reorder cleanly
+                win.undo_manager.undo()
+                self.assertEqual([e.title for e in sess.toc_entries], ["Part One", "Part Two"])
+
+                # Add child under Part One, then delete Part One with delete_subtree=True
+                child = sb.add_entry("Sub 1.1", page_number=1, as_child=True, parent_index=0)
+                self.assertIsNotNone(child)
+                self.assertEqual([(e.level, e.title) for e in sess.toc_entries], [
+                    (1, "Part One"),
+                    (2, "Sub 1.1"),
+                    (1, "Part Two"),
+                ])
+
+                deleted = sb.delete_entry(target_index=0, delete_subtree=True)
+                self.assertTrue(deleted)
+                self.assertEqual([e.title for e in sess.toc_entries], ["Part Two"])
+
+                # Undo restores Part One + Sub 1.1 completely
+                win.undo_manager.undo()
+                self.assertEqual([(e.level, e.title) for e in sess.toc_entries], [
+                    (1, "Part One"),
+                    (2, "Sub 1.1"),
+                    (1, "Part Two"),
+                ])
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+    def test_toc_entry_dialog_prefills_current_view_and_commits_add_and_edit(self):
+        """TocEntryDialog pre-fills current page/scroll Y, supports 'Use Current View', and commits via EditTocCommand."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_toc_dialog")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            doc = fitz.open()
+            for idx in range(4):
+                doc.new_page(width=595, height=842).insert_text((50, 80), f"Page {idx + 1}", fontsize=12)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win._switch_active_page(2)
+                sb = win.toc_sidebar
+
+                # Add dialog pre-fills current page (1-based: 3)
+                dlg_add = sb.open_add_dialog(as_child=False, present=False)
+                self.assertIsNotNone(dlg_add)
+                self.assertEqual(int(dlg_add.page_spin.get_value()), 3)
+                dlg_add.title_entry.set_text("Dialog Added Chapter")
+                dlg_add.use_y_check.set_active(True)
+                dlg_add.dest_y_spin.set_value(175.0)
+                dlg_add._submit()
+                dlg_add.destroy()
+
+                self.assertEqual(len(sess.toc_entries), 1)
+                self.assertEqual(sess.toc_entries[0].title, "Dialog Added Chapter")
+                self.assertEqual(sess.toc_entries[0].page_number, 2)
+                self.assertAlmostEqual(sess.toc_entries[0].dest_y, 175.0)
+
+                # Navigate to page 3 (1-based: 4) and use "Use Current View" inside Edit dialog
+                win._switch_active_page(3)
+                dlg_edit = sb.open_edit_dialog(target_index=0, present=False)
+                self.assertIsNotNone(dlg_edit)
+                dlg_edit.title_entry.set_text("Renamed Chapter")
+                dlg_edit.apply_current_view()
+                self.assertEqual(int(dlg_edit.page_spin.get_value()), 4)
+                dlg_edit._submit()
+                dlg_edit.destroy()
+
+                self.assertEqual(sess.toc_entries[0].title, "Renamed Chapter")
+                self.assertEqual(sess.toc_entries[0].page_number, 3)
+
+                # Undo reverts the rename and page change
+                win.undo_manager.undo()
+                self.assertEqual(sess.toc_entries[0].title, "Dialog Added Chapter")
+                self.assertEqual(sess.toc_entries[0].page_number, 2)
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

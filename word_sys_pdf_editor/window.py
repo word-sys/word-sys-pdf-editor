@@ -21086,6 +21086,40 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 um.add_command(cmd)
         return bool(ok)
 
+    def get_current_toc_destination(self) -> Tuple[int, Optional[float]]:
+        """Return (0-based current_page_index, current_scroll_y_in_page_pts) for pre-filling bookmarks."""
+        if not self.doc or getattr(self.doc, "is_closed", False):
+            return (0, None)
+        page_count = pdf_handler.get_page_count(self.doc)
+        if page_count <= 0:
+            return (0, None)
+
+        p_idx = max(0, min(page_count - 1, int(getattr(self, "current_page_index", 0) or 0)))
+        zoom = max(0.1, float(getattr(self, "zoom_level", 1.0) or 1.0))
+        dest_y: Optional[float] = None
+        try:
+            v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, "pdf_scroll") and self.pdf_scroll else None
+            if v_adj is not None:
+                scroll_val = float(v_adj.get_value())
+                if (
+                    getattr(self, "continuous_scroll", False)
+                    and hasattr(self, "continuous_page_offsets")
+                    and 0 <= p_idx < len(self.continuous_page_offsets)
+                ):
+                    py = float(self.continuous_page_offsets[p_idx][1])
+                    local_y = max(0.0, (scroll_val - py) / zoom)
+                else:
+                    local_y = max(0.0, scroll_val / zoom)
+                try:
+                    page_h = float(self.doc[p_idx].rect.height)
+                    local_y = min(local_y, page_h)
+                except Exception:
+                    pass
+                dest_y = round(local_y, 1)
+        except Exception:
+            dest_y = None
+        return (p_idx, dest_y)
+
     def jump_to_toc_entry(self, entry) -> bool:
         """Navigate smoothly to a TocEntry's (page_number, dest_y) destination and sync active TOC highlight."""
         if entry is None or not self.doc or getattr(self.doc, "is_closed", False):
