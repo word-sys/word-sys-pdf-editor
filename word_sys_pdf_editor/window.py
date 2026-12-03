@@ -2774,9 +2774,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         # Unified Left Sidebar Navigation Hub (Pages / Bookmarks / Search)
         self.left_sidebar_nav_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
 
+        nav_switcher_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.left_sidebar_switcher_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             homogeneous=True,
+            hexpand=True,
         )
         self.left_sidebar_switcher_box.add_css_class("linked")
         self.left_sidebar_tab_buttons = {}
@@ -2797,7 +2799,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.left_sidebar_tab_buttons[tab_key] = btn
         finally:
             self._syncing_left_sidebar_tab = False
-        self.left_sidebar_nav_box.append(self.left_sidebar_switcher_box)
+        nav_switcher_row.append(self.left_sidebar_switcher_box)
+        self.detach_navigation_btn = self.palette_dock_manager.create_detach_button(
+            "navigation",
+            tooltip=_("palette_detach_tip"),
+        )
+        nav_switcher_row.append(self.detach_navigation_btn)
+        self.left_sidebar_nav_box.append(nav_switcher_row)
 
         self.left_sidebar_stack = Adw.ViewStack(vexpand=True)
         self.left_sidebar_nav_box.append(self.left_sidebar_stack)
@@ -2830,6 +2838,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.left_sidebar_pages_panel.append(pages_header)
 
         factory = PageThumbnailFactory(editor_window=self)
+        self.thumbnail_factory = factory
         self.thumbnail_selection_model = Gtk.SingleSelection(model=self.pages_model)
         self.thumbnail_selection_model.set_autoselect(False)
         self.thumbnail_selection_model.set_can_unselect(False)
@@ -3479,26 +3488,64 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if det_btn is not None:
             det_btn.set_visible(not is_flt)
 
+    def _sync_left_sidebar_container_visibility(self):
+        """Show/hide docked left sidebar container and separator based on floating palette states."""
+        mgr = getattr(self, "palette_dock_manager", None)
+        tools_floating = bool(mgr is not None and mgr.is_floating("tools"))
+        nav_floating = bool(mgr is not None and mgr.is_floating("navigation"))
+
+        if getattr(self, "tools_section", None) is not None:
+            self.tools_section.set_visible(not tools_floating)
+        if getattr(self, "tools_section_separator", None) is not None:
+            self.tools_section_separator.set_visible(not tools_floating and not nav_floating)
+
+        sidebar = getattr(self, "sidebar_box", None)
+        if sidebar is not None:
+            if tools_floating and nav_floating:
+                sidebar.set_visible(False)
+            else:
+                want_vis = bool(getattr(self, "_left_sidebar_visible", True))
+                sidebar.set_visible(want_vis)
+
+    def _on_palette_dock_state_changed(self, _panel_id: str, _is_floating: bool):
+        """Sync window actions whenever any floating palette detaches or re-docks."""
+        self._update_dock_all_palettes_action()
+
+    def _update_dock_all_palettes_action(self):
+        """Enable win.dock_all_palettes iff at least one palette is currently floating."""
+        mgr = getattr(self, "palette_dock_manager", None)
+        has_flt = bool(mgr is not None and mgr.has_floating_palettes())
+        act = self.lookup_action("dock_all_palettes") if hasattr(self, "lookup_action") else None
+        if act is not None:
+            act.set_enabled(has_flt)
+
+    def dock_all_floating_palettes(self) -> int:
+        """Re-dock all currently floating palettes back into the main window in one click."""
+        mgr = getattr(self, "palette_dock_manager", None)
+        if mgr is None:
+            return 0
+        count = mgr.redock_all(persist=True)
+        self._sync_left_sidebar_container_visibility()
+        self._update_dock_all_palettes_action()
+        return count
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
         if mgr is None:
             return
 
+        if getattr(self, "_unsub_palette_dock_mgr", None) is None:
+            self._unsub_palette_dock_mgr = mgr.subscribe(self._on_palette_dock_state_changed)
+
         if getattr(self, "tools_grid", None) is not None and getattr(self, "tools_section", None) is not None:
             def _on_tools_detach(_widget, _win):
                 self._set_tools_compact_mode(True)
-                if getattr(self, "tools_section", None) is not None:
-                    self.tools_section.set_visible(False)
-                if getattr(self, "tools_section_separator", None) is not None:
-                    self.tools_section_separator.set_visible(False)
+                self._sync_left_sidebar_container_visibility()
 
             def _on_tools_redock(_widget):
                 self._set_tools_compact_mode(False)
-                if getattr(self, "tools_section", None) is not None:
-                    self.tools_section.set_visible(True)
-                if getattr(self, "tools_section_separator", None) is not None:
-                    self.tools_section_separator.set_visible(True)
+                self._sync_left_sidebar_container_visibility()
 
             mgr.register_panel(
                 panel_id="tools",
@@ -3535,6 +3582,75 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 resizable=True,
                 on_detach=_on_props_detach,
                 on_redock=_on_props_redock,
+            )
+
+        if getattr(self, "left_sidebar_nav_box", None) is not None and getattr(self, "sidebar_box", None) is not None:
+            def _on_nav_detach(_widget, _win):
+                if getattr(self, "detach_navigation_btn", None) is not None:
+                    self.detach_navigation_btn.set_visible(False)
+                if getattr(self, "thumbnail_factory", None) is not None:
+                    self.thumbnail_factory.set_compact_thumbnail_width(95)
+                self._sync_left_sidebar_container_visibility()
+
+            def _on_nav_redock(_widget):
+                if getattr(self, "detach_navigation_btn", None) is not None:
+                    self.detach_navigation_btn.set_visible(True)
+                if getattr(self, "thumbnail_factory", None) is not None:
+                    self.thumbnail_factory.set_compact_thumbnail_width(None)
+                self._sync_left_sidebar_container_visibility()
+
+            mgr.register_panel(
+                panel_id="navigation",
+                title=_("palette_navigation_title"),
+                widget=self.left_sidebar_nav_box,
+                dock_container=self.sidebar_box,
+                attach_mode="append",
+                default_size=(210, 480),
+                compact=True,
+                scrollable=False,
+                h_scroll=False,
+                resizable=True,
+                on_detach=_on_nav_detach,
+                on_redock=_on_nav_redock,
+            )
+
+        if getattr(self, "annotations_sidebar", None) is not None and getattr(self, "main_content_paned", None) is not None:
+            def _on_annots_detach(_widget, _win):
+                sb = self.annotations_sidebar
+                sb.set_visible(True)
+                if getattr(sb, "detach_btn", None) is not None:
+                    sb.detach_btn.set_visible(False)
+                if getattr(sb, "close_btn", None) is not None:
+                    sb.close_btn.set_visible(False)
+                if hasattr(self, "toggle_annotations_button") and self.toggle_annotations_button:
+                    if not self.toggle_annotations_button.get_active():
+                        self.toggle_annotations_button.set_active(True)
+                sb.refresh()
+
+            def _on_annots_redock(_widget):
+                sb = self.annotations_sidebar
+                if getattr(sb, "detach_btn", None) is not None:
+                    sb.detach_btn.set_visible(True)
+                if getattr(sb, "close_btn", None) is not None:
+                    sb.close_btn.set_visible(True)
+                sb.set_visible(True)
+                if hasattr(self, "toggle_annotations_button") and self.toggle_annotations_button:
+                    if not self.toggle_annotations_button.get_active():
+                        self.toggle_annotations_button.set_active(True)
+
+            mgr.register_panel(
+                panel_id="annotations",
+                title=_("palette_annotations_title"),
+                widget=self.annotations_sidebar,
+                dock_container=self.main_content_paned,
+                attach_mode="paned_end",
+                default_size=(250, 440),
+                compact=True,
+                scrollable=False,
+                h_scroll=False,
+                resizable=True,
+                on_detach=_on_annots_detach,
+                on_redock=_on_annots_redock,
             )
 
     def _setup_controllers(self):
@@ -3797,6 +3913,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_toggle_annots.connect('activate', lambda a, p: self.toggle_annotations_sidebar())
         self.add_action(action_toggle_annots)
 
+        action_dock_all_palettes = Gio.SimpleAction.new('dock_all_palettes', None)
+        action_dock_all_palettes.connect('activate', lambda a, p: self.dock_all_floating_palettes())
+        action_dock_all_palettes.set_enabled(False)
+        self.add_action(action_dock_all_palettes)
+
         action_toggle_continuous = Gio.SimpleAction.new_stateful(
             'toggle_continuous_scroll',
             None,
@@ -3987,6 +4108,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("redo").set_enabled(can_redo)
 
         self._update_nav_history_actions()
+        self._update_dock_all_palettes_action()
 
         self.print_button.set_sensitive(has_doc)
         if hasattr(self, 'search_button') and self.search_button:
@@ -17906,6 +18028,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 menu.append_section(None, pref_section)
 
             app_section = Gio.Menu()
+            app_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             app_section.append(_("menu_preferences"), "win.preferences")
             app_section.append(_("menu_quick_guide"), "win.quick_guide")
             app_section.append(_("menu_about"), "win.about")
@@ -18109,6 +18232,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("redo").set_enabled(can_redo)
 
         self._update_nav_history_actions()
+        self._update_dock_all_palettes_action()
 
     def _refresh_thumbnail(self, page_index):
         """Regenerate and replace the thumbnail pixbuf for a modified page.
@@ -21933,7 +22057,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Toggle or explicitly set visibility of the annotations sidebar."""
         if not hasattr(self, 'annotations_sidebar') or self.annotations_sidebar is None:
             return
-        new_vis = not self.annotations_sidebar.get_visible() if visible is None else visible
+        dock_mgr = getattr(self, "palette_dock_manager", None)
+        is_floating = bool(dock_mgr is not None and dock_mgr.is_floating("annotations"))
+        cur_vis = True if is_floating else self.annotations_sidebar.get_visible()
+        new_vis = (not cur_vis) if visible is None else bool(visible)
+        if not new_vis and is_floating:
+            dock_mgr.redock_panel("annotations", persist=True)
         self.annotations_sidebar.set_visible(new_vis)
         if hasattr(self, 'toggle_annotations_button') and self.toggle_annotations_button:
             if self.toggle_annotations_button.get_active() != new_vis:

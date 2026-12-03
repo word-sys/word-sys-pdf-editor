@@ -517,7 +517,55 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self.toolbar_move_down_buttons: Dict[str, Gtk.Button] = {}
         self._refresh_toolbar_rows()
 
+        self.floating_palettes_group = Adw.PreferencesGroup()
+        self.dock_all_palettes_row = Adw.ActionRow(
+            title=_escape_markup(_("palette_dock_all")),
+            subtitle=_escape_markup(_("palette_dock_all_tip")),
+        )
+        self.dock_all_palettes_button = Gtk.Button(label=_("palette_dock_all"))
+        self.dock_all_palettes_button.set_valign(Gtk.Align.CENTER)
+        self.dock_all_palettes_button.set_tooltip_text(_("palette_dock_all_tip"))
+        self.dock_all_palettes_button.connect("clicked", self._on_dock_all_palettes_clicked)
+        self.dock_all_palettes_row.add_suffix(self.dock_all_palettes_button)
+        self.dock_all_palettes_row.set_activatable_widget(self.dock_all_palettes_button)
+        self.floating_palettes_group.add(self.dock_all_palettes_row)
+        self.toolbar_page.add(self.floating_palettes_group)
+        self._refresh_dock_all_palettes_button()
+
         self.add(self.toolbar_page)
+
+    def _refresh_dock_all_palettes_button(self) -> None:
+        """Enable Dock All button when any palette is floating or persisted as floating."""
+        has_floating = False
+        if self.editor_window is not None:
+            dock_mgr = getattr(self.editor_window, "palette_dock_manager", None)
+            if dock_mgr is not None and dock_mgr.has_floating_palettes():
+                has_floating = True
+        if not has_floating:
+            persisted = self.settings.get("floating_palettes", {}) or {}
+            if isinstance(persisted, dict):
+                has_floating = any(
+                    isinstance(v, dict) and bool(v.get("floating", False))
+                    for v in persisted.values()
+                )
+        if getattr(self, "dock_all_palettes_button", None) is not None:
+            self.dock_all_palettes_button.set_sensitive(has_floating)
+
+    def _on_dock_all_palettes_clicked(self, _button: Gtk.Button) -> None:
+        """Return all floating palettes back into the main window and clear persisted floating flags."""
+        if self.editor_window is not None and hasattr(self.editor_window, "dock_all_floating_palettes"):
+            self.editor_window.dock_all_floating_palettes()
+        persisted = dict(self.settings.get("floating_palettes", {}) or {})
+        updated = False
+        for pid, entry in list(persisted.items()):
+            if isinstance(entry, dict) and entry.get("floating"):
+                new_entry = dict(entry)
+                new_entry["floating"] = False
+                persisted[pid] = new_entry
+                updated = True
+        if updated:
+            self.settings.set("floating_palettes", persisted)
+        self._refresh_dock_all_palettes_button()
 
     def _detect_current_toolbar_preset(self) -> str:
         order = list(self.settings.get("toolbar_tools_order", DEFAULT_TOOLBAR_TOOLS_ORDER))

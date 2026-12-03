@@ -414,6 +414,124 @@ class TestDetachableToolsAndPropertiesPalettes(unittest.TestCase):
                 sess.close()
                 win.destroy()
 
+    def test_detachable_sidebars_compact_thumbnails_and_dock_all_menu_and_preferences(self):
+        """Left Navigation & Right Annotations sidebars detach into compact palettes, and Dock All snaps all back."""
+        from unittest.mock import patch
+        import fitz
+        from gi.repository import Gio
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.preferences_dialog import PreferencesWindow
+        from word_sys_pdf_editor.undo_manager import UndoManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        def _collect_menu_actions(menu_model: Gio.MenuModel):
+            found = []
+            for idx in range(menu_model.get_n_items()):
+                act = menu_model.get_item_attribute_value(idx, "action", None)
+                if act is not None:
+                    found.append(act.get_string())
+                link_iter = menu_model.iterate_item_links(idx)
+                while link_iter.next():
+                    sub = link_iter.get_value()
+                    if sub is not None:
+                        found.extend(_collect_menu_actions(sub))
+            return found
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_detach_sidebars_dock_all")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.palette_dock_manager.set_settings_manager(mgr)
+                win.rebuild_hamburger_menu(settings_manager=mgr)
+
+            doc = fitz.open()
+            doc.new_page(width=595, height=842)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win), view_mode=False)
+            try:
+                win.set_active_session(sess)
+                win._update_ui_state()
+
+                # Dock All action starts disabled and is present in the Hamburger Menu
+                dock_all_act = win.lookup_action("dock_all_palettes")
+                self.assertIsNotNone(dock_all_act)
+                self.assertFalse(dock_all_act.get_enabled())
+                self.assertIn("win.dock_all_palettes", _collect_menu_actions(win.hamburger_menu_model))
+
+                # 1. Detach Left Sidebar Navigation -> compact 95 px thumbnails, tab switching stays live
+                self.assertIsNotNone(getattr(win, "detach_navigation_btn", None))
+                self.assertEqual(win.detach_navigation_btn.get_icon_name(), "window-new-symbolic")
+                normal_w, _normal_h = win.thumbnail_factory._get_target_thumb_size()
+                self.assertGreaterEqual(normal_w, 100)
+
+                flt_nav = win.palette_dock_manager.detach_panel("navigation", present=False)
+                self.assertIsInstance(flt_nav, FloatingPaletteWindow)
+                self.assertIs(win.left_sidebar_nav_box.get_parent(), flt_nav.body_box)
+                self.assertFalse(win.detach_navigation_btn.get_visible())
+                self.assertEqual(win.thumbnail_factory._get_target_thumb_size()[0], 95)
+                self.assertTrue(dock_all_act.get_enabled())
+
+                win.set_left_sidebar_tab("bookmarks")
+                self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
+
+                # Detaching Tools too collapses docked sidebar_box completely so canvas expands to 100% width
+                flt_tools = win.palette_dock_manager.detach_panel("tools", present=False)
+                self.assertIsNotNone(flt_tools)
+                self.assertFalse(win.sidebar_box.get_visible())
+
+                # 2. Detach Right Annotations Sidebar -> moves out of main_content_paned into floating palette
+                self.assertIsNotNone(getattr(win.annotations_sidebar, "detach_btn", None))
+                flt_annots = win.palette_dock_manager.detach_panel("annotations", present=False)
+                self.assertIsInstance(flt_annots, FloatingPaletteWindow)
+                self.assertIs(win.annotations_sidebar.get_parent(), flt_annots.body_box)
+                self.assertIsNone(win.main_content_paned.get_end_child())
+                self.assertFalse(win.annotations_sidebar.detach_btn.get_visible())
+                self.assertFalse(win.annotations_sidebar.close_btn.get_visible())
+
+                # 3. Also detach Properties so all 4 palettes float, then activate win.dock_all_palettes
+                flt_props = win.palette_dock_manager.detach_panel("properties", present=False)
+                self.assertIsNotNone(flt_props)
+                self.assertEqual(
+                    set(win.palette_dock_manager.get_floating_panel_ids()),
+                    {"tools", "properties", "navigation", "annotations"},
+                )
+
+                dock_all_act.activate(None)
+                self.assertFalse(win.palette_dock_manager.has_floating_palettes())
+                self.assertFalse(dock_all_act.get_enabled())
+                self.assertTrue(win.sidebar_box.get_visible())
+                self.assertIs(win.left_sidebar_nav_box.get_parent(), win.sidebar_box)
+                self.assertIs(win.tools_grid.get_parent(), win.tools_section)
+                self.assertIs(win.toolbar_row2.get_parent(), win.main_toolbar)
+                self.assertIs(win.main_content_paned.get_end_child(), win.annotations_sidebar)
+                self.assertEqual(win.thumbnail_factory._get_target_thumb_size()[0], normal_w)
+                self.assertTrue(win.detach_navigation_btn.get_visible())
+                self.assertTrue(win.annotations_sidebar.detach_btn.get_visible())
+                self.assertTrue(win.annotations_sidebar.close_btn.get_visible())
+
+                # 4. Preferences Window Dock All button snaps floating palettes back and clears persisted flags
+                win.palette_dock_manager.detach_panel("navigation", present=False)
+                win.palette_dock_manager.detach_panel("annotations", present=False)
+                prefs = PreferencesWindow(editor_window=win, settings_manager=mgr)
+                try:
+                    self.assertTrue(prefs.dock_all_palettes_button.get_sensitive())
+                    prefs.dock_all_palettes_button.emit("clicked")
+                    self.assertFalse(win.palette_dock_manager.has_floating_palettes())
+                    self.assertFalse(prefs.dock_all_palettes_button.get_sensitive())
+                    persisted = mgr.get("floating_palettes")
+                    self.assertFalse(persisted["navigation"]["floating"])
+                    self.assertFalse(persisted["annotations"]["floating"])
+                finally:
+                    prefs.destroy()
+            finally:
+                win.palette_dock_manager.redock_all(persist=False)
+                win.doc = None
+                sess.close()
+                win.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

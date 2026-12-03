@@ -189,11 +189,20 @@ class AnnotationsSidebar(Gtk.Box):
         refresh_btn.connect("clicked", lambda b: self.refresh())
         header_box.append(refresh_btn)
 
-        close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
-        close_btn.add_css_class("flat")
-        close_btn.set_tooltip_text(_("close_sidebar_tip"))
-        close_btn.connect("clicked", lambda b: self.toggle_visible(False))
-        header_box.append(close_btn)
+        dock_mgr = getattr(self.editor_window, "palette_dock_manager", None) if self.editor_window is not None else None
+        if dock_mgr is not None and hasattr(dock_mgr, "create_detach_button"):
+            self.detach_btn = dock_mgr.create_detach_button("annotations", tooltip=_("palette_detach_tip"))
+        else:
+            self.detach_btn = Gtk.Button.new_from_icon_name("window-new-symbolic")
+            self.detach_btn.add_css_class("flat")
+            self.detach_btn.set_tooltip_text(_("palette_detach_tip"))
+        header_box.append(self.detach_btn)
+
+        self.close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.close_btn.add_css_class("flat")
+        self.close_btn.set_tooltip_text(_("close_sidebar_tip"))
+        self.close_btn.connect("clicked", lambda b: self.toggle_visible(False))
+        header_box.append(self.close_btn)
 
         self.append(header_box)
         self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))

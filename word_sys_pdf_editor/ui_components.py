@@ -56,10 +56,40 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         """Initialise the factory with setup, bind, unbind, and teardown signal handlers."""
         super().__init__()
         self.editor_window = editor_window
+        self._compact_thumbnail_width = None
+        self._bound_boxes = set()
         self.connect("setup", self._on_setup)
         self.connect("bind", self._on_bind)
         self.connect("unbind", self._on_unbind)
         self.connect("teardown", self._on_teardown)
+
+    def _get_target_thumb_size(self):
+        """Return `(width, height)` for sidebar thumbnails based on floating compact or eco state."""
+        if self._compact_thumbnail_width is not None:
+            w = max(64, int(self._compact_thumbnail_width))
+            return w, int(round(w * 4.0 / 3.0))
+        is_eco = getattr(self.editor_window, 'is_eco_mode', False) if self.editor_window else False
+        return (100, 133) if is_eco else (150, 200)
+
+    def set_compact_thumbnail_width(self, width):
+        """Override thumbnail width (e.g. ~95 px when floating) and resize active thumbnails immediately."""
+        new_w = int(width) if width is not None else None
+        if self._compact_thumbnail_width == new_w:
+            return
+        self._compact_thumbnail_width = new_w
+        tw, th = self._get_target_thumb_size()
+        for box in list(self._bound_boxes):
+            try:
+                picture = box.get_first_child()
+                if picture is None:
+                    continue
+                pdf_page = getattr(box, "_thumb_page", None)
+                if pdf_page is not None and getattr(pdf_page, "thumbnail", None):
+                    picture.set_size_request(tw, -1)
+                else:
+                    picture.set_size_request(tw, th)
+            except Exception:
+                pass
 
     @staticmethod
     def parse_drag_payload(value, editor_window=None):
@@ -263,10 +293,9 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
 
         label.set_text(_("page_info").format(pdf_page.index + 1))
         self._cleanup_notification(box)
+        self._bound_boxes.add(box)
 
-        is_eco = getattr(self.editor_window, 'is_eco_mode', False) if self.editor_window else False
-        thumb_w = 100 if is_eco else 150
-        thumb_h = 133 if is_eco else 200
+        thumb_w, thumb_h = self._get_target_thumb_size()
 
         if getattr(pdf_page, 'thumbnail', None):
             picture.set_size_request(thumb_w, -1)
@@ -283,9 +312,7 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
 
         def on_thumb_notify(obj, pspec):
             if list_item.get_item() == obj:
-                cur_eco = getattr(self.editor_window, 'is_eco_mode', False) if self.editor_window else False
-                w = 100 if cur_eco else 150
-                h = 133 if cur_eco else 200
+                w, h = self._get_target_thumb_size()
                 if getattr(obj, 'thumbnail', None):
                     picture.set_size_request(w, -1)
                     texture = Gdk.Texture.new_for_pixbuf(obj.thumbnail)
@@ -309,6 +336,7 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         """Disconnect thumbnail notify listener from the previously bound item."""
         if not box:
             return
+        self._bound_boxes.discard(box)
         handler_id = getattr(box, '_thumb_handler_id', None)
         page = getattr(box, '_thumb_page', None)
         if handler_id and page:
