@@ -8,7 +8,8 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, GObject, Gtk, Pango
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import pdf_handler
 from .i18n import _
@@ -332,11 +333,16 @@ def toc_delete_entry(
 
 
 # ---------------------------------------------------------------------------
-# Add / Edit Bookmark Dialog (Libadwaita 1.1 / GTK4 compatible)
+# Add / Edit Bookmark Dialog (Modern Libadwaita 1.1 Adw.Window)
 # ---------------------------------------------------------------------------
 
-class TocEntryDialog(Gtk.Window):
-    """Modal dialog for adding or editing a TOC bookmark entry (Title, Page 1..N, optional Y)."""
+def _escape_adw_markup(text: str) -> str:
+    """Escape text for safe Pango markup rendering in Adw.ActionRow / Adw.PreferencesGroup."""
+    return GLib.markup_escape_text(text) if text else ""
+
+
+class TocEntryDialog(Adw.Window):
+    """Modern Libadwaita modal dialog for adding or editing a TOC bookmark entry."""
 
     def __init__(
         self,
@@ -351,42 +357,70 @@ class TocEntryDialog(Gtk.Window):
         get_current_view_cb: Optional[Callable[[], Tuple[int, Optional[float]]]] = None,
         on_confirm: Optional[Callable[[str, int, Optional[float], bool], None]] = None,
     ):
-        super().__init__(
-            title=_("toc_dialog_add_title") if mode == "add" else _("toc_dialog_edit_title"),
-            modal=True,
-            resizable=False,
-        )
+        super().__init__()
+        title_str = _("toc_dialog_add_title") if mode == "add" else _("toc_dialog_edit_title")
+        self.set_title(title_str)
+        self.set_modal(True)
+        self.set_resizable(False)
         if parent_window is not None and isinstance(parent_window, Gtk.Window):
             self.set_transient_for(parent_window)
-        self.set_default_size(360, -1)
+        self.set_default_size(440, -1)
 
         self._mode = mode
         self._page_count = max(1, int(page_count))
         self._get_current_view_cb = get_current_view_cb
         self._on_confirm = on_confirm
 
-        outer = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=12,
-            margin_top=14,
-            margin_bottom=14,
-            margin_start=16,
-            margin_end=16,
-        )
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.set_content(main_box)
 
-        # Title field
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        title_box.append(Gtk.Label(label=_("toc_field_title"), xalign=0.0))
+        # Modern Libadwaita HeaderBar
+        header = Adw.HeaderBar()
+        header.set_show_start_title_buttons(False)
+        header.set_show_end_title_buttons(False)
+        header.set_title_widget(Adw.WindowTitle(title=title_str, subtitle=""))
+
+        self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        self.cancel_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(self.cancel_btn)
+
+        self.confirm_btn = Gtk.Button(label=_("btn_apply"))
+        self.confirm_btn.add_css_class("suggested-action")
+        self.confirm_btn.connect("clicked", lambda _b: self._submit())
+        header.pack_end(self.confirm_btn)
+        main_box.append(header)
+
+        clamp = Adw.Clamp(maximum_size=400)
+        clamp.set_margin_top(16)
+        clamp.set_margin_bottom(18)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+        main_box.append(clamp)
+
+        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        clamp.set_child(content_box)
+
+        # Details group (boxed-list card styling)
+        details_group = Adw.PreferencesGroup()
+        content_box.append(details_group)
+
+        # Title row
+        title_row = Adw.ActionRow()
+        title_row.set_title(_escape_adw_markup(_("toc_field_title")))
         self.title_entry = Gtk.Entry()
         self.title_entry.set_text(initial_title or "")
         self.title_entry.set_placeholder_text(_("toc_untitled_bookmark"))
+        self.title_entry.set_valign(Gtk.Align.CENTER)
+        self.title_entry.set_hexpand(True)
+        self.title_entry.set_width_chars(22)
         self.title_entry.connect("activate", lambda _e: self._submit())
-        title_box.append(self.title_entry)
-        outer.append(title_box)
+        title_row.add_suffix(self.title_entry)
+        title_row.set_activatable_widget(self.title_entry)
+        details_group.add(title_row)
 
-        # Target Page (1-based) + Use Current View button
-        page_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        page_row.append(Gtk.Label(label=_("toc_field_page"), xalign=0.0, hexpand=True))
+        # Target Page row (1-based)
+        page_row = Adw.ActionRow()
+        page_row.set_title(_escape_adw_markup(_("toc_field_page")))
         page_adj = Gtk.Adjustment(
             value=float(max(1, min(self._page_count, int(initial_page) + 1))),
             lower=1.0,
@@ -396,15 +430,17 @@ class TocEntryDialog(Gtk.Window):
         )
         self.page_spin = Gtk.SpinButton(adjustment=page_adj, climb_rate=1.0, digits=0)
         self.page_spin.set_numeric(True)
-        page_row.append(self.page_spin)
-        outer.append(page_row)
+        self.page_spin.set_valign(Gtk.Align.CENTER)
+        page_row.add_suffix(self.page_spin)
+        details_group.add(page_row)
 
-        # Optional Y position + Use Current View button
-        y_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.use_y_check = Gtk.CheckButton(label=_("toc_field_dest_y"))
+        # Optional vertical position (Y) row
+        y_row = Adw.ActionRow()
+        y_row.set_title(_escape_adw_markup(_("toc_field_dest_y")))
+        self.use_y_check = Gtk.CheckButton()
         self.use_y_check.set_active(initial_dest_y is not None)
-        self.use_y_check.set_hexpand(True)
-        y_row.append(self.use_y_check)
+        self.use_y_check.set_valign(Gtk.Align.CENTER)
+        y_row.add_prefix(self.use_y_check)
 
         y_adj = Gtk.Adjustment(
             value=float(max(0.0, initial_dest_y if initial_dest_y is not None else 0.0)),
@@ -415,42 +451,41 @@ class TocEntryDialog(Gtk.Window):
         )
         self.dest_y_spin = Gtk.SpinButton(adjustment=y_adj, climb_rate=1.0, digits=1)
         self.dest_y_spin.set_numeric(True)
+        self.dest_y_spin.set_valign(Gtk.Align.CENTER)
         self.dest_y_spin.set_sensitive(initial_dest_y is not None)
         self.use_y_check.connect("toggled", lambda cb: self.dest_y_spin.set_sensitive(cb.get_active()))
-        y_row.append(self.dest_y_spin)
-        outer.append(y_row)
+        y_row.add_suffix(self.dest_y_spin)
+        y_row.set_activatable_widget(self.use_y_check)
+        details_group.add(y_row)
 
-        self.use_current_view_btn = Gtk.Button(label=_("toc_btn_use_current_view"))
-        self.use_current_view_btn.set_halign(Gtk.Align.START)
-        self.use_current_view_btn.connect("clicked", lambda _b: self.apply_current_view())
-        outer.append(self.use_current_view_btn)
-
-        # Optional child placement toggle (Add mode only when a bookmark is selected)
-        self.as_child_check = Gtk.CheckButton(label=_("toc_field_as_child"))
+        # Optional child placement row (Add mode only when a bookmark is selected)
+        show_child_opt = bool(mode == "add" and allow_as_child)
+        child_row = Adw.ActionRow()
+        child_row.set_title(_escape_adw_markup(_("toc_field_as_child")))
+        self.as_child_check = Gtk.CheckButton()
         self.as_child_check.set_active(bool(allow_as_child and initial_as_child))
-        self.as_child_check.set_visible(bool(mode == "add" and allow_as_child))
-        outer.append(self.as_child_check)
+        self.as_child_check.set_valign(Gtk.Align.CENTER)
+        self.as_child_check.set_visible(show_child_opt)
+        child_row.add_suffix(self.as_child_check)
+        child_row.set_activatable_widget(self.as_child_check)
+        child_row.set_visible(show_child_opt)
+        details_group.add(child_row)
 
-        # Action buttons
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_row.set_halign(Gtk.Align.END)
-        btn_row.set_margin_top(6)
-
-        cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        cancel_btn.connect("clicked", lambda _b: self.close())
-        btn_row.append(cancel_btn)
-
-        self.confirm_btn = Gtk.Button(label=_("btn_apply"))
-        self.confirm_btn.add_css_class("suggested-action")
-        self.confirm_btn.connect("clicked", lambda _b: self._submit())
-        btn_row.append(self.confirm_btn)
-        outer.append(btn_row)
+        # Compact pill action button for capturing active viewport position
+        self.use_current_view_btn = Gtk.Button()
+        btn_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_inner.set_halign(Gtk.Align.CENTER)
+        btn_inner.append(Gtk.Image.new_from_icon_name("find-location-symbolic"))
+        btn_inner.append(Gtk.Label(label=_("toc_btn_use_current_view")))
+        self.use_current_view_btn.set_child(btn_inner)
+        self.use_current_view_btn.add_css_class("pill")
+        self.use_current_view_btn.set_halign(Gtk.Align.CENTER)
+        self.use_current_view_btn.connect("clicked", lambda _b: self.apply_current_view())
+        content_box.append(self.use_current_view_btn)
 
         key_ctrl = Gtk.EventControllerKey.new()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
-
-        self.set_child(outer)
 
     def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
         if keyval == Gdk.KEY_Escape:
@@ -479,8 +514,8 @@ class TocEntryDialog(Gtk.Window):
         self.close()
 
 
-class AutoGenerateTocDialog(Gtk.Window):
-    """Preview and selection dialog for auto-generating a Table of Contents from document headings."""
+class AutoGenerateTocDialog(Adw.Window):
+    """Modern Libadwaita preview and selection dialog for auto-generating TOC from headings."""
 
     def __init__(
         self,
@@ -490,14 +525,14 @@ class AutoGenerateTocDialog(Gtk.Window):
         initial_max_levels: int = 3,
         on_apply: Optional[Callable[[List[TocEntry], bool], None]] = None,
     ):
-        super().__init__(
-            title=_("toc_auto_dialog_title"),
-            modal=True,
-            resizable=True,
-        )
+        super().__init__()
+        title_str = _("toc_auto_dialog_title")
+        self.set_title(title_str)
+        self.set_modal(True)
+        self.set_resizable(True)
         if parent_window is not None and isinstance(parent_window, Gtk.Window):
             self.set_transient_for(parent_window)
-        self.set_default_size(460, 480)
+        self.set_default_size(500, 540)
 
         self._doc = doc
         self._existing_count = int(existing_count)
@@ -505,19 +540,43 @@ class AutoGenerateTocDialog(Gtk.Window):
         self._candidates: List[TocEntry] = []
         self._row_checks: List[Tuple[Gtk.CheckButton, TocEntry]] = []
 
-        outer = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
-            margin_top=14,
-            margin_bottom=14,
-            margin_start=16,
-            margin_end=16,
-        )
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.set_content(main_box)
 
-        # Controls row: max heading levels + select/deselect all
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        top_row.append(Gtk.Label(label=_("toc_auto_max_levels"), xalign=0.0, hexpand=True))
+        # Modern Libadwaita HeaderBar
+        header = Adw.HeaderBar()
+        header.set_show_start_title_buttons(False)
+        header.set_show_end_title_buttons(False)
+        header.set_title_widget(Adw.WindowTitle(title=title_str, subtitle=""))
 
+        self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        self.cancel_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(self.cancel_btn)
+
+        self.apply_btn = Gtk.Button(label=_("toc_auto_apply_btn"))
+        self.apply_btn.add_css_class("suggested-action")
+        self.apply_btn.connect("clicked", lambda _b: self._submit())
+        header.pack_end(self.apply_btn)
+        main_box.append(header)
+
+        clamp = Adw.Clamp(maximum_size=520)
+        clamp.set_vexpand(True)
+        clamp.set_margin_top(14)
+        clamp.set_margin_bottom(16)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+        main_box.append(clamp)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer.set_vexpand(True)
+        clamp.set_child(outer)
+
+        # Options card
+        opts_group = Adw.PreferencesGroup()
+        outer.append(opts_group)
+
+        levels_row = Adw.ActionRow()
+        levels_row.set_title(_escape_adw_markup(_("toc_auto_max_levels")))
         lvl_adj = Gtk.Adjustment(
             value=float(max(1, min(6, int(initial_max_levels)))),
             lower=1.0,
@@ -527,10 +586,23 @@ class AutoGenerateTocDialog(Gtk.Window):
         )
         self.max_levels_spin = Gtk.SpinButton(adjustment=lvl_adj, climb_rate=1.0, digits=0)
         self.max_levels_spin.set_numeric(True)
+        self.max_levels_spin.set_valign(Gtk.Align.CENTER)
         self.max_levels_spin.connect("value-changed", lambda _s: self.refresh_candidates())
-        top_row.append(self.max_levels_spin)
-        outer.append(top_row)
+        levels_row.add_suffix(self.max_levels_spin)
+        opts_group.add(levels_row)
 
+        replace_row = Adw.ActionRow()
+        replace_row.set_title(_escape_adw_markup(_("toc_auto_replace_existing")))
+        self.replace_existing_check = Gtk.CheckButton()
+        self.replace_existing_check.set_active(True)
+        self.replace_existing_check.set_valign(Gtk.Align.CENTER)
+        self.replace_existing_check.set_visible(self._existing_count > 0)
+        replace_row.add_suffix(self.replace_existing_check)
+        replace_row.set_activatable_widget(self.replace_existing_check)
+        replace_row.set_visible(self._existing_count > 0)
+        opts_group.add(replace_row)
+
+        # Selection utility bar
         sel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.select_all_btn = Gtk.Button(label=_("toc_auto_select_all"))
         self.select_all_btn.add_css_class("flat")
@@ -571,32 +643,10 @@ class AutoGenerateTocDialog(Gtk.Window):
         self.preview_stack.add_named(scrolled, "list")
         outer.append(self.preview_stack)
 
-        # Replace existing toggle (shown when document already has bookmarks)
-        self.replace_existing_check = Gtk.CheckButton(label=_("toc_auto_replace_existing"))
-        self.replace_existing_check.set_active(True)
-        self.replace_existing_check.set_visible(self._existing_count > 0)
-        outer.append(self.replace_existing_check)
-
-        # Footer action buttons
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_row.set_halign(Gtk.Align.END)
-        btn_row.set_margin_top(4)
-
-        cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        cancel_btn.connect("clicked", lambda _b: self.close())
-        btn_row.append(cancel_btn)
-
-        self.apply_btn = Gtk.Button(label=_("toc_auto_apply_btn"))
-        self.apply_btn.add_css_class("suggested-action")
-        self.apply_btn.connect("clicked", lambda _b: self._submit())
-        btn_row.append(self.apply_btn)
-        outer.append(btn_row)
-
         key_ctrl = Gtk.EventControllerKey.new()
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
-        self.set_child(outer)
         self.refresh_candidates()
 
     def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:

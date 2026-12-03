@@ -899,6 +899,193 @@ class TestAutoGenerateTocFromHeadings(unittest.TestCase):
                 sess.close()
                 win.destroy()
 
+    def test_detect_heading_candidates_skips_visual_toc_index_lines_and_glued_page_numbers(self):
+        """detect_heading_candidates skips dot-leader, wide-gap, and glued TOC index lines while keeping real headings."""
+        self.assertTrue(pdf_handler.is_visual_toc_index_line("1. Giriş....................................................2"))
+        self.assertTrue(pdf_handler.is_visual_toc_index_line("1.1. Amaç . . . . . . . 3"))
+        self.assertTrue(pdf_handler.is_visual_toc_index_line("Appendix A ————— iv"))
+        self.assertTrue(pdf_handler.is_visual_toc_index_line("2. Mevcut Durum\u2026\u2026\u20264"))
+        self.assertTrue(
+            pdf_handler.is_visual_toc_index_line(
+                "2. Mevcut Durum 3",
+                span_bboxes_and_texts=[
+                    ((50.0, 140.0, 160.0, 154.0), "2. Mevcut Durum"),
+                    ((515.0, 140.0, 525.0, 154.0), "3"),
+                ],
+                avg_size=12.0,
+                page_width=595.0,
+            )
+        )
+        self.assertFalse(pdf_handler.is_visual_toc_index_line("1. Introduction"))
+        self.assertFalse(pdf_handler.is_visual_toc_index_line("Chapter 2"))
+        self.assertFalse(pdf_handler.is_visual_toc_index_line("Wait... What Happened?"))
+
+        doc = fitz.open()
+        body_para = (
+            "Standard body paragraph content providing detailed discussion of the proposed "
+            "cloud infrastructure architecture so the median font size is firmly ten points."
+        )
+        # Page 0: Visual Table of Contents page mixing dot-leaders, wide-gap vector-leader row, and glued page numbers
+        p0 = doc.new_page(width=595, height=842)
+        p0.insert_text((50, 70), "İÇİNDEKİLER", fontsize=16, fontname="hebo")
+        p0.insert_text((50, 110), "1. Giris....................................................2", fontsize=12, fontname="hebo")
+        p0.insert_text((65, 132), "1.1. Amac..................................................3", fontsize=12, fontname="hebo")
+        p0.insert_text((50, 154), "2. Mevcut Durum", fontsize=12, fontname="hebo")
+        p0.insert_text((520, 154), "3", fontsize=12, fontname="hebo")
+        p0.insert_text((50, 176), "3. Bulut Hizmet Modelleri4", fontsize=12, fontname="hebo")
+        p0.insert_text((50, 198), "KAYNAKCA...................................................5", fontsize=12, fontname="hebo")
+
+        # Pages 1..4: Real content pages with actual headings
+        page_headings = [
+            (1, [(16, "1. Giris", 90)]),
+            (2, [(14, "1.1. Amac", 90), (16, "2. Mevcut Durum", 220)]),
+            (3, [(16, "3. Bulut Hizmet Modelleri", 90)]),
+            (4, [(16, "KAYNAKCA", 90)]),
+        ]
+        for _idx, headings in page_headings:
+            page = doc.new_page(width=595, height=842)
+            for fsize, h_title, y_pos in headings:
+                page.insert_text((50, y_pos), h_title, fontsize=fsize, fontname="hebo")
+            for row in range(4):
+                page.insert_text((50, 420 + row * 18), body_para, fontsize=10, fontname="helv")
+
+        try:
+            detected = pdf_handler.detect_heading_candidates(doc, max_levels=3)
+            titles_and_pages = [(e.title, e.page_number) for e in detected]
+
+            # None of the visual TOC index lines or glued page numbers should appear
+            for title, _page in titles_and_pages:
+                self.assertNotIn("....", title)
+                self.assertNotEqual(title, "3. Bulut Hizmet Modelleri4")
+                self.assertNotEqual(title, "2. Mevcut Durum 3")
+
+            # Real body headings on pages 1..4 are cleanly extracted
+            self.assertIn(("1. Giris", 1), titles_and_pages)
+            self.assertIn(("1.1. Amac", 2), titles_and_pages)
+            self.assertIn(("2. Mevcut Durum", 2), titles_and_pages)
+            self.assertIn(("3. Bulut Hizmet Modelleri", 3), titles_and_pages)
+            self.assertIn(("KAYNAKCA", 4), titles_and_pages)
+        finally:
+            doc.close()
+
+
+class TestModernLibadwaitaDialogs(unittest.TestCase):
+    """Verify TOC dialogs and alert helpers use Libadwaita 1.1 Adw.Window with zero legacy MessageDialogs."""
+
+    def test_toc_dialogs_use_adw_window_headerbar_and_preferences_groups(self):
+        """TocEntryDialog and AutoGenerateTocDialog inherit Adw.Window with Adw.HeaderBar and Adw.Clamp."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk
+        from word_sys_pdf_editor.toc_sidebar import AutoGenerateTocDialog, TocEntryDialog
+
+        def _walk_widgets(root):
+            found = []
+            stack = [root]
+            while stack:
+                w = stack.pop()
+                if w is None:
+                    continue
+                found.append(w)
+                if isinstance(w, Adw.Window):
+                    content = w.get_content()
+                    if content is not None:
+                        stack.append(content)
+                child = w.get_first_child() if hasattr(w, "get_first_child") else None
+                while child is not None:
+                    stack.append(child)
+                    child = child.get_next_sibling()
+            return found
+
+        dlg_entry = TocEntryDialog(
+            parent_window=None,
+            mode="edit",
+            page_count=5,
+            initial_title="R&D <Overview>",
+            initial_page=1,
+            initial_dest_y=70.9,
+        )
+        doc = fitz.open()
+        doc.new_page(width=595, height=842).insert_text((50, 90), "Main Heading", fontsize=18, fontname="hebo")
+        doc[0].insert_text((50, 200), "Body text content line for median sizing.", fontsize=10, fontname="helv")
+        dlg_auto = AutoGenerateTocDialog(parent_window=None, doc=doc, existing_count=2)
+        try:
+            self.assertIsInstance(dlg_entry, Adw.Window)
+            self.assertIsInstance(dlg_auto, Adw.Window)
+
+            entry_widgets = _walk_widgets(dlg_entry)
+            auto_widgets = _walk_widgets(dlg_auto)
+
+            self.assertTrue(any(isinstance(w, Adw.HeaderBar) for w in entry_widgets))
+            self.assertTrue(any(isinstance(w, Adw.Clamp) for w in entry_widgets))
+            self.assertTrue(any(isinstance(w, Adw.PreferencesGroup) for w in entry_widgets))
+            self.assertTrue(any(isinstance(w, Adw.ActionRow) for w in entry_widgets))
+
+            self.assertTrue(any(isinstance(w, Adw.HeaderBar) for w in auto_widgets))
+            self.assertTrue(any(isinstance(w, Adw.Clamp) for w in auto_widgets))
+            self.assertTrue(any(isinstance(w, Adw.PreferencesGroup) for w in auto_widgets))
+            self.assertTrue(any(isinstance(w, Adw.ActionRow) for w in auto_widgets))
+            self.assertTrue(dlg_entry.confirm_btn.has_css_class("suggested-action"))
+            self.assertTrue(dlg_auto.apply_btn.has_css_class("suggested-action"))
+        finally:
+            dlg_entry.destroy()
+            dlg_auto.destroy()
+            doc.close()
+
+    def test_modern_message_dialog_and_zero_legacy_gtk_dialogs_in_package(self):
+        """ModernMessageDialog replaces Gtk.MessageDialog across the codebase and supports 7-language buttons."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk
+        from word_sys_pdf_editor import i18n
+        from word_sys_pdf_editor.ui_components import ModernMessageDialog
+
+        # 7-language parity for btn_close / btn_ok
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in ("btn_close", "btn_ok"):
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing '{key}' in locale '{lang}'",
+                )
+
+        # ModernMessageDialog callback fires once with response & checkbox state
+        results = []
+        dlg = ModernMessageDialog(
+            parent_window=None,
+            title="Confirm Action",
+            message="Are you sure?",
+            icon_name="dialog-warning-symbolic",
+            icon_css_class="warning",
+            buttons=[
+                ("Cancel", Gtk.ResponseType.CANCEL, None),
+                ("Delete", Gtk.ResponseType.ACCEPT, "destructive-action"),
+            ],
+            default_response=Gtk.ResponseType.CANCEL,
+            checkbox_label="Also remove items",
+            on_response=lambda resp, checked: results.append((resp, checked)),
+        )
+        self.assertIsInstance(dlg, Adw.Window)
+        self.assertIsNotNone(dlg.checkbox)
+        dlg.checkbox.set_active(True)
+        dlg.finish(Gtk.ResponseType.ACCEPT)
+        # Second finish() is idempotent
+        dlg.finish(Gtk.ResponseType.CANCEL)
+        self.assertEqual(results, [(Gtk.ResponseType.ACCEPT, True)])
+
+        # Static package audit: no legacy Gtk.MessageDialog or raw Gtk.Window dialog subclasses
+        pkg_dir = Path(__file__).resolve().parent.parent / "word_sys_pdf_editor"
+        for py_file in sorted(pkg_dir.glob("*.py")):
+            src = py_file.read_text(encoding="utf-8")
+            self.assertNotIn("Gtk.MessageDialog", src, f"Legacy Gtk.MessageDialog found in {py_file.name}")
+            self.assertNotIn("(Gtk.Window)", src, f"Raw Gtk.Window subclass found in {py_file.name}")
+            self.assertNotIn("(Gtk.Dialog)", src, f"Legacy Gtk.Dialog subclass found in {py_file.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8658,6 +8658,87 @@ def apply_toc_entries(doc, entries: List[Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+_TOC_PAGE_HEADER_TITLES = frozenset({
+    "contents",
+    "table of contents",
+    "icindekiler",
+    "içindekiler",
+    "inhaltsverzeichnis",
+    "table des matieres",
+    "table des matières",
+    "sommaire",
+    "indice",
+    "índice",
+    "indice general",
+    "índice general",
+    "содержание",
+    "оглавление",
+})
+
+_TOC_LEADER_WITH_PAGE_RE = re.compile(
+    r"(?:\.{3,}|(?:\.\s+){3,}\.?|\u2026{2,}|[\u00b7\u2022\u2219]{3,}|[_\-–—]{3,})\s*(?:\d{1,5}|[ivxlcdm]{1,7})\s*$",
+    re.IGNORECASE,
+)
+_TOC_LONG_LEADER_RE = re.compile(
+    r"(?:\.{4,}|(?:\.\s+){4,}\.?|\u2026{2,}|[\u00b7\u2022\u2219]{4,}|[_\-–—]{5,})"
+)
+_TOC_PAGE_TOKEN_RE = re.compile(r"^(?:\d{1,5}|[ivxlcdm]{1,7})$", re.IGNORECASE)
+_TOC_TRAILING_PAGE_NUM_RE = re.compile(r"^.+?[^\d\s]\s*\d{1,4}$")
+_TOC_TRAILING_ROMAN_RE = re.compile(r"^.+?\s+[ivxlcdm]{1,6}$", re.IGNORECASE)
+
+
+def _norm_toc_header_title(text: str) -> str:
+    """Normalize a line for checking against common Table of Contents page headers."""
+    if not text:
+        return ""
+    s = text.replace("İ", "i").replace("I", "i").replace("ı", "i").lower()
+    s = re.sub(r"[:.\-–—_]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def is_visual_toc_index_line(
+    line_text: str,
+    span_bboxes_and_texts: Optional[List[Tuple[Tuple[float, float, float, float], str]]] = None,
+    avg_size: float = 11.0,
+    page_width: float = 0.0,
+) -> bool:
+    """Return True if a PDF text line looks like a visual Table of Contents index row.
+
+    Detects:
+      1. Explicit dot, spaced-dot, ellipsis, middle-dot, underscore, or dash leaders
+         followed by a trailing page number (e.g. '1. Giriş.........2').
+      2. Long leader sequences (4+ dots / 5+ dashes) that never occur in real headings.
+      3. Wide horizontal gaps separating title text from a right-aligned trailing page
+         number span (common when dot leaders are drawn as vector strokes).
+    """
+    txt = (line_text or "").strip()
+    if not txt:
+        return False
+
+    if _TOC_LEADER_WITH_PAGE_RE.search(txt):
+        return True
+    if _TOC_LONG_LEADER_RE.search(txt):
+        return True
+
+    if span_bboxes_and_texts and len(span_bboxes_and_texts) >= 2:
+        last_bbox, last_txt = span_bboxes_and_texts[-1]
+        last_clean = (last_txt or "").strip()
+        if _TOC_PAGE_TOKEN_RE.match(last_clean):
+            prev_spans = span_bboxes_and_texts[:-1]
+            prev_text = " ".join((t or "").strip() for _b, t in prev_spans).strip()
+            if prev_text and any(ch.isalpha() for ch in prev_text):
+                prev_x1 = max(float(b[2]) for b, _t in prev_spans if b and len(b) >= 4)
+                last_x0 = float(last_bbox[0]) if (last_bbox and len(last_bbox) >= 4) else 0.0
+                gap = last_x0 - prev_x1
+                sz = max(6.0, float(avg_size or 11.0))
+                if gap >= max(36.0, sz * 3.0):
+                    return True
+                if page_width > 0.0 and last_x0 >= page_width * 0.65 and gap >= max(24.0, sz * 2.0):
+                    return True
+
+    return False
+
+
 def detect_heading_candidates(
     doc,
     max_levels: int = 3,
@@ -8669,7 +8750,7 @@ def detect_heading_candidates(
 
     Analyzes text spans relative to the document's character-weighted median body font size
     to classify Level 1..max_levels headings while ignoring body paragraphs, standalone page
-    numbers, and repeated running headers/footers.
+    numbers, repeated running headers/footers, and visual Table of Contents index lines.
     """
     from .models import TocEntry
 
@@ -8689,7 +8770,8 @@ def detect_heading_candidates(
     page_num_re = re.compile(r"^(?:[-–—\s]*\d+[-–—\s]*|page\s+\d+(?:\s*(?:/|of)\s*\d+)?)$", re.IGNORECASE)
 
     size_char_weights: Dict[float, int] = {}
-    raw_lines: List[Tuple[int, float, str, float, bool]] = []
+    # Tuple: (p_idx, line_y0, line_text, rounded_line_size, line_bold, is_explicit_toc_line)
+    raw_lines: List[Tuple[int, float, str, float, bool, bool]] = []
 
     with acquire_worker_doc(doc, allow_readonly=True) as (read_doc, needs_lock):
         lock_ctx = get_doc_lock(doc) if needs_lock else contextlib.nullcontext()
@@ -8697,6 +8779,7 @@ def detect_heading_candidates(
             for p_idx in range(page_count):
                 try:
                     page = read_doc[p_idx]
+                    page_width = float(page.rect.width) if page.rect else 0.0
                     text_dict = page.get_text("dict", flags=dict_flags)
                 except Exception:
                     continue
@@ -8709,6 +8792,7 @@ def detect_heading_candidates(
                         if not spans:
                             continue
                         parts: List[str] = []
+                        span_geom: List[Tuple[Tuple[float, float, float, float], str]] = []
                         total_chars = 0
                         weighted_size = 0.0
                         bold_chars = 0
@@ -8722,6 +8806,11 @@ def detect_heading_candidates(
                             if sz <= 0.0:
                                 continue
                             parts.append(stripped)
+                            sp_bbox = sp.get("bbox")
+                            if sp_bbox and len(sp_bbox) >= 4:
+                                span_geom.append(
+                                    ((float(sp_bbox[0]), float(sp_bbox[1]), float(sp_bbox[2]), float(sp_bbox[3])), stripped)
+                                )
                             total_chars += c_len
                             weighted_size += sz * c_len
                             sp_flags = int(sp.get("flags", 0) or 0)
@@ -8747,11 +8836,57 @@ def detect_heading_candidates(
                         line_bold = (bold_chars >= total_chars * 0.6)
                         bbox = line.get("bbox")
                         line_y0 = float(bbox[1]) if (bbox and len(bbox) >= 2) else 0.0
+                        is_toc_row = is_visual_toc_index_line(
+                            line_text,
+                            span_bboxes_and_texts=span_geom,
+                            avg_size=avg_size,
+                            page_width=page_width,
+                        )
 
-                        raw_lines.append((p_idx, line_y0, line_text, rounded_line_size, line_bold))
+                        raw_lines.append((p_idx, line_y0, line_text, rounded_line_size, line_bold, is_toc_row))
 
     if not size_char_weights or not raw_lines:
         return []
+
+    # Identify Table of Contents pages so glued/leaderless TOC rows (e.g. '1. Giriş2') are also excluded
+    lines_by_page: Dict[int, List[Tuple[float, str, bool]]] = {}
+    for p_idx, y0, txt, _sz, _bold, is_toc_row in raw_lines:
+        lines_by_page.setdefault(p_idx, []).append((y0, txt, is_toc_row))
+
+    toc_page_header_y: Dict[int, float] = {}
+    for p_idx in sorted(lines_by_page.keys()):
+        p_lines = lines_by_page[p_idx]
+        explicit_count = sum(1 for _y, _t, is_row in p_lines if is_row)
+        if explicit_count >= 3:
+            toc_page_header_y[p_idx] = -1.0
+            continue
+
+        header_y = None
+        for y0, txt, _is_row in p_lines:
+            if _norm_toc_header_title(txt) in _TOC_PAGE_HEADER_TITLES:
+                header_y = y0
+                break
+        if header_y is not None:
+            trailing_below = sum(
+                1
+                for y0, txt, is_row in p_lines
+                if y0 > header_y
+                and (is_row or _TOC_TRAILING_PAGE_NUM_RE.match(txt) or _TOC_TRAILING_ROMAN_RE.match(txt))
+            )
+            if trailing_below >= 3:
+                toc_page_header_y[p_idx] = header_y
+                continue
+
+        # Multi-page TOC continuation (immediately following a confirmed TOC page with >= 3 trailing-page rows)
+        if (p_idx - 1) in toc_page_header_y:
+            has_long_body = any(len(txt) > 140 for _y, txt, _r in p_lines)
+            trailing_count = sum(
+                1
+                for _y, txt, is_row in p_lines
+                if is_row or _TOC_TRAILING_PAGE_NUM_RE.match(txt) or _TOC_TRAILING_ROMAN_RE.match(txt)
+            )
+            if not has_long_body and trailing_count >= 3:
+                toc_page_header_y[p_idx] = -1.0
 
     # Compute character-weighted median body font size
     total_weight = sum(size_char_weights.values())
@@ -8768,8 +8903,8 @@ def detect_heading_candidates(
     running_header_keys: Set[Tuple[str, int]] = set()
     if page_count >= 4:
         header_pages: Dict[Tuple[str, int], Set[int]] = {}
-        for p_idx, y0, txt, _sz, _bold in raw_lines:
-            if len(txt) <= 100:
+        for p_idx, y0, txt, _sz, _bold, is_toc_row in raw_lines:
+            if not is_toc_row and len(txt) <= 100:
                 key = (txt.lower(), int(round(y0 / 15.0)))
                 header_pages.setdefault(key, set()).add(p_idx)
         for key, pages_set in header_pages.items():
@@ -8778,7 +8913,15 @@ def detect_heading_candidates(
 
     # Filter qualifying heading lines
     qualifying: List[Tuple[int, float, str, float, bool]] = []
-    for p_idx, y0, txt, sz, is_bold in raw_lines:
+    for p_idx, y0, txt, sz, is_bold, is_toc_row in raw_lines:
+        if is_toc_row:
+            continue
+        if p_idx in toc_page_header_y:
+            hdr_y = toc_page_header_y[p_idx]
+            if y0 > hdr_y and (
+                _TOC_TRAILING_PAGE_NUM_RE.match(txt) or _TOC_TRAILING_ROMAN_RE.match(txt)
+            ):
+                continue
         if len(txt) > 140 or len(txt.split()) > 22:
             continue
         if not any(ch.isalpha() for ch in txt):

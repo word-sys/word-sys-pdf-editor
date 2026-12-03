@@ -9,7 +9,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, GLib
 
 from .i18n import _
-from .ui_components import show_open_file_dialog, show_confirm_dialog
+from .ui_components import show_open_file_dialog, show_confirm_dialog, show_error_dialog
 from .trust_manager import (
     is_trust_manager_available,
     list_custom_trusted_roots,
@@ -174,16 +174,11 @@ class TrustStoreDialog(Adw.Window):
             if success:
                 self._refresh_content()
             else:
-                dialog = Gtk.MessageDialog(
-                    transient_for=self,
-                    modal=True,
-                    message_type=Gtk.MessageType.ERROR,
-                    buttons=Gtk.ButtonsType.CLOSE,
-                    text="Certificate Import Failed",
-                    secondary_text=err or "Invalid certificate format.",
+                show_error_dialog(
+                    self,
+                    err or "Invalid certificate format.",
+                    title="Certificate Import Failed",
                 )
-                dialog.connect("response", lambda d, r: d.destroy())
-                dialog.present()
 
         show_open_file_dialog(
             self,

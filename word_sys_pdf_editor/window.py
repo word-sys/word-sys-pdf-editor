@@ -11621,29 +11621,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _offer_merge_or_open(self, filepath):
         """Prompt whether to append dropped PDF pages or open as a separate document."""
-        dialog = Gtk.MessageDialog(
-            transient_for=self,
-            modal=True,
-            message_type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.NONE,
-            text=_("import_pdf_title"),
-            secondary_text=_("import_pdf_confirm", os.path.basename(filepath))
-        )
-        
-        dialog.add_buttons(
-            _("btn_cancel"), Gtk.ResponseType.CANCEL,
-            _("btn_confirm"), Gtk.ResponseType.ACCEPT
-        )
-        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
-        
-        def on_response(d, resp_id):
-            d.destroy()
+        from .ui_components import ModernMessageDialog
+
+        def on_response(resp_id, _checked):
             if resp_id == Gtk.ResponseType.ACCEPT:
                 self._merge_pdf_at_position(filepath, self.current_page_index + 1)
             elif resp_id == Gtk.ResponseType.CANCEL:
                 GLib.idle_add(self.load_document, filepath, 0, True)
-        
-        dialog.connect("response", on_response)
+
+        dialog = ModernMessageDialog(
+            parent_window=self,
+            title=_("import_pdf_title"),
+            message=_("import_pdf_confirm", os.path.basename(filepath)),
+            icon_name="document-new-symbolic",
+            icon_css_class="accent",
+            buttons=[
+                (_("btn_cancel"), Gtk.ResponseType.CANCEL, None),
+                (_("btn_confirm"), Gtk.ResponseType.ACCEPT, "suggested-action"),
+            ],
+            default_response=Gtk.ResponseType.ACCEPT,
+            cancel_response=Gtk.ResponseType.CANCEL,
+            on_response=on_response,
+        )
         dialog.present()
 
     def _merge_pdf_at_position(self, source_pdf_path, insert_position):
@@ -18054,16 +18053,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._sync_welcome_view_language(current_lang)
                 return
 
-        dialog = Gtk.MessageDialog(
-            transient_for=self,
-            modal=True,
-            message_type=Gtk.MessageType.INFO,
-            buttons=Gtk.ButtonsType.OK_CANCEL,
-            text=_("lang_restart_title") + "\n\n" + _("lang_restart_msg"),
-        )
+        from .ui_components import ModernMessageDialog
 
-        def on_response(d, response_id):
-            d.destroy()
+        def on_response(response_id, _checked):
             if response_id == Gtk.ResponseType.OK:
                 if hasattr(self, 'action_change_language'):
                     self.action_change_language.set_state(GLib.Variant.new_string(target_code))
@@ -18074,7 +18066,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.action_change_language.set_state(GLib.Variant.new_string(current_lang))
                 self._sync_welcome_view_language(current_lang)
 
-        dialog.connect("response", on_response)
+        dialog = ModernMessageDialog(
+            parent_window=self,
+            title=_("lang_restart_title"),
+            message=_("lang_restart_msg"),
+            icon_name="preferences-desktop-locale-symbolic",
+            icon_css_class="accent",
+            buttons=[
+                (_("btn_cancel"), Gtk.ResponseType.CANCEL, None),
+                (_("btn_ok"), Gtk.ResponseType.OK, "suggested-action"),
+            ],
+            default_response=Gtk.ResponseType.OK,
+            cancel_response=Gtk.ResponseType.CANCEL,
+            on_response=on_response,
+        )
         dialog.present()
 
     def _sync_welcome_view_language(self, lang_code: str):

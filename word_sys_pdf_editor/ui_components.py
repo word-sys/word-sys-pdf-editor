@@ -341,113 +341,237 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         list_item.set_child(None)
 
 
-def show_error_dialog(parent_window, message, title="Error"):
-    """Show a simple error modal dialog."""
-    dialog = Gtk.MessageDialog(
-        transient_for=parent_window,
-        modal=True,
-        message_type=Gtk.MessageType.ERROR,
-        buttons=Gtk.ButtonsType.CLOSE,
-        text=title,
-        secondary_text=message
-    )
+class ModernMessageDialog(Adw.Window):
+    """Unified Libadwaita 1.1 compatible alert/confirmation modal dialog."""
 
-    dialog.connect("response", lambda d, response_id: d.destroy())
+    def __init__(
+        self,
+        parent_window,
+        title: str,
+        message: str = "",
+        icon_name=None,
+        icon_css_class=None,
+        buttons=None,
+        default_response=None,
+        cancel_response=Gtk.ResponseType.CANCEL,
+        checkbox_label=None,
+        on_response=None,
+    ):
+        super().__init__()
+        self._on_response = on_response
+        self._cancel_response = cancel_response
+        self._responded = False
+        self.response_buttons = {}
+        self.checkbox = None
+
+        self.set_title(str(title or ""))
+        self.set_modal(True)
+        self.set_resizable(False)
+        self.set_default_size(420, -1)
+        if parent_window is not None and isinstance(parent_window, Gtk.Window):
+            self.set_transient_for(parent_window)
+
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.set_content(main_box)
+
+        # Clean flat modal header bar without duplicate close buttons
+        header = Adw.HeaderBar()
+        header.add_css_class("flat")
+        header.set_show_start_title_buttons(False)
+        header.set_show_end_title_buttons(False)
+        header.set_title_widget(Gtk.Box())
+        main_box.append(header)
+
+        clamp = Adw.Clamp(maximum_size=390)
+        clamp.set_margin_top(4)
+        clamp.set_margin_bottom(20)
+        clamp.set_margin_start(20)
+        clamp.set_margin_end(20)
+        main_box.append(clamp)
+
+        body_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        clamp.set_child(body_box)
+
+        if icon_name:
+            icon = Gtk.Image.new_from_icon_name(icon_name)
+            icon.set_pixel_size(40)
+            icon.set_halign(Gtk.Align.CENTER)
+            icon.set_margin_bottom(2)
+            if icon_css_class:
+                icon.add_css_class(icon_css_class)
+            body_box.append(icon)
+
+        self.heading_label = Gtk.Label(label=str(title or ""))
+        self.heading_label.add_css_class("title-2")
+        self.heading_label.set_wrap(True)
+        self.heading_label.set_justify(Gtk.Justification.CENTER)
+        self.heading_label.set_halign(Gtk.Align.CENTER)
+        body_box.append(self.heading_label)
+
+        if message:
+            self.body_label = Gtk.Label(label=str(message))
+            self.body_label.set_wrap(True)
+            self.body_label.set_justify(Gtk.Justification.CENTER)
+            self.body_label.set_halign(Gtk.Align.CENTER)
+            self.body_label.set_max_width_chars(48)
+            body_box.append(self.body_label)
+        else:
+            self.body_label = None
+
+        if checkbox_label:
+            self.checkbox = Gtk.CheckButton(label=str(checkbox_label))
+            self.checkbox.set_margin_top(6)
+            self.checkbox.set_halign(Gtk.Align.CENTER)
+            body_box.append(self.checkbox)
+
+        btn_specs = buttons or [(_("btn_close"), Gtk.ResponseType.CLOSE, "suggested-action")]
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
+        btn_box.set_margin_top(12)
+        body_box.append(btn_box)
+
+        default_btn = None
+        for label_text, resp_id, css_class in btn_specs:
+            btn = Gtk.Button(label=str(label_text))
+            btn.add_css_class("pill")
+            if css_class:
+                btn.add_css_class(css_class)
+            btn.connect("clicked", lambda _b, r=resp_id: self.finish(r))
+            btn_box.append(btn)
+            self.response_buttons[resp_id] = btn
+            if default_response is not None and resp_id == default_response:
+                default_btn = btn
+
+        if default_btn is not None:
+            self.set_default_widget(default_btn)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.connect("close-request", self._on_close_request)
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.finish(self._cancel_response)
+            return True
+        return False
+
+    def _on_close_request(self, _win) -> bool:
+        if not self._responded:
+            self._responded = True
+            checked = bool(self.checkbox.get_active()) if self.checkbox is not None else False
+            if callable(self._on_response):
+                self._on_response(self._cancel_response, checked)
+        return False
+
+    def finish(self, response_id):
+        """Resolve dialog once with `response_id`, invoke callback, and destroy the window."""
+        if self._responded:
+            return
+        self._responded = True
+        checked = bool(self.checkbox.get_active()) if self.checkbox is not None else False
+        if callable(self._on_response):
+            self._on_response(response_id, checked)
+        self.destroy()
+
+
+def show_error_dialog(parent_window, message, title="Error"):
+    """Show a modern Libadwaita error modal dialog."""
+    dialog = ModernMessageDialog(
+        parent_window=parent_window,
+        title=title,
+        message=message,
+        icon_name="dialog-error-symbolic",
+        icon_css_class="error",
+        buttons=[(_("btn_close"), Gtk.ResponseType.CLOSE, "suggested-action")],
+        default_response=Gtk.ResponseType.CLOSE,
+        cancel_response=Gtk.ResponseType.CLOSE,
+    )
     dialog.present()
+    return dialog
 
 
 def show_info_dialog(parent_window, message, title="Information"):
-    """Show an information modal dialog."""
-    dialog = Gtk.MessageDialog(
-        transient_for=parent_window,
-        modal=True,
-        message_type=Gtk.MessageType.INFO,
-        buttons=Gtk.ButtonsType.OK,
-        text=title,
-        secondary_text=message
+    """Show a modern Libadwaita information modal dialog."""
+    dialog = ModernMessageDialog(
+        parent_window=parent_window,
+        title=title,
+        message=message,
+        icon_name="dialog-information-symbolic",
+        icon_css_class="accent",
+        buttons=[(_("btn_ok"), Gtk.ResponseType.OK, "suggested-action")],
+        default_response=Gtk.ResponseType.OK,
+        cancel_response=Gtk.ResponseType.OK,
     )
-
-    dialog.connect("response", lambda d, response_id: d.destroy())
     dialog.present()
+    return dialog
+
 
 def show_confirm_dialog(parent_window, message, title="Confirm", destructive=True, checkbox_label=None):
-    """Show a confirmation dialog with Accept and Cancel options, and optional checkbox."""
-    message_type = Gtk.MessageType.QUESTION
-    if destructive:
-        message_type = Gtk.MessageType.WARNING
-
-    dialog = Gtk.MessageDialog(
-        transient_for=parent_window,
-        modal=True,
-        message_type=message_type,
-        buttons=Gtk.ButtonsType.NONE,
-        text=title,
-        secondary_text=message
-    )
-
-    checkbox = None
-    if checkbox_label:
-        checkbox = Gtk.CheckButton(label=checkbox_label)
-        checkbox.set_margin_top(10)
-        checkbox.set_halign(Gtk.Align.START)
-        dialog.get_message_area().append(checkbox)
-
-    dialog.add_buttons(
-        _("btn_cancel"), Gtk.ResponseType.CANCEL,
-        _("btn_confirm"), Gtk.ResponseType.ACCEPT
-    )
-    dialog.set_default_size(450, -1)
-    dialog.set_default_response(Gtk.ResponseType.CANCEL)
-
+    """Show a modern Libadwaita confirmation dialog with Accept and Cancel options."""
     response = None
-    def on_response(d, resp_id):
-        nonlocal response
-        response = resp_id
-        d.destroy()
+    checkbox_checked = False
 
-    dialog.connect("response", on_response)
+    def on_response(resp_id, checked):
+        nonlocal response, checkbox_checked
+        response = resp_id
+        checkbox_checked = checked
+
+    dialog = ModernMessageDialog(
+        parent_window=parent_window,
+        title=title,
+        message=message,
+        icon_name="dialog-warning-symbolic" if destructive else "dialog-question-symbolic",
+        icon_css_class="warning" if destructive else "accent",
+        buttons=[
+            (_("btn_cancel"), Gtk.ResponseType.CANCEL, None),
+            (_("btn_confirm"), Gtk.ResponseType.ACCEPT, "destructive-action" if destructive else "suggested-action"),
+        ],
+        default_response=Gtk.ResponseType.CANCEL if destructive else Gtk.ResponseType.ACCEPT,
+        cancel_response=Gtk.ResponseType.CANCEL,
+        checkbox_label=checkbox_label,
+        on_response=on_response,
+    )
     dialog.present()
 
     while response is None:
-         context = GLib.MainContext.default()
-         context.iteration(True)
+        context = GLib.MainContext.default()
+        context.iteration(True)
 
-    dialog.destroy()
     accepted = (response == Gtk.ResponseType.ACCEPT)
     if checkbox_label:
-        return accepted, (checkbox.get_active() if checkbox else False)
+        return accepted, checkbox_checked
     return accepted
 
+
 def show_save_changes_dialog(parent_window):
-    """Show a prompt to save or discard changes before closing/opening another file."""
-    dialog = Gtk.MessageDialog(
-        transient_for=parent_window,
-        modal=True,
-        message_type=Gtk.MessageType.QUESTION,
-        buttons=Gtk.ButtonsType.NONE,
-        text=_("unsaved_title"),
-        secondary_text=_("unsaved_changes")
-    )
-
-    dialog.add_buttons(
-        _("btn_cancel"), Gtk.ResponseType.CANCEL,
-        _("btn_dont_save"), Gtk.ResponseType.REJECT,
-        _("btn_save"), Gtk.ResponseType.ACCEPT
-    )
-    dialog.set_default_response(Gtk.ResponseType.ACCEPT)
-
+    """Show a modern Libadwaita prompt to save or discard unsaved changes."""
     response = None
-    def on_response(d, resp_id):
+
+    def on_response(resp_id, _checked):
         nonlocal response
         response = resp_id
-        d.destroy()
 
-    dialog.connect("response", on_response)
+    dialog = ModernMessageDialog(
+        parent_window=parent_window,
+        title=_("unsaved_title"),
+        message=_("unsaved_changes"),
+        icon_name="dialog-warning-symbolic",
+        icon_css_class="warning",
+        buttons=[
+            (_("btn_cancel"), Gtk.ResponseType.CANCEL, None),
+            (_("btn_dont_save"), Gtk.ResponseType.REJECT, "destructive-action"),
+            (_("btn_save"), Gtk.ResponseType.ACCEPT, "suggested-action"),
+        ],
+        default_response=Gtk.ResponseType.ACCEPT,
+        cancel_response=Gtk.ResponseType.CANCEL,
+        on_response=on_response,
+    )
     dialog.present()
 
     while response is None:
-         context = GLib.MainContext.default()
-         context.iteration(True)
+        context = GLib.MainContext.default()
+        context.iteration(True)
 
     return response
 
