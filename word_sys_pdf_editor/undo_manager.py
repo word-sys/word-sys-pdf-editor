@@ -2501,6 +2501,11 @@ class EditTocCommand(Command):
         if self._is_session_active():
             if hasattr(self.window, "document_modified"):
                 self.window.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_invalidate_spatial_index"):
+                try:
+                    self.window._invalidate_spatial_index()
+                except Exception:
+                    pass
             if hasattr(self.window, "refresh_left_sidebar_panels"):
                 try:
                     self.window.refresh_left_sidebar_panels(sess)
@@ -2524,6 +2529,91 @@ class EditTocCommand(Command):
         )
 
     def redo(self):
+        return self.execute()
+
+
+class LinkInPageTocCommand(Command):
+    """Undoable command that embeds PDF LINK_GOTO annotations over visual in-page TOC rows."""
+
+    def __init__(
+        self,
+        window,
+        link_specs: List[Dict[str, Any]],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.link_specs: List[Dict[str, Any]] = [dict(s) for s in (link_specs or [])]
+        self.description: str = description or "Link In-Page TOC"
+        self.inserted_records: List[Dict[str, Any]] = []
+        self.inserted_count: int = 0
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _refresh_after_change(self, doc_modified: bool):
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+        if self._is_session_active():
+            if hasattr(self.window, "document_modified"):
+                self.window.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_invalidate_spatial_index"):
+                try:
+                    self.window._invalidate_spatial_index()
+                except Exception:
+                    pass
+            if hasattr(self.window, "pdf_view") and self.window.pdf_view:
+                try:
+                    self.window.pdf_view.queue_draw()
+                except Exception:
+                    pass
+            if hasattr(self.window, "_update_ui_state"):
+                try:
+                    self.window._update_ui_state()
+                except Exception:
+                    pass
+
+    def execute(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.link_specs:
+            return False
+        count, records = pdf_handler.embed_inpage_toc_links(doc, self.link_specs)
+        self.inserted_count = int(count)
+        self.inserted_records = list(records)
+        if count <= 0:
+            return False
+        self._refresh_after_change(doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        if self.inserted_records:
+            pdf_handler.remove_inpage_toc_links(doc, self.inserted_records)
+            self.inserted_records = []
+            self.inserted_count = 0
+        self._refresh_after_change(doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
         return self.execute()
 
 

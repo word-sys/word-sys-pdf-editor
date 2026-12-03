@@ -895,6 +895,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._spatial_indices = {}
         self._cached_page_links = {}
         self._cached_named_dests = {}
+        self._cached_inpage_toc_links = {}
         self._hovered_link = None
         self._last_pointer_motion_time = 0.0
         self.search_bar = None
@@ -8460,11 +8461,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._cached_page_links = {}
         if not hasattr(self, '_cached_named_dests'):
             self._cached_named_dests = {}
+        if not hasattr(self, '_cached_inpage_toc_links'):
+            self._cached_inpage_toc_links = {}
 
         if page_index is None:
             self._spatial_indices.clear()
             self._cached_page_links.clear()
             self._cached_named_dests.clear()
+            self._cached_inpage_toc_links.clear()
             self._hovered_link = None
         else:
             keys_to_del = [k for k in self._spatial_indices if k[0] == page_index]
@@ -8476,6 +8480,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             ]
             for k in link_keys_to_del:
                 self._cached_page_links.pop(k, None)
+            inpage_keys_to_del = [
+                k for k in self._cached_inpage_toc_links
+                if (isinstance(k, tuple) and len(k) >= 2 and k[1] == page_index) or k == page_index
+            ]
+            for k in inpage_keys_to_del:
+                self._cached_inpage_toc_links.pop(k, None)
             if isinstance(getattr(self, '_hovered_link', None), dict) and self._hovered_link.get('page_index') == page_index:
                 self._hovered_link = None
 
@@ -20476,9 +20486,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return str(best.title)
         return str(on_page[0].title)
 
-    def _format_internal_link_tooltip(self, target_page: int, dest_y: Optional[float] = None) -> str:
+    def _format_internal_link_tooltip(
+        self,
+        target_page: int,
+        dest_y: Optional[float] = None,
+        fallback_title: Optional[str] = None,
+    ) -> str:
         """Format localized destination tooltip for internal page / section links."""
         section_title = PdfEditorWindow._find_matching_toc_title(self, target_page, dest_y)
+        if not section_title and fallback_title:
+            section_title = str(fallback_title).strip()
         if section_title:
             return _("link_goto_page_section_tip").format(target_page + 1, section_title)
         return _("link_goto_page_tip").format(target_page + 1)
@@ -20632,6 +20649,40 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         resolved = PdfEditorWindow._resolve_pdf_link_dict(self, link, page_index)
                         if resolved is not None:
                             return resolved
+            except Exception:
+                pass
+
+            # 3. Smart virtual in-page TOC links on pages lacking native LINK_GOTO annotations
+            try:
+                if not hasattr(self, '_cached_inpage_toc_links') or not isinstance(self._cached_inpage_toc_links, dict):
+                    self._cached_inpage_toc_links = {}
+                inpage_key = (id(doc), page_index)
+                virtual_links = self._cached_inpage_toc_links.get(inpage_key)
+                if virtual_links is None:
+                    sess = getattr(self, '_active_session', None)
+                    sess_toc = getattr(sess, 'toc_entries', None) if sess is not None else None
+                    virtual_links = pdf_handler.detect_inpage_toc_links(
+                        doc,
+                        toc_entries=sess_toc if sess_toc else None,
+                        pages=[page_index],
+                    )
+                    self._cached_inpage_toc_links[inpage_key] = virtual_links
+                for spec in virtual_links:
+                    rx0, ry0, rx1, ry1 = spec["rect"]
+                    if min(rx0, rx1) <= page_x <= max(rx0, rx1) and min(ry0, ry1) <= page_y <= max(ry0, ry1):
+                        t_page = int(spec["target_page"])
+                        t_y = spec.get("dest_y")
+                        return {
+                            "kind": "goto",
+                            "page_index": page_index,
+                            "rect": (float(rx0), float(ry0), float(rx1), float(ry1)),
+                            "target_page": t_page,
+                            "dest_y": t_y,
+                            "tooltip": PdfEditorWindow._format_internal_link_tooltip(
+                                self, t_page, t_y, fallback_title=spec.get("title")
+                            ),
+                            "virtual_toc_link": True,
+                        }
             except Exception:
                 pass
         return None
@@ -21525,6 +21576,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if um is not None and hasattr(um, "add_command"):
                 um.add_command(cmd)
         return bool(ok)
+
+    def apply_inpage_toc_links(self, link_specs, description: Optional[str] = None, session=None) -> int:
+        """Embed PDF LINK_GOTO annotations for detected in-page TOC rows via Undoable LinkInPageTocCommand."""
+        from .undo_manager import LinkInPageTocCommand
+
+        sess = session if session is not None else getattr(self, "_active_session", None)
+        doc = getattr(sess, "doc", None) if sess is not None else getattr(self, "doc", None)
+        if doc is None or getattr(doc, "is_closed", False) or not link_specs:
+            return 0
+
+        cmd = LinkInPageTocCommand(
+            self,
+            link_specs=list(link_specs),
+            description=description or "Link In-Page TOC",
+            session=sess,
+        )
+        ok = cmd.execute()
+        if ok:
+            um = getattr(sess, "undo_manager", None) if sess is not None else getattr(self, "undo_manager", None)
+            if um is not None and hasattr(um, "add_command"):
+                um.add_command(cmd)
+            if hasattr(self, "status_label") and self.status_label:
+                try:
+                    self.status_label.set_text(_("toc_link_inpage_success").format(cmd.inserted_count))
+                except Exception:
+                    pass
+            return int(cmd.inserted_count)
+        return 0
 
     def get_current_toc_destination(self) -> Tuple[int, Optional[float]]:
         """Return (0-based current_page_index, current_scroll_y_in_page_pts) for pre-filling bookmarks."""

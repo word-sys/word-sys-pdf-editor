@@ -8986,6 +8986,559 @@ def detect_heading_candidates(
     return validate_toc_hierarchy(candidates, page_count=page_count)
 
 
+_TOC_ROW_LEADER_PARSE_RE = re.compile(
+    r"^(?P<title>.+?)\s*(?:\.{3,}|(?:\.\s+){3,}\.?|\u2026{2,}|[\u00b7\u2022\u2219]{3,}|[_\-–—]{3,})\s*(?P<page>\d{1,5})\s*$"
+)
+_TOC_ROW_GLUED_OR_SPACED_RE = re.compile(r"^(?P<title>.+?[^\d\s])\s*(?P<page>\d{1,4})\s*$")
+_TOC_ARABIC_PAGE_RE = re.compile(r"^\d{1,5}$")
+_TOC_LEADING_SECTION_NUM_RE = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[A-Za-z]\.)\s+")
+
+
+def _norm_toc_match_text(text: str) -> str:
+    """Accent-insensitive lowercase normalization for matching visual TOC titles to bookmarks/headings."""
+    import unicodedata
+
+    if not text:
+        return ""
+    s = str(text).replace("İ", "i").replace("I", "i").replace("ı", "i")
+    s = "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn").lower()
+    s = re.sub(r"[^\w\s]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_visual_toc_title(raw_title: str) -> str:
+    """Strip trailing leader punctuation and collapse whitespace from a parsed TOC row title."""
+    t = re.sub(r"[\s.\u2026\u00b7\u2022\u2219_\-–—]+$", "", str(raw_title or "")).strip()
+    return re.sub(r"\s+", " ", t)
+
+
+def _rect_overlaps_existing_links(
+    row_rect: Tuple[float, float, float, float],
+    existing_rects: List[Tuple[float, float, float, float]],
+) -> bool:
+    """Return True if `row_rect` already overlaps a native internal PDF link annotation."""
+    rx0, ry0, rx1, ry1 = row_rect
+    rw = max(0.0, rx1 - rx0)
+    rh = max(0.0, ry1 - ry0)
+    r_area = rw * rh
+    if r_area <= 0.0:
+        return False
+    cx = (rx0 + rx1) * 0.5
+    cy = (ry0 + ry1) * 0.5
+    for ex0, ey0, ex1, ey1 in existing_rects:
+        if ex0 <= cx <= ex1 and ey0 <= cy <= ey1:
+            return True
+        ix0 = max(rx0, ex0)
+        iy0 = max(ry0, ey0)
+        ix1 = min(rx1, ex1)
+        iy1 = min(ry1, ey1)
+        if ix1 > ix0 and iy1 > iy0:
+            inter = (ix1 - ix0) * (iy1 - iy0)
+            if inter / r_area >= 0.40:
+                return True
+    return False
+
+
+def _parse_visual_toc_line(
+    line_text: str,
+    span_geom: List[Tuple[Tuple[float, float, float, float], str]],
+    line_bbox: Tuple[float, float, float, float],
+    avg_size: float,
+    page_width: float,
+    allow_leaderless: bool = False,
+) -> Optional[Tuple[str, int, Tuple[float, float, float, float], bool]]:
+    """Parse a visual TOC index line into `(clean_title, printed_page_1based, bbox, is_explicit)`."""
+    txt = (line_text or "").strip()
+    if not txt or len(txt) < 3 or not any(ch.isalpha() for ch in txt):
+        return None
+
+    # Case A: explicit dot / spaced-dot / ellipsis / middle-dot / dash / underscore leader
+    m = _TOC_ROW_LEADER_PARSE_RE.match(txt)
+    if m:
+        title = _clean_visual_toc_title(m.group("title"))
+        try:
+            printed_page = int(m.group("page"))
+        except Exception:
+            return None
+        if title and any(ch.isalpha() for ch in title) and printed_page >= 1:
+            return (title, printed_page, line_bbox, True)
+
+    # Case B: wide horizontal gap before a right-aligned Arabic page number span (vector-drawn leaders)
+    if len(span_geom) >= 2:
+        last_bbox, last_txt = span_geom[-1]
+        last_clean = (last_txt or "").strip()
+        if _TOC_ARABIC_PAGE_RE.match(last_clean):
+            prev_spans = span_geom[:-1]
+            prev_text = " ".join((t or "").strip() for _b, t in prev_spans).strip()
+            if prev_text and any(ch.isalpha() for ch in prev_text):
+                prev_x1 = max(float(b[2]) for b, _t in prev_spans)
+                last_x0 = float(last_bbox[0])
+                gap = last_x0 - prev_x1
+                sz = max(6.0, float(avg_size or 11.0))
+                is_wide_gap = gap >= max(36.0, sz * 3.0) or (
+                    page_width > 0.0 and last_x0 >= page_width * 0.65 and gap >= max(24.0, sz * 2.0)
+                )
+                if is_wide_gap:
+                    title = _clean_visual_toc_title(prev_text)
+                    printed_page = int(last_clean)
+                    if title and any(ch.isalpha() for ch in title) and printed_page >= 1:
+                        return (title, printed_page, line_bbox, True)
+
+    # Case C: confirmed TOC page fallback (glued or single-space trailing page number like '1. Giriş2')
+    if allow_leaderless:
+        m2 = _TOC_ROW_GLUED_OR_SPACED_RE.match(txt)
+        if m2:
+            title = _clean_visual_toc_title(m2.group("title"))
+            try:
+                printed_page = int(m2.group("page"))
+            except Exception:
+                return None
+            if title and any(ch.isalpha() for ch in title) and printed_page >= 1:
+                return (title, printed_page, line_bbox, False)
+
+    return None
+
+
+def detect_inpage_toc_links(
+    doc,
+    toc_entries: Optional[List[Any]] = None,
+    pages: Optional[List[int]] = None,
+) -> List[Dict[str, Any]]:
+    """Detect clickable visual in-page Table of Contents rows lacking native LINK_GOTO annotations.
+
+    Automatically resolves front-matter page offsets by cross-referencing `toc_entries`
+    (or embedded PDF bookmarks) and matching heading text on candidate target pages.
+
+    Returns a list of link spec dicts:
+      - source_page (int, 0-based)
+      - rect (4-tuple float in visual page coordinates)
+      - title (str, cleaned TOC title)
+      - printed_page (int, 1-based printed page number parsed from line)
+      - target_page (int, 0-based PDF page index)
+      - dest_y (Optional[float], top-down Y coordinate on target_page)
+      - matched_by (str: 'toc_entry' | 'heading_text' | 'offset_page' | 'direct_page')
+    """
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+    try:
+        page_count = len(doc)
+    except Exception:
+        return []
+    if page_count <= 1:
+        return []
+
+    dict_flags = getattr(fitz, "TEXTFLAGS_DICT", 0) & ~getattr(fitz, "TEXT_PRESERVE_IMAGES", 0)
+
+    if pages is not None:
+        scan_pages = [int(p) for p in pages if 0 <= int(p) < page_count]
+    elif page_count <= 50:
+        scan_pages = list(range(page_count))
+    else:
+        # Large documents: TOCs virtually always reside in the front matter or back matter
+        head = list(range(min(25, page_count)))
+        tail = list(range(max(25, page_count - 10), page_count))
+        scan_pages = head + tail
+
+    if not scan_pages:
+        return []
+
+    # Prepare normalized TOC bookmark index for offset & exact Y resolution
+    entries_list = list(toc_entries) if toc_entries is not None else extract_toc_entries(doc)
+    toc_by_norm: Dict[str, List[Any]] = {}
+    toc_by_stripped: Dict[str, List[Any]] = {}
+    for entry in entries_list:
+        t_raw = str(getattr(entry, "title", "") or "")
+        t_norm = _norm_toc_match_text(t_raw)
+        if t_norm:
+            toc_by_norm.setdefault(t_norm, []).append(entry)
+        t_strip = _norm_toc_match_text(_TOC_LEADING_SECTION_NUM_RE.sub("", t_raw))
+        if t_strip and t_strip != t_norm:
+            toc_by_stripped.setdefault(t_strip, []).append(entry)
+
+    results: List[Dict[str, Any]] = []
+
+    with acquire_worker_doc(doc, allow_readonly=True) as (read_doc, needs_lock):
+        lock_ctx = get_doc_lock(doc) if needs_lock else contextlib.nullcontext()
+        with lock_ctx:
+            target_page_lines_cache: Dict[int, List[Tuple[str, str, float]]] = {}
+
+            def _get_target_page_lines(t_page: int) -> List[Tuple[str, str, float]]:
+                cached = target_page_lines_cache.get(t_page)
+                if cached is not None:
+                    return cached
+                out_lines: List[Tuple[str, str, float]] = []
+                if 0 <= t_page < page_count:
+                    try:
+                        td = read_doc[t_page].get_text("dict", flags=dict_flags)
+                        for blk in td.get("blocks", ()):
+                            if blk.get("type") != 0:
+                                continue
+                            for ln in blk.get("lines", ()):
+                                sp_parts = [str(sp.get("text", "")).strip() for sp in ln.get("spans", ())]
+                                txt_l = " ".join(p for p in sp_parts if p).strip()
+                                if not txt_l or len(txt_l) > 160:
+                                    continue
+                                n_l = _norm_toc_match_text(txt_l)
+                                s_l = _norm_toc_match_text(_TOC_LEADING_SECTION_NUM_RE.sub("", txt_l))
+                                lb = ln.get("bbox")
+                                ly0 = float(lb[1]) if (lb and len(lb) >= 2) else 0.0
+                                if n_l:
+                                    out_lines.append((n_l, s_l, ly0))
+                    except Exception:
+                        pass
+                target_page_lines_cache[t_page] = out_lines
+                return out_lines
+
+            def _find_heading_y_on_page(t_page: int, title_norm: str, title_stripped: str) -> Optional[float]:
+                for n_l, s_l, ly0 in _get_target_page_lines(t_page):
+                    if n_l == title_norm or (title_stripped and len(title_stripped) >= 4 and (s_l == title_stripped or n_l == title_stripped)):
+                        return round(max(0.0, ly0), 1)
+                if len(title_norm) >= 6:
+                    for n_l, s_l, ly0 in _get_target_page_lines(t_page):
+                        if n_l.startswith(title_norm) or (title_stripped and len(title_stripped) >= 6 and s_l.startswith(title_stripped)):
+                            return round(max(0.0, ly0), 1)
+                return None
+
+            for p_idx in scan_pages:
+                try:
+                    page = read_doc[p_idx]
+                    page_width = float(page.rect.width) if page.rect else 0.0
+                    text_dict = page.get_text("dict", flags=dict_flags)
+                    existing_links = list(page.get_links() or [])
+                except Exception:
+                    continue
+
+                existing_internal_rects: List[Tuple[float, float, float, float]] = []
+                for lnk in existing_links:
+                    if lnk.get("kind") in (fitz.LINK_GOTO, fitz.LINK_NAMED):
+                        fr = lnk.get("from")
+                        if fr is not None:
+                            existing_internal_rects.append((float(fr.x0), float(fr.y0), float(fr.x1), float(fr.y1)))
+
+                # Extract structured visual lines on this page and merge same-baseline chunks
+                # (PDF generators frequently place left-aligned titles and right-aligned page numbers in separate text blocks)
+                raw_chunks: List[Tuple[float, Tuple[float, float, float, float], str, List[Tuple[Tuple[float, float, float, float], str]], float]] = []
+
+                for block in text_dict.get("blocks", ()):
+                    if block.get("type") != 0:
+                        continue
+                    for line in block.get("lines", ()):
+                        spans = line.get("spans", ())
+                        if not spans:
+                            continue
+                        parts: List[str] = []
+                        span_geom: List[Tuple[Tuple[float, float, float, float], str]] = []
+                        total_chars = 0
+                        weighted_sz = 0.0
+                        for sp in spans:
+                            st = str(sp.get("text", "")).strip()
+                            if not st:
+                                continue
+                            sz = float(sp.get("size", 0.0) or 0.0)
+                            if sz <= 0.0:
+                                continue
+                            parts.append(st)
+                            sb = sp.get("bbox")
+                            if sb and len(sb) >= 4:
+                                span_geom.append(((float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3])), st))
+                            total_chars += len(st)
+                            weighted_sz += sz * len(st)
+                        if total_chars == 0:
+                            continue
+                        line_txt = " ".join(parts).strip()
+                        lb = line.get("bbox")
+                        if not lb or len(lb) < 4:
+                            continue
+                        bbox_tuple = (float(lb[0]), float(lb[1]), float(lb[2]), float(lb[3]))
+                        avg_sz = weighted_sz / float(total_chars)
+                        y_mid = (bbox_tuple[1] + bbox_tuple[3]) * 0.5
+                        raw_chunks.append((y_mid, bbox_tuple, line_txt, span_geom, avg_sz))
+
+                if not raw_chunks:
+                    continue
+
+                raw_chunks.sort(key=lambda item: (item[0], item[1][0]))
+                merged_rows: List[List[Tuple[float, Tuple[float, float, float, float], str, List[Tuple[Tuple[float, float, float, float], str]], float]]] = []
+                for chunk in raw_chunks:
+                    c_ymid, c_bbox, _c_txt, _c_sg, c_sz = chunk
+                    tol = max(3.5, c_sz * 0.40)
+                    placed = False
+                    if merged_rows:
+                        last_group = merged_rows[-1]
+                        g_ymid = sum(g[0] for g in last_group) / float(len(last_group))
+                        if abs(c_ymid - g_ymid) <= tol:
+                            last_group.append(chunk)
+                            placed = True
+                    if not placed:
+                        merged_rows.append([chunk])
+
+                extracted_lines: List[Tuple[str, List[Tuple[Tuple[float, float, float, float], str]], Tuple[float, float, float, float], float]] = []
+                toc_header_y: Optional[float] = None
+                for group in merged_rows:
+                    group.sort(key=lambda g: g[1][0])
+                    comb_txt = " ".join(g[2] for g in group).strip()
+                    comb_geom: List[Tuple[Tuple[float, float, float, float], str]] = []
+                    for g in group:
+                        comb_geom.extend(g[3])
+                    comb_bbox = (
+                        min(g[1][0] for g in group),
+                        min(g[1][1] for g in group),
+                        max(g[1][2] for g in group),
+                        max(g[1][3] for g in group),
+                    )
+                    comb_sz = sum(g[4] for g in group) / float(len(group))
+                    if toc_header_y is None and _norm_toc_header_title(comb_txt) in _TOC_PAGE_HEADER_TITLES:
+                        toc_header_y = comb_bbox[1]
+                    extracted_lines.append((comb_txt, comb_geom, comb_bbox, comb_sz))
+
+                # First pass: explicit leader / wide-gap TOC rows
+                explicit_rows: List[Tuple[str, int, Tuple[float, float, float, float], bool]] = []
+                for line_txt, span_geom, bbox_tuple, avg_sz in extracted_lines:
+                    parsed = _parse_visual_toc_line(
+                        line_txt, span_geom, bbox_tuple, avg_sz, page_width, allow_leaderless=False
+                    )
+                    if parsed is not None:
+                        explicit_rows.append(parsed)
+
+                is_confirmed_toc = len(explicit_rows) >= 2 or toc_header_y is not None
+                if is_confirmed_toc:
+                    parsed_rows: List[Tuple[str, int, Tuple[float, float, float, float], bool]] = []
+                    for line_txt, span_geom, bbox_tuple, avg_sz in extracted_lines:
+                        allow_ll = (
+                            toc_header_y is not None
+                            and bbox_tuple[1] > toc_header_y
+                        ) or len(explicit_rows) >= 3
+                        parsed = _parse_visual_toc_line(
+                            line_txt, span_geom, bbox_tuple, avg_sz, page_width, allow_leaderless=allow_ll
+                        )
+                        if parsed is not None:
+                            parsed_rows.append(parsed)
+                else:
+                    parsed_rows = explicit_rows
+
+                # Guard against false positives on non-TOC pages
+                if len(parsed_rows) < 2:
+                    if not (
+                        len(parsed_rows) == 1
+                        and parsed_rows[0][3]
+                        and 1 <= parsed_rows[0][1] <= page_count
+                        and (parsed_rows[0][1] - 1) != p_idx
+                    ):
+                        continue
+
+                # Resolve destinations and vote on front-matter page offset
+                offset_votes: Dict[int, int] = {}
+                prelim: List[Dict[str, Any]] = []
+
+                for title, printed_page, bbox_tuple, _is_explicit in parsed_rows:
+                    if _rect_overlaps_existing_links(bbox_tuple, existing_internal_rects):
+                        continue
+                    t_norm = _norm_toc_match_text(title)
+                    t_strip = _norm_toc_match_text(_TOC_LEADING_SECTION_NUM_RE.sub("", title))
+
+                    matched_page: Optional[int] = None
+                    matched_y: Optional[float] = None
+                    matched_by: Optional[str] = None
+
+                    # 1. Cross-reference against TOC bookmarks
+                    bm_candidates = toc_by_norm.get(t_norm) or (toc_by_stripped.get(t_strip) if t_strip else None) or []
+                    bm_candidates = [e for e in bm_candidates if int(getattr(e, "page_number", -1)) != p_idx]
+                    if bm_candidates:
+                        # Prefer bookmark closest to printed_page - 1
+                        best_bm = min(
+                            bm_candidates,
+                            key=lambda e: abs(int(getattr(e, "page_number", 0)) - (printed_page - 1)),
+                        )
+                        bp = int(getattr(best_bm, "page_number", 0))
+                        if 0 <= bp < page_count:
+                            matched_page = bp
+                            matched_y = getattr(best_bm, "dest_y", None)
+                            matched_by = "toc_entry"
+                            off = bp - (printed_page - 1)
+                            if -5 <= off <= 40:
+                                offset_votes[off] = offset_votes.get(off, 0) + 2
+
+                    # 2. If not matched via bookmarks, search candidate target pages for matching heading text
+                    if matched_page is None and 1 <= printed_page <= page_count + 30:
+                        base_p = printed_page - 1
+                        probe_offsets = sorted(offset_votes.keys(), key=lambda o: offset_votes[o], reverse=True)
+                        for extra_off in (0, 1, 2, -1, 3, 4, -2, 5):
+                            if extra_off not in probe_offsets:
+                                probe_offsets.append(extra_off)
+                        for off in probe_offsets:
+                            cand_p = base_p + off
+                            if cand_p == p_idx or not (0 <= cand_p < page_count):
+                                continue
+                            found_y = _find_heading_y_on_page(cand_p, t_norm, t_strip)
+                            if found_y is not None:
+                                matched_page = cand_p
+                                matched_y = found_y
+                                matched_by = "heading_text"
+                                offset_votes[off] = offset_votes.get(off, 0) + 1
+                                break
+
+                    prelim.append({
+                        "source_page": p_idx,
+                        "rect": bbox_tuple,
+                        "title": title,
+                        "title_norm": t_norm,
+                        "title_strip": t_strip,
+                        "printed_page": printed_page,
+                        "target_page": matched_page,
+                        "dest_y": matched_y,
+                        "matched_by": matched_by,
+                    })
+
+                consensus_offset = 0
+                if offset_votes:
+                    consensus_offset = max(offset_votes.items(), key=lambda kv: (kv[1], -abs(kv[0])))[0]
+
+                for item in prelim:
+                    t_page = item["target_page"]
+                    dest_y = item["dest_y"]
+                    matched_by = item["matched_by"]
+                    if t_page is None:
+                        cand_p = (item["printed_page"] - 1) + consensus_offset
+                        if 0 <= cand_p < page_count and cand_p != p_idx:
+                            t_page = cand_p
+                            matched_by = "offset_page" if consensus_offset != 0 else "direct_page"
+                            dest_y = _find_heading_y_on_page(t_page, item["title_norm"], item["title_strip"])
+                    if t_page is None or not (0 <= t_page < page_count) or t_page == p_idx:
+                        continue
+                    results.append({
+                        "source_page": p_idx,
+                        "rect": item["rect"],
+                        "title": item["title"],
+                        "printed_page": item["printed_page"],
+                        "target_page": int(t_page),
+                        "dest_y": dest_y,
+                        "matched_by": matched_by or "direct_page",
+                    })
+
+    return results
+
+
+def embed_inpage_toc_links(
+    doc,
+    link_specs: List[Dict[str, Any]],
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """Insert standard PDF LINK_GOTO annotations for detected in-page TOC rows.
+
+    Returns `(inserted_count, inserted_records)` where each record contains
+    `{"source_page": int, "xref": int}` so Undo can remove only the links added here.
+    """
+    if not doc or getattr(doc, "is_closed", False) or not link_specs:
+        return 0, []
+
+    try:
+        page_count = len(doc)
+    except Exception:
+        return 0, []
+
+    by_page: Dict[int, List[Dict[str, Any]]] = {}
+    for spec in link_specs:
+        if not isinstance(spec, dict):
+            continue
+        sp = spec.get("source_page")
+        tp = spec.get("target_page")
+        rect = spec.get("rect")
+        if sp is None or tp is None or not rect or len(rect) != 4:
+            continue
+        sp_i, tp_i = int(sp), int(tp)
+        if not (0 <= sp_i < page_count and 0 <= tp_i < page_count) or sp_i == tp_i:
+            continue
+        by_page.setdefault(sp_i, []).append(spec)
+
+    if not by_page:
+        return 0, []
+
+    inserted_records: List[Dict[str, Any]] = []
+    with get_doc_lock(doc):
+        for sp_i, specs in by_page.items():
+            try:
+                page = doc[sp_i]
+                before_links = list(page.get_links() or [])
+                before_xrefs = {int(l["xref"]) for l in before_links if l.get("xref") is not None}
+                existing_rects = [
+                    (float(l["from"].x0), float(l["from"].y0), float(l["from"].x1), float(l["from"].y1))
+                    for l in before_links
+                    if l.get("kind") in (fitz.LINK_GOTO, fitz.LINK_NAMED) and l.get("from") is not None
+                ]
+
+                added_any = False
+                for spec in specs:
+                    rx0, ry0, rx1, ry1 = [float(v) for v in spec["rect"]]
+                    row_rect = (min(rx0, rx1), min(ry0, ry1), max(rx0, rx1), max(ry0, ry1))
+                    if _rect_overlaps_existing_links(row_rect, existing_rects):
+                        continue
+                    link_dict: Dict[str, Any] = {
+                        "kind": fitz.LINK_GOTO,
+                        "from": fitz.Rect(*row_rect),
+                        "page": int(spec["target_page"]),
+                    }
+                    if spec.get("dest_y") is not None:
+                        link_dict["to"] = fitz.Point(0.0, max(0.0, float(spec["dest_y"])))
+                    page.insert_link(link_dict)
+                    existing_rects.append(row_rect)
+                    added_any = True
+
+                if added_any:
+                    page = doc.reload_page(page)
+                    after_links = list(page.get_links() or [])
+                    for lnk in after_links:
+                        xr = lnk.get("xref")
+                        if xr is not None and int(xr) not in before_xrefs:
+                            inserted_records.append({"source_page": sp_i, "xref": int(xr)})
+            except Exception as exc:
+                print(f"Warning: failed to embed in-page TOC links on page {sp_i}: {exc}")
+
+    return len(inserted_records), inserted_records
+
+
+def remove_inpage_toc_links(
+    doc,
+    inserted_records: List[Dict[str, Any]],
+) -> int:
+    """Remove previously embedded in-page TOC LINK_GOTO annotations by `(source_page, xref)`."""
+    if not doc or getattr(doc, "is_closed", False) or not inserted_records:
+        return 0
+    try:
+        page_count = len(doc)
+    except Exception:
+        return 0
+
+    xrefs_by_page: Dict[int, Set[int]] = {}
+    for rec in inserted_records:
+        if not isinstance(rec, dict):
+            continue
+        sp = rec.get("source_page")
+        xr = rec.get("xref")
+        if sp is None or xr is None:
+            continue
+        sp_i = int(sp)
+        if 0 <= sp_i < page_count:
+            xrefs_by_page.setdefault(sp_i, set()).add(int(xr))
+
+    removed = 0
+    with get_doc_lock(doc):
+        for sp_i, target_xrefs in xrefs_by_page.items():
+            try:
+                page = doc[sp_i]
+                page_links = list(page.get_links() or [])
+                did_delete = False
+                for lnk in page_links:
+                    xr = lnk.get("xref")
+                    if xr is not None and int(xr) in target_xrefs:
+                        page.delete_link(lnk)
+                        removed += 1
+                        did_delete = True
+                if did_delete:
+                    doc.reload_page(page)
+            except Exception as exc:
+                print(f"Warning: failed to remove embedded in-page TOC links on page {sp_i}: {exc}")
+    return removed
+
+
 def __getattr__(name: str):
     """Lazily resolve export conversion modules on demand."""
     if name in ("anyconvert", "ConversionMode"):

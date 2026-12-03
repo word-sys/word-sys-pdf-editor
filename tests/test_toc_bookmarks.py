@@ -1277,5 +1277,184 @@ class TestInternalPdfLinksAndNavHistory(unittest.TestCase):
                 win.destroy()
 
 
+class TestSmartInPageTocLinkingAndEmbedding(unittest.TestCase):
+    """Verify visual in-page TOC link detection, front-matter offset resolution, live clicking, and embedding."""
+
+    def _build_plain_text_toc_doc(self) -> fitz.Document:
+        """Build a 7-page PDF with cover (p0), unlinked visual TOC (p1), and numbered content pages (p2..p6)."""
+        doc = fitz.open()
+        # Page 0: Cover page (front matter -> printed page 1 starts at 0-based page 2, offset = +2)
+        cover = doc.new_page(width=595, height=842)
+        cover.insert_text((100, 300), "Cloud Migration Technical Report", fontsize=22, fontname="hebo")
+
+        # Page 1: Visual plain-text Table of Contents with zero native link annotations
+        toc_page = doc.new_page(width=595, height=842)
+        toc_page.insert_text((50, 70), "İÇİNDEKİLER", fontsize=16, fontname="hebo")
+        toc_page.insert_text((50, 115), "1. Giris...................................................1", fontsize=11, fontname="helv")
+        toc_page.insert_text((65, 140), "1.1. Amac................................................2", fontsize=11, fontname="helv")
+        toc_page.insert_text((50, 165), "2. Mevcut Durum", fontsize=11, fontname="helv")
+        toc_page.insert_text((515, 165), "2", fontsize=11, fontname="helv")
+        toc_page.insert_text((50, 190), "KAYNAKCA..................................................5", fontsize=11, fontname="helv")
+
+        # Pages 2..6 (printed pages 1..5)
+        content_specs = [
+            (2, [(90, "1. Giris")]),
+            (3, [(85, "1.1. Amac"), (260, "2. Mevcut Durum")]),
+            (4, [(90, "3. Bulut Hizmet Modelleri")]),
+            (5, [(90, "4. Maliyet Analizi")]),
+            (6, [(110, "KAYNAKCA")]),
+        ]
+        for _p_idx, headings in content_specs:
+            p = doc.new_page(width=595, height=842)
+            for y_pos, h_txt in headings:
+                p.insert_text((50, y_pos), h_txt, fontsize=15, fontname="hebo")
+            p.insert_text((50, 420), "Body content paragraph for this section.", fontsize=10, fontname="helv")
+
+        raw = doc.tobytes()
+        doc.close()
+        return fitz.open(stream=raw, filetype="pdf")
+
+    def test_all_seven_languages_have_inpage_toc_linking_strings(self):
+        """All 7 locales provide localized strings and matching placeholders for in-page TOC linking."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "toc_link_inpage_btn",
+            "toc_link_inpage_tip",
+            "toc_link_inpage_dialog_title",
+            "toc_link_inpage_apply_btn",
+            "toc_link_inpage_none_found",
+            "toc_link_inpage_selected_count",
+            "toc_link_inpage_route_fmt",
+            "toc_link_inpage_success",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing '{key}' in locale '{lang}'",
+                )
+            self.assertEqual(table["toc_link_inpage_selected_count"].count("{}"), 2)
+            self.assertEqual(table["toc_link_inpage_route_fmt"].count("{}"), 2)
+            self.assertEqual(table["toc_link_inpage_success"].count("{}"), 1)
+
+    def test_detect_inpage_toc_links_resolves_front_matter_offset_and_skips_existing_links(self):
+        """detect_inpage_toc_links resolves front-matter offsets automatically and skips already-linked rows."""
+        doc = self._build_plain_text_toc_doc()
+        try:
+            detected = pdf_handler.detect_inpage_toc_links(doc)
+            self.assertEqual(len(detected), 4)
+            by_title = {item["title"]: item for item in detected}
+            self.assertEqual(by_title["1. Giris"]["source_page"], 1)
+            self.assertEqual(by_title["1. Giris"]["target_page"], 2)
+            self.assertIsNotNone(by_title["1. Giris"]["dest_y"])
+
+            self.assertEqual(by_title["1.1. Amac"]["target_page"], 3)
+            self.assertEqual(by_title["2. Mevcut Durum"]["target_page"], 3)
+            self.assertGreater(by_title["2. Mevcut Durum"]["dest_y"], by_title["1.1. Amac"]["dest_y"])
+            self.assertEqual(by_title["KAYNAKCA"]["target_page"], 6)
+
+            # Embed 1 native link over the first row -> subsequent detection returns only the remaining 3 rows
+            inserted, _recs = pdf_handler.embed_inpage_toc_links(doc, [by_title["1. Giris"]])
+            self.assertEqual(inserted, 1)
+            remaining = pdf_handler.detect_inpage_toc_links(doc)
+            self.assertEqual(len(remaining), 3)
+            self.assertNotIn("1. Giris", {item["title"] for item in remaining})
+        finally:
+            doc.close()
+
+    def test_live_clickable_virtual_toc_and_undoable_embedding_dialog_roundtrip(self):
+        """Plain-text TOC rows click-to-jump immediately, and LinkInPageTocDialog embeds undoable persistent PDF links."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.toc_sidebar import LinkInPageTocDialog
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        doc = self._build_plain_text_toc_doc()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_smart_inpage_toc")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win._switch_active_page(1)
+
+                # 1. Even with ZERO native PDF links on page 1, hovering/clicking the "1.1. Amac" line works live
+                self.assertEqual(len(doc[1].get_links()), 0)
+                detected = pdf_handler.detect_inpage_toc_links(doc, pages=[1])
+                amac_spec = next(s for s in detected if s["title"] == "1.1. Amac")
+                cx = (amac_spec["rect"][0] + amac_spec["rect"][2]) * 0.5
+                cy = (amac_spec["rect"][1] + amac_spec["rect"][3]) * 0.5
+
+                vlink = win._get_link_at_pos(1, cx, cy)
+                self.assertIsNotNone(vlink)
+                self.assertEqual(vlink["kind"], "goto")
+                self.assertTrue(vlink.get("virtual_toc_link"))
+                self.assertEqual(vlink["target_page"], 3)
+                self.assertIn("4", vlink["tooltip"])
+                self.assertIn("1.1. Amac", vlink["tooltip"])
+
+                # Clicking jumps to page 3, and Alt+Left (navigate_back) returns to TOC page 1
+                self.assertTrue(win._activate_link(vlink))
+                self.assertEqual(win.current_page_index, 3)
+                self.assertTrue(win.navigate_back())
+                self.assertEqual(win.current_page_index, 1)
+
+                # 2. Open LinkInPageTocDialog (modern Adw.Window), uncheck 1 row, and embed 3 persistent PDF links
+                sb = win.toc_sidebar
+                dlg = sb.open_link_inpage_toc_dialog(present=False)
+                self.assertIsInstance(dlg, LinkInPageTocDialog)
+                self.assertIsInstance(dlg, Adw.Window)
+                self.assertEqual(dlg.preview_stack.get_visible_child_name(), "list")
+                self.assertEqual(len(dlg.get_checked_specs()), 4)
+
+                dlg._row_checks[3][0].set_active(False)
+                self.assertEqual(len(dlg.get_checked_specs()), 3)
+                dlg._submit()
+                dlg.destroy()
+
+                # 3. Native LINK_GOTO annotations are now embedded on page 1 and persist on save
+                embedded_links = doc[1].get_links()
+                self.assertEqual(len(embedded_links), 3)
+                self.assertTrue(all(l.get("kind") == fitz.LINK_GOTO for l in embedded_links))
+                self.assertTrue(sess.is_modified)
+
+                saved_bytes = doc.tobytes()
+                reopened = fitz.open(stream=saved_bytes, filetype="pdf")
+                try:
+                    reopened_links = reopened[1].get_links()
+                    self.assertEqual(len(reopened_links), 3)
+                    self.assertEqual(sorted(l.get("page") for l in reopened_links), [2, 3, 3])
+                finally:
+                    reopened.close()
+
+                # 4. Undo cleanly removes all 3 embedded links; Redo re-embeds them
+                win.undo_manager.undo()
+                self.assertEqual(len(doc[1].get_links()), 0)
+                self.assertFalse(sess.is_modified)
+
+                win.undo_manager.redo()
+                self.assertEqual(len(doc[1].get_links()), 3)
+                self.assertTrue(sess.is_modified)
+            finally:
+                win.doc = None
+                if sess.doc is not None:
+                    sess.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

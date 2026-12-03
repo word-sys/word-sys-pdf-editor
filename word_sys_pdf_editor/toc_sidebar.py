@@ -740,6 +740,192 @@ class AutoGenerateTocDialog(Adw.Window):
         self.close()
 
 
+class LinkInPageTocDialog(Adw.Window):
+    """Modern Libadwaita preview dialog for embedding clickable LINK_GOTO annotations on visual TOC rows."""
+
+    def __init__(
+        self,
+        parent_window,
+        doc,
+        toc_entries: Optional[List[TocEntry]] = None,
+        on_apply: Optional[Callable[[List[dict]], None]] = None,
+    ):
+        super().__init__()
+        title_str = _("toc_link_inpage_dialog_title")
+        self.set_title(title_str)
+        self.set_modal(True)
+        self.set_resizable(True)
+        if parent_window is not None and isinstance(parent_window, Gtk.Window):
+            self.set_transient_for(parent_window)
+        self.set_default_size(520, 500)
+
+        self._doc = doc
+        self._toc_entries = list(toc_entries) if toc_entries else None
+        self._on_apply = on_apply
+        self._candidates: List[dict] = []
+        self._row_checks: List[Tuple[Gtk.CheckButton, dict]] = []
+
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.set_content(main_box)
+
+        header = Adw.HeaderBar()
+        header.set_show_start_title_buttons(False)
+        header.set_show_end_title_buttons(False)
+        header.set_title_widget(Adw.WindowTitle(title=title_str, subtitle=""))
+
+        self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        self.cancel_btn.connect("clicked", lambda _b: self.close())
+        header.pack_start(self.cancel_btn)
+
+        self.apply_btn = Gtk.Button(label=_("toc_link_inpage_apply_btn"))
+        self.apply_btn.add_css_class("suggested-action")
+        self.apply_btn.connect("clicked", lambda _b: self._submit())
+        header.pack_end(self.apply_btn)
+        main_box.append(header)
+
+        clamp = Adw.Clamp(maximum_size=540)
+        clamp.set_vexpand(True)
+        clamp.set_margin_top(14)
+        clamp.set_margin_bottom(16)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+        main_box.append(clamp)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer.set_vexpand(True)
+        clamp.set_child(outer)
+
+        sel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.select_all_btn = Gtk.Button(label=_("toc_auto_select_all"))
+        self.select_all_btn.add_css_class("flat")
+        self.select_all_btn.connect("clicked", lambda _b: self.set_all_checked(True))
+        sel_row.append(self.select_all_btn)
+
+        self.deselect_all_btn = Gtk.Button(label=_("toc_auto_deselect_all"))
+        self.deselect_all_btn.add_css_class("flat")
+        self.deselect_all_btn.connect("clicked", lambda _b: self.set_all_checked(False))
+        sel_row.append(self.deselect_all_btn)
+
+        self.selected_count_label = Gtk.Label(label="", xalign=1.0, hexpand=True)
+        self.selected_count_label.add_css_class("dim-label")
+        self.selected_count_label.add_css_class("caption")
+        sel_row.append(self.selected_count_label)
+        outer.append(sel_row)
+
+        self.preview_list = Gtk.ListBox()
+        self.preview_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.preview_list.add_css_class("boxed-list")
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_min_content_height(240)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_child(self.preview_list)
+
+        self.empty_label = Gtk.Label(
+            label=_("toc_link_inpage_none_found"),
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+            valign=Gtk.Align.CENTER,
+        )
+        self.empty_label.add_css_class("dim-label")
+
+        self.preview_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self.preview_stack.add_named(self.empty_label, "empty")
+        self.preview_stack.add_named(scrolled, "list")
+        outer.append(self.preview_stack)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.refresh_candidates()
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _clear_preview_list(self):
+        child = self.preview_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.preview_list.remove(child)
+            child = nxt
+        self._row_checks.clear()
+
+    def refresh_candidates(self):
+        """Scan document for unlinked visual TOC lines and populate the preview checklist."""
+        self._clear_preview_list()
+        self._candidates = pdf_handler.detect_inpage_toc_links(self._doc, toc_entries=self._toc_entries)
+
+        if not self._candidates:
+            self.preview_stack.set_visible_child_name("empty")
+            self.select_all_btn.set_sensitive(False)
+            self.deselect_all_btn.set_sensitive(False)
+            self._update_selected_count()
+            return
+
+        self.select_all_btn.set_sensitive(True)
+        self.deselect_all_btn.set_sensitive(True)
+
+        for spec in self._candidates:
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row_box.set_margin_top(5)
+            row_box.set_margin_bottom(5)
+            row_box.set_margin_start(10)
+            row_box.set_margin_end(10)
+
+            chk = Gtk.CheckButton()
+            chk.set_active(True)
+            chk.connect("toggled", lambda _c: self._update_selected_count())
+            row_box.append(chk)
+
+            title_lbl = Gtk.Label(label=str(spec.get("title", "")), xalign=0.0, hexpand=True)
+            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            title_lbl.set_tooltip_text(str(spec.get("title", "")))
+            row_box.append(title_lbl)
+
+            route_txt = _("toc_link_inpage_route_fmt").format(
+                int(spec["source_page"]) + 1,
+                int(spec["target_page"]) + 1,
+            )
+            route_lbl = Gtk.Label(label=route_txt, xalign=1.0)
+            route_lbl.add_css_class("dim-label")
+            route_lbl.add_css_class("caption")
+            row_box.append(route_lbl)
+
+            self.preview_list.append(row_box)
+            self._row_checks.append((chk, spec))
+
+        self.preview_stack.set_visible_child_name("list")
+        self._update_selected_count()
+
+    def set_all_checked(self, checked: bool):
+        val = bool(checked)
+        for chk, _spec in self._row_checks:
+            if chk.get_active() != val:
+                chk.set_active(val)
+        self._update_selected_count()
+
+    def get_checked_specs(self) -> List[dict]:
+        return [dict(spec) for chk, spec in self._row_checks if chk.get_active()]
+
+    def _update_selected_count(self):
+        total = len(self._row_checks)
+        selected = sum(1 for chk, _s in self._row_checks if chk.get_active())
+        self.selected_count_label.set_text(_("toc_link_inpage_selected_count").format(selected, total))
+        self.apply_btn.set_sensitive(selected > 0)
+
+    def _submit(self):
+        chosen = self.get_checked_specs()
+        if not chosen:
+            return
+        if callable(self._on_apply):
+            self._on_apply(chosen)
+        self.close()
+
+
 class TocRowItem(GObject.Object):
     """List model item backing a single visible row in TocSidebar."""
 
@@ -870,6 +1056,12 @@ class TocSidebar(Gtk.Box):
         self.auto_generate_toc_btn.set_tooltip_text(_("toc_auto_generate_tip"))
         self.auto_generate_toc_btn.connect("clicked", lambda _b: self.open_auto_generate_dialog())
         self.editor_toolbar_slot.append(self.auto_generate_toc_btn)
+
+        self.link_inpage_toc_btn = Gtk.Button.new_from_icon_name("insert-link-symbolic")
+        self.link_inpage_toc_btn.add_css_class("flat")
+        self.link_inpage_toc_btn.set_tooltip_text(_("toc_link_inpage_tip"))
+        self.link_inpage_toc_btn.connect("clicked", lambda _b: self.open_link_inpage_toc_dialog())
+        self.editor_toolbar_slot.append(self.link_inpage_toc_btn)
 
         self.append(self.editor_toolbar_slot)
 
@@ -1290,6 +1482,8 @@ class TocSidebar(Gtk.Box):
 
         self.add_bookmark_btn.set_sensitive(has_doc)
         self.auto_generate_toc_btn.set_sensitive(has_doc)
+        if hasattr(self, "link_inpage_toc_btn") and self.link_inpage_toc_btn is not None:
+            self.link_inpage_toc_btn.set_sensitive(has_doc)
         self.empty_auto_generate_btn.set_sensitive(has_doc)
         self.empty_auto_generate_btn.set_visible(has_doc and len(self._entries) == 0)
         self.edit_bookmark_btn.set_sensitive(has_sel)
@@ -1556,6 +1750,43 @@ class TocSidebar(Gtk.Box):
             select_entry_id=detected[0].entry_id if detected else None,
         )
         return normalized
+
+    def open_link_inpage_toc_dialog(self, present: bool = True) -> Optional[LinkInPageTocDialog]:
+        """Open the Link In-Page TOC preview dialog to embed clickable PDF LINK_GOTO annotations."""
+        if not self._has_open_doc():
+            return None
+        doc = getattr(self.editor_window, "doc", None)
+
+        def _on_apply(chosen_specs: List[dict]):
+            win = self.editor_window
+            if win is not None and hasattr(win, "apply_inpage_toc_links"):
+                win.apply_inpage_toc_links(chosen_specs, description="Link In-Page TOC")
+            elif doc is not None:
+                pdf_handler.embed_inpage_toc_links(doc, chosen_specs)
+
+        dlg = LinkInPageTocDialog(
+            parent_window=self.editor_window,
+            doc=doc,
+            toc_entries=list(self._entries) if self._entries else None,
+            on_apply=_on_apply,
+        )
+        if present:
+            dlg.present()
+        return dlg
+
+    def link_inpage_toc(self) -> int:
+        """Detect unlinked visual in-page TOC rows and embed clickable PDF links via Undoable command."""
+        if not self._has_open_doc():
+            return 0
+        doc = getattr(self.editor_window, "doc", None)
+        specs = pdf_handler.detect_inpage_toc_links(doc, toc_entries=list(self._entries) if self._entries else None)
+        if not specs:
+            return 0
+        win = self.editor_window
+        if win is not None and hasattr(win, "apply_inpage_toc_links"):
+            return int(win.apply_inpage_toc_links(specs, description="Link In-Page TOC"))
+        count, _records = pdf_handler.embed_inpage_toc_links(doc, specs)
+        return int(count)
 
     # -----------------------------------------------------------------------
     # Navigation, collapse, filter, and active-section synchronization
