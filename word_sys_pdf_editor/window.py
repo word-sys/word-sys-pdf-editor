@@ -55,6 +55,7 @@ from .stamp_manager import (
 )
 from .search_engine import DocumentSearchEngine, SearchMatch
 from .search_results_sidebar import SearchResultsSidebar
+from .toc_sidebar import TocSidebar
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 
@@ -2776,31 +2777,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         pages_stack_page.set_icon_name("view-grid-symbolic")
 
-        # Panel 2: Bookmarks / TOC (mount slot for TocSidebar in Phase 4)
+        # Panel 2: Bookmarks / TOC (hierarchical tree viewer)
         self.left_sidebar_bookmarks_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
         self.bookmarks_header_label = Gtk.Label(label=_("sidebar_tab_bookmarks"), xalign=0.0)
         self.bookmarks_header_label.add_css_class('title-4')
         self.left_sidebar_bookmarks_panel.append(self.bookmarks_header_label)
 
         self.bookmarks_panel_container = Adw.Bin(vexpand=True, hexpand=True)
-        bookmarks_placeholder_box = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=8,
-            valign=Gtk.Align.CENTER,
-            margin_start=8,
-            margin_end=8,
-            margin_top=12,
-            margin_bottom=12,
-        )
-        self.bookmarks_placeholder_label = Gtk.Label(
-            label=_("sidebar_bookmarks_empty"),
-            wrap=True,
-            justify=Gtk.Justification.CENTER,
-        )
-        self.bookmarks_placeholder_label.add_css_class("dim-label")
-        bookmarks_placeholder_box.append(self.bookmarks_placeholder_label)
-        self.bookmarks_panel_container.set_child(bookmarks_placeholder_box)
         self.left_sidebar_bookmarks_panel.append(self.bookmarks_panel_container)
+
+        self.set_bookmarks_panel_widget(TocSidebar(editor_window=self))
 
         bookmarks_stack_page = self.left_sidebar_stack.add_titled(
             self.left_sidebar_bookmarks_panel, "bookmarks", _("sidebar_tab_bookmarks")
@@ -5991,6 +5977,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.set_content_height(self.current_pdf_page_height)
 
         self._sync_thumbnail_selection()
+        toc_sb = getattr(self, 'toc_sidebar', None)
+        if toc_sb is not None and hasattr(toc_sb, 'sync_active_page'):
+            toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
         self._create_form_field_overlays()
@@ -6159,6 +6148,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             GLib.idle_add(_reset_single_page_scroll)
 
         self._sync_thumbnail_selection()
+        toc_sb = getattr(self, 'toc_sidebar', None)
+        if toc_sb is not None and hasattr(toc_sb, 'sync_active_page'):
+            toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
         self._create_form_field_overlays()
@@ -21093,6 +21085,84 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if um is not None and hasattr(um, "add_command"):
                 um.add_command(cmd)
         return bool(ok)
+
+    def jump_to_toc_entry(self, entry) -> bool:
+        """Navigate smoothly to a TocEntry's (page_number, dest_y) destination and sync active TOC highlight."""
+        if entry is None or not self.doc or getattr(self.doc, "is_closed", False):
+            return False
+        page_count = pdf_handler.get_page_count(self.doc)
+        if page_count <= 0:
+            return False
+
+        target_page = max(0, min(page_count - 1, int(getattr(entry, "page_number", 0))))
+        dest_y = getattr(entry, "dest_y", None)
+
+        if dest_y is None:
+            if getattr(self, "continuous_scroll", False):
+                self.scroll_to_page(target_page, smooth=True)
+            else:
+                self._load_page(target_page)
+        else:
+            try:
+                _vis_x, vis_y = self._unrotated_to_visual_page_coords(0.0, float(dest_y), page_index=target_page)
+            except Exception:
+                vis_y = float(dest_y)
+            vis_y = max(0.0, float(vis_y))
+
+            if getattr(self, "continuous_scroll", False):
+                if (
+                    not hasattr(self, "continuous_page_offsets")
+                    or len(getattr(self, "continuous_page_offsets", [])) != page_count
+                ):
+                    self._recompute_continuous_layout()
+                py = self.continuous_page_offsets[target_page][1]
+                target_y = max(0.0, py + vis_y * self.zoom_level)
+
+                if getattr(self, "_scroll_anim_id", None) is not None:
+                    try:
+                        GLib.source_remove(self._scroll_anim_id)
+                    except Exception:
+                        pass
+                    self._scroll_anim_id = None
+
+                self._switch_active_page(target_page)
+                v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, "pdf_scroll") and self.pdf_scroll else None
+                if v_adj is not None:
+                    self._is_programmatic_scrolling = True
+                    try:
+                        max_v = max(0.0, v_adj.get_upper() - v_adj.get_page_size())
+                        v_adj.set_value(min(target_y, max_v) if max_v > 0 else target_y)
+                    finally:
+                        self._is_programmatic_scrolling = False
+            else:
+                self._load_page(target_page, preserve_scroll=True)
+                target_y = max(0.0, vis_y * self.zoom_level)
+                win_ref = weakref.ref(self)
+
+                def _apply_dest_y(y_val=target_y):
+                    w = win_ref()
+                    if w is None or getattr(w, "_is_closing", False) or getattr(w, "_is_closed", False):
+                        return False
+                    v_adj = w.pdf_scroll.get_vadjustment() if hasattr(w, "pdf_scroll") and w.pdf_scroll else None
+                    if v_adj is not None:
+                        w._is_programmatic_scrolling = True
+                        try:
+                            max_v = max(0.0, v_adj.get_upper() - v_adj.get_page_size())
+                            v_adj.set_value(min(y_val, max_v) if max_v > 0 else y_val)
+                        finally:
+                            w._is_programmatic_scrolling = False
+                    if hasattr(w, "pdf_view") and w.pdf_view:
+                        w.pdf_view.queue_draw()
+                    return False
+
+                GLib.idle_add(_apply_dest_y)
+
+        toc_sb = getattr(self, "toc_sidebar", None)
+        if toc_sb is not None and hasattr(toc_sb, "sync_active_page"):
+            toc_sb.sync_active_page(target_page, preferred_entry_id=getattr(entry, "entry_id", None))
+        if hasattr(self, "pdf_view") and self.pdf_view:
+            self.pdf_view.queue_draw()
+        return True
 
     def toggle_annotations_sidebar(self, visible: Optional[bool] = None):
         """Toggle or explicitly set visibility of the annotations sidebar."""

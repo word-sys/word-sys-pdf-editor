@@ -319,7 +319,7 @@ class TestCollapsibleLeftSidebarWindow(unittest.TestCase):
                 win._on_search_query_changed(win.search_entry, immediate=True)
 
                 self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
-                self.assertIn("2", win.bookmarks_placeholder_label.get_text())
+                self.assertEqual(win.toc_sidebar.get_entry_count(), 2)
                 self.assertEqual(len(win.search_engine.matches), 2)
 
                 # Switch to Session B -> defaults to 'pages', search bar closes, bookmarks shows empty state
@@ -327,7 +327,8 @@ class TestCollapsibleLeftSidebarWindow(unittest.TestCase):
                 self.assertEqual(win.get_left_sidebar_tab(), "pages")
                 self.assertFalse(win.search_bar.get_search_mode())
                 self.assertEqual(len(win.search_engine.matches), 0)
-                self.assertEqual(win.bookmarks_placeholder_label.get_text(), i18n._("sidebar_bookmarks_empty"))
+                self.assertEqual(win.toc_sidebar.get_entry_count(), 0)
+                self.assertEqual(win.toc_sidebar.empty_label.get_text(), i18n._("sidebar_bookmarks_empty"))
 
                 # Set Session B to 'search' tab
                 win.set_left_sidebar_tab("search")
@@ -336,7 +337,7 @@ class TestCollapsibleLeftSidebarWindow(unittest.TestCase):
                 # Switch back to Session A -> restores 'bookmarks' tab, 2 bookmarks, and active 'Alpha' search!
                 win.set_active_session(sess_a)
                 self.assertEqual(win.get_left_sidebar_tab(), "bookmarks")
-                self.assertIn("2", win.bookmarks_placeholder_label.get_text())
+                self.assertEqual(win.toc_sidebar.get_entry_count(), 2)
                 self.assertTrue(win.search_bar.get_search_mode())
                 self.assertEqual(win.search_entry.get_text(), "Alpha")
                 self.assertEqual(len(win.search_engine.matches), 2)

@@ -231,5 +231,222 @@ class TestEditTocCommandAndWindowPersistence(unittest.TestCase):
                 win.destroy()
 
 
+class TestTocSidebarViewerAndActiveSync(unittest.TestCase):
+    """Verify TocSidebar hierarchical tree, collapse/expand, quick filter, click-to-jump, and active section sync."""
+
+    def test_toc_tree_meta_collapse_and_accent_insensitive_filtering(self):
+        """Pure TOC tree helpers handle multi-level collapse, ancestor-preserving filter, and active page resolution."""
+        from word_sys_pdf_editor.toc_sidebar import (
+            build_toc_tree_meta,
+            compute_visible_toc_indices,
+            find_active_toc_entry_index,
+        )
+
+        entries = [
+            TocEntry(level=1, title="Chapter 1", page_number=1, entry_id="c1"),
+            TocEntry(level=2, title="Section 1.1", page_number=1, entry_id="s11"),
+            TocEntry(level=3, title="Deep Topic", page_number=2, entry_id="d111"),
+            TocEntry(level=2, title="Section 1.2", page_number=3, entry_id="s12"),
+            TocEntry(level=1, title="Chapter 2", page_number=5, entry_id="c2"),
+            TocEntry(level=2, title="Résumé", page_number=6, entry_id="r21"),
+        ]
+
+        parent_of, has_children, subtree_end = build_toc_tree_meta(entries)
+        self.assertEqual(parent_of, [-1, 0, 1, 0, -1, 4])
+        self.assertEqual(has_children, [True, True, False, False, True, False])
+        self.assertEqual(subtree_end, [4, 3, 3, 4, 6, 6])
+
+        # Collapsing Chapter 1 hides its 3 descendants
+        vis_collapsed = compute_visible_toc_indices(entries, {"c1"})
+        self.assertEqual(vis_collapsed, [0, 4, 5])
+
+        # Accent-insensitive filter reveals matching child + its parent even if collapsed
+        vis_filtered = compute_visible_toc_indices(entries, {"c1", "c2"}, filter_query="resume")
+        self.assertEqual(vis_filtered, [4, 5])
+
+        # Active section resolution across pages
+        self.assertEqual(find_active_toc_entry_index(entries, 0), -1)  # before first bookmark on page 1
+        self.assertEqual(find_active_toc_entry_index(entries, 1), 0)  # first bookmark on page 1
+        self.assertEqual(find_active_toc_entry_index(entries, 1, preferred_entry_id="s11"), 1)
+        self.assertEqual(find_active_toc_entry_index(entries, 4), 3)  # between p.3 (s12) and p.5 (c2)
+        self.assertEqual(find_active_toc_entry_index(entries, 8), 5)  # past last bookmark
+
+    def test_all_seven_languages_have_toc_viewer_strings(self):
+        """All 7 locales provide non-empty strings for TocSidebar filter and tree actions."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "toc_filter_placeholder",
+            "toc_filter_no_matches",
+            "toc_expand_all_tip",
+            "toc_collapse_all_tip",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing translation for '{key}' in locale '{lang}'",
+                )
+
+    def test_toc_sidebar_hierarchy_collapse_filter_jump_and_active_section_sync(self):
+        """TocSidebar mounts in Bookmarks tab, collapses/filters hierarchy, jumps to (page, dest_y), and syncs on scroll."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.toc_sidebar import TocSidebar
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_toc_sidebar_viewer")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            doc = fitz.open()
+            for idx in range(6):
+                p = doc.new_page(width=595, height=842)
+                p.insert_text((50, 80), f"Page {idx + 1}", fontsize=14)
+            entries = [
+                TocEntry(level=1, title="Chapter 1", page_number=0, dest_y=None, entry_id="ch1"),
+                TocEntry(level=2, title="Section 1.1", page_number=1, dest_y=120.0, entry_id="sec11"),
+                TocEntry(level=3, title="Deep Topic", page_number=2, dest_y=180.0, entry_id="deep"),
+                TocEntry(level=1, title="Chapter 2", page_number=3, dest_y=None, entry_id="ch2"),
+                TocEntry(level=2, title="Section 2.1", page_number=4, dest_y=260.0, entry_id="sec21"),
+            ]
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            sess.toc_entries = [e.clone() for e in entries]
+            sess.toc_modified = True
+            try:
+                self.assertIsInstance(win.toc_sidebar, TocSidebar)
+                win.set_active_session(sess)
+                win.set_left_sidebar_tab("bookmarks")
+
+                sb = win.toc_sidebar
+                self.assertEqual(sb.content_stack.get_visible_child_name(), "tree")
+                self.assertEqual(sb.get_entry_count(), 5)
+                self.assertEqual(sb.get_visible_row_count(), 5)
+                self.assertEqual(sb.get_active_entry_id(), "ch1")
+
+                # Collapse Chapter 1 -> hides Section 1.1 and Deep Topic
+                now_exp = sb.toggle_expand("ch1")
+                self.assertFalse(now_exp)
+                self.assertEqual(sb.get_visible_row_count(), 3)
+
+                # Scrolling to page 1 (Section 1.1 inside collapsed Chapter 1) highlights visible ancestor Chapter 1
+                win._switch_active_page(1)
+                self.assertEqual(sb.get_active_entry_id(), "sec11")
+                self.assertEqual(sb.selection_model.get_selected(), 0)
+
+                # Expand all -> restores all 5 rows
+                sb.expand_all()
+                self.assertEqual(sb.get_visible_row_count(), 5)
+
+                # Collapse all -> leaves only 2 top-level roots
+                sb.collapse_all()
+                self.assertEqual(sb.get_visible_row_count(), 2)
+                sb.expand_all()
+
+                # Quick filter shows matching node + ancestors
+                sb.set_filter_query("deep")
+                self.assertEqual(sb.get_visible_row_count(), 3)
+                visible_ids = [sb.list_store.get_item(i).entry_id for i in range(sb.get_visible_row_count())]
+                self.assertEqual(visible_ids, ["ch1", "sec11", "deep"])
+
+                # Non-matching filter shows empty state
+                sb.set_filter_query("zzzz_no_match")
+                self.assertEqual(sb.content_stack.get_visible_child_name(), "empty")
+
+                # Clear filter restores full tree
+                sb.set_filter_query("")
+                self.assertEqual(sb.content_stack.get_visible_child_name(), "tree")
+                self.assertEqual(sb.get_visible_row_count(), 5)
+
+                # Single-click on Section 2.1 (row 4, page 4, dest_y=260.0) jumps cleanly and syncs active section
+                jumped = sb.activate_row_at_position(4)
+                self.assertTrue(jumped)
+                self.assertEqual(win.current_page_index, 4)
+                self.assertEqual(sb.get_active_entry_id(), "sec21")
+                self.assertEqual(sb.selection_model.get_selected(), 4)
+
+                # Scrolling further to page 5 stays under Section 2.1; switching to page 0 highlights Chapter 1
+                win._switch_active_page(5)
+                self.assertEqual(sb.get_active_entry_id(), "sec21")
+                win._switch_active_page(0)
+                self.assertEqual(sb.get_active_entry_id(), "ch1")
+                self.assertEqual(sb.selection_model.get_selected(), 0)
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+    def test_toc_sidebar_preserves_per_session_filter_and_collapse_state(self):
+        """Switching tabs keeps each document's TOC filter query and collapsed nodes isolated."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_toc_sidebar_sessions")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            doc_a = fitz.open()
+            doc_a.new_page(width=400, height=500)
+            doc_a.new_page(width=400, height=500)
+            sess_a = DocumentSession(doc=doc_a, pdf_path="/tmp/a.pdf", undo_manager=UndoManager(win))
+            sess_a.toc_entries = [
+                TocEntry(level=1, title="Alpha Root", page_number=0, entry_id="a1"),
+                TocEntry(level=2, title="Alpha Sub", page_number=1, entry_id="a2"),
+            ]
+            sess_a.toc_modified = True
+
+            doc_b = fitz.open()
+            doc_b.new_page(width=400, height=500)
+            sess_b = DocumentSession(doc=doc_b, pdf_path="/tmp/b.pdf", undo_manager=UndoManager(win))
+            sess_b.toc_entries = [
+                TocEntry(level=1, title="Beta Root", page_number=0, entry_id="b1"),
+            ]
+            sess_b.toc_modified = True
+
+            try:
+                win.set_active_session(sess_a)
+                win.toc_sidebar.set_filter_query("Sub")
+                self.assertEqual(win.toc_sidebar.get_visible_row_count(), 2)
+                self.assertEqual(sess_a.toc_filter_query, "Sub")
+
+                # Switch to Session B -> clean filter, 1 Beta row
+                win.set_active_session(sess_b)
+                self.assertEqual(win.toc_sidebar.filter_entry.get_text(), "")
+                self.assertEqual(win.toc_sidebar.get_visible_row_count(), 1)
+
+                # Switch back to Session A -> restores "Sub" filter cleanly
+                win.set_active_session(sess_a)
+                self.assertEqual(win.toc_sidebar.filter_entry.get_text(), "Sub")
+                self.assertEqual(win.toc_sidebar.get_visible_row_count(), 2)
+            finally:
+                win.doc = None
+                sess_a.close()
+                sess_b.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
