@@ -37,7 +37,7 @@ from .welcome_view import WelcomeView
 from .models import (
     PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke,
     DocumentSession, PageObjectsCache, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
-    StickyNoteObject, PatchObject, RedactionMark, measure_text_width, snapshot_object_state,
+    StickyNoteObject, PatchObject, RedactionMark, TocEntry, measure_text_width, snapshot_object_state,
     simplify_stroke_points
 )
 from .ui_components import (
@@ -894,6 +894,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.search_engine = DocumentSearchEngine()
         self._spatial_indices = {}
         self._cached_page_links = {}
+        self._cached_named_dests = {}
+        self._hovered_link = None
         self._last_pointer_motion_time = 0.0
         self.search_bar = None
         self.search_button = None
@@ -1329,6 +1331,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.temp_polygon_vertices = []
         self.temp_measurement_line = None
         self.temp_measurement_rect = None
+        self._hovered_link = None
 
         if session not in self.sessions:
             self.sessions.append(session)
@@ -3435,6 +3438,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         motion_controller = Gtk.EventControllerMotion.new()
         motion_controller.connect('motion', self._on_pointer_motion)
+        motion_controller.connect('leave', self._on_pointer_leave)
         self.pdf_view.add_controller(motion_controller)
 
         click_controller = Gtk.GestureClick.new()
@@ -3711,6 +3715,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
 
+        action_nav_back = Gio.SimpleAction.new('nav_back', None)
+        action_nav_back.connect('activate', lambda a, p: self.navigate_back())
+        action_nav_back.set_enabled(False)
+        self.add_action(action_nav_back)
+
+        action_nav_forward = Gio.SimpleAction.new('nav_forward', None)
+        action_nav_forward.connect('activate', lambda a, p: self.navigate_forward())
+        action_nav_forward.set_enabled(False)
+        self.add_action(action_nav_forward)
+
         action_find = Gio.SimpleAction.new('find', None)
         action_find.connect('activate', lambda a, p: self.toggle_search_bar())
         self.add_action(action_find)
@@ -3736,6 +3750,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
             app.set_accels_for_action("win.go_to_page", ["<Control>g"])
+            app.set_accels_for_action("win.nav_back", ["<Alt>Left"])
+            app.set_accels_for_action("win.nav_forward", ["<Alt>Right"])
             app.set_accels_for_action("win.rotate_page_cw", ["<Control><Shift>r"])
             app.set_accels_for_action("win.rotate_page_ccw", ["<Control><Shift>l"])
             app.set_accels_for_action("win.bring_to_front", ["<Control><Shift>bracketright"])
@@ -3850,6 +3866,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("undo").set_enabled(can_undo)
         if self.lookup_action("redo"):
             self.lookup_action("redo").set_enabled(can_redo)
+
+        self._update_nav_history_actions()
 
         self.print_button.set_sensitive(has_doc)
         if hasattr(self, 'search_button') and self.search_button:
@@ -8209,6 +8227,40 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.stroke()
                 cr.restore()
 
+        # Subtle hover highlight over active clickable PDF link (URI / LINK_GOTO / LINK_NAMED)
+        hovered_link = getattr(self, '_hovered_link', None)
+        if isinstance(hovered_link, dict) and hovered_link.get('page_index') == page_index:
+            h_rect = hovered_link.get('rect')
+            if isinstance(h_rect, (tuple, list)) and len(h_rect) == 4:
+                vx0, vy0, vx1, vy1 = h_rect
+                hl_x = page_offset_x + min(vx0, vx1) * self.zoom_level
+                hl_y = page_offset_y + min(vy0, vy1) * self.zoom_level
+                hl_w = abs(vx1 - vx0) * self.zoom_level
+                hl_h = abs(vy1 - vy0) * self.zoom_level
+                if hl_w > 1.0 and hl_h > 1.0:
+                    cr.save()
+                    style_ctx = area.get_style_context() if area is not None else None
+                    found_col, acc_rgba = style_ctx.lookup_color("accent_color") if style_ctx else (False, None)
+                    if not found_col or acc_rgba is None:
+                        r, g, b = 0.21, 0.52, 0.89
+                    else:
+                        r, g, b = acc_rgba.red, acc_rgba.green, acc_rgba.blue
+                    pad = 2.0
+                    rx, ry, rw, rh = hl_x - pad, hl_y - pad, hl_w + pad * 2.0, hl_h + pad * 2.0
+                    rad = min(3.0, rw * 0.2, rh * 0.2)
+                    cr.new_sub_path()
+                    cr.arc(rx + rw - rad, ry + rad, rad, -math.pi / 2.0, 0.0)
+                    cr.arc(rx + rw - rad, ry + rh - rad, rad, 0.0, math.pi / 2.0)
+                    cr.arc(rx + rad, ry + rh - rad, rad, math.pi / 2.0, math.pi)
+                    cr.arc(rx + rad, ry + rad, rad, math.pi, 3.0 * math.pi / 2.0)
+                    cr.close_path()
+                    cr.set_source_rgba(r, g, b, 0.14)
+                    cr.fill_preserve()
+                    cr.set_source_rgba(r, g, b, 0.55)
+                    cr.set_line_width(1.2)
+                    cr.stroke()
+                    cr.restore()
+
         # Search match highlights
         if getattr(self, 'search_engine', None) and self.search_engine.matches:
             matches_for_page = self.search_engine.get_matches_for_page(page_index)
@@ -8401,20 +8453,31 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         return p1.x - p0.x, p1.y - p0.y
 
     def _invalidate_spatial_index(self, page_index: Optional[int] = None):
-        """Invalidate spatial hash grid acceleration index for specified page or entire document."""
+        """Invalidate spatial hash grid acceleration index and link caches for a page or entire document."""
         if not hasattr(self, '_spatial_indices'):
             self._spatial_indices = {}
         if not hasattr(self, '_cached_page_links'):
             self._cached_page_links = {}
+        if not hasattr(self, '_cached_named_dests'):
+            self._cached_named_dests = {}
 
         if page_index is None:
             self._spatial_indices.clear()
             self._cached_page_links.clear()
+            self._cached_named_dests.clear()
+            self._hovered_link = None
         else:
             keys_to_del = [k for k in self._spatial_indices if k[0] == page_index]
             for k in keys_to_del:
                 self._spatial_indices.pop(k, None)
-            self._cached_page_links.pop(page_index, None)
+            link_keys_to_del = [
+                k for k in self._cached_page_links
+                if (isinstance(k, tuple) and len(k) >= 2 and k[1] == page_index) or k == page_index
+            ]
+            for k in link_keys_to_del:
+                self._cached_page_links.pop(k, None)
+            if isinstance(getattr(self, '_hovered_link', None), dict) and self._hovered_link.get('page_index') == page_index:
+                self._hovered_link = None
 
     def _get_page_spatial_index(self, page_index: int, category: str = "text"):
         """Retrieve or construct on-demand 2D spatial grid index for page objects."""
@@ -13125,39 +13188,46 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._last_pointer_motion_time = now
         self._last_pointer_pos = (x, y)
         target_page, vis_x, vis_y = self.canvas_to_page_coords(x, y)
+        is_on_page = self.is_canvas_point_on_page(x, y, target_page)
         unrot_x, unrot_y = self._visual_to_unrotated_page_coords(vis_x, vis_y, page_index=target_page)
 
         if getattr(self, 'view_mode', False):
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+                self._set_hovered_link(None)
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
                 self.pdf_view.set_tooltip_text(None)
                 return
 
             hovered_note = self._find_sticky_note_at_pos(unrot_x, unrot_y) if hasattr(self, '_find_sticky_note_at_pos') else None
             if hovered_note:
+                self._set_hovered_link(None)
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
                 tip = f"{hovered_note.author or _('author_user')}: {hovered_note.content[:60]}" if hovered_note.content else _("sticky_note")
                 self.pdf_view.set_tooltip_text(tip)
                 return
 
-            url = self._get_link_url_at_pos(unrot_x, unrot_y)
-            if url:
+            link_info = self._get_link_at_pos(target_page, vis_x, vis_y) if is_on_page else None
+            if link_info:
+                self._set_hovered_link(link_info)
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-                self.pdf_view.set_tooltip_text(url)
+                self.pdf_view.set_tooltip_text(link_info.get("tooltip"))
             else:
+                self._set_hovered_link(None)
                 self.pdf_view.set_tooltip_text(None)
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
             return
 
         modifiers = controller.get_current_event_state() if controller else 0
         ctrl_pressed = bool(modifiers & Gdk.ModifierType.CONTROL_MASK)
-        if ctrl_pressed:
-            url = self._get_link_url_at_pos(unrot_x, unrot_y)
-            if url:
+        if ctrl_pressed and is_on_page:
+            link_info = self._get_link_at_pos(target_page, vis_x, vis_y)
+            if link_info:
+                self._set_hovered_link(link_info)
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-                self.pdf_view.set_tooltip_text(url)
+                self.pdf_view.set_tooltip_text(link_info.get("tooltip"))
                 return
 
+        self._set_hovered_link(None)
         self.pdf_view.set_tooltip_text(None)
 
         if not getattr(self, 'view_mode', False) and getattr(self, 'tool_mode', None) == "measure_area" and len(getattr(self, 'temp_polygon_vertices', [])) > 0:
@@ -14420,9 +14490,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         clicked_text = self._find_text_at_pos(page_x_unzoomed, page_y_unzoomed)
         
         if ctrl_pressed:
-            url = self._get_link_url_at_pos(page_x_unzoomed, page_y_unzoomed) if hasattr(self, '_get_link_url_at_pos') else None
-            if url:
-                self._open_url(url)
+            link_info = (
+                self._get_link_at_pos(target_page, page_x_unzoomed, page_y_unzoomed)
+                if (is_on_page and hasattr(self, '_get_link_at_pos'))
+                else None
+            )
+            if link_info:
+                self._activate_link(link_info)
                 return
             if is_on_page and hasattr(self, '_has_synctex_for_active_session') and self._has_synctex_for_active_session():
                 unrot_x, unrot_y = (
@@ -14449,9 +14523,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     return
 
                 self.selected_sticky_note = None
-                url = self._get_link_url_at_pos(page_x_unzoomed, page_y_unzoomed) if hasattr(self, '_get_link_url_at_pos') else None
-                if url:
-                    self._open_url(url)
+                link_info = (
+                    self._get_link_at_pos(target_page, page_x_unzoomed, page_y_unzoomed)
+                    if (is_on_page and hasattr(self, '_get_link_at_pos'))
+                    else None
+                )
+                if link_info:
+                    self._activate_link(link_info)
                     return
                 clicked_form_field = self._find_form_field_at_pos(page_x_unzoomed, page_y_unzoomed)
                 if clicked_form_field:
@@ -17896,6 +17974,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if self.lookup_action("redo"):
             self.lookup_action("redo").set_enabled(can_redo)
 
+        self._update_nav_history_actions()
+
     def _refresh_thumbnail(self, page_index):
         """Regenerate and replace the thumbnail pixbuf for a modified page.
         
@@ -20272,41 +20352,329 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.document_modified = True
         self.pdf_view.queue_draw()
 
-    def _get_link_url_at_pos(self, page_x, page_y):
-        """Find destination URL at page coordinates from editable texts or PDF link annotations."""
+    def _on_pointer_leave(self, _controller):
+        """Clear hovered link highlight and tooltip when the pointer leaves the PDF canvas."""
+        self._set_hovered_link(None)
+        if hasattr(self, 'pdf_view') and self.pdf_view:
+            self.pdf_view.set_tooltip_text(None)
+
+    def _set_hovered_link(self, link_info: Optional[Dict[str, Any]]):
+        """Update hovered link highlight state and queue a canvas redraw only when changed."""
+        prev = getattr(self, '_hovered_link', None)
+        prev_key = (prev.get('page_index'), prev.get('rect')) if isinstance(prev, dict) else None
+        new_key = (link_info.get('page_index'), link_info.get('rect')) if isinstance(link_info, dict) else None
+        self._hovered_link = link_info
+        if prev_key != new_key and hasattr(self, 'pdf_view') and self.pdf_view:
+            self.pdf_view.queue_draw()
+
+    def _get_cached_named_dests(self) -> Dict[str, Any]:
+        """Return cached doc.resolve_names() mapping for the active document."""
+        doc = getattr(self, 'doc', None)
+        if not doc or getattr(doc, 'is_closed', False):
+            return {}
+        if not hasattr(self, '_cached_named_dests') or not isinstance(self._cached_named_dests, dict):
+            self._cached_named_dests = {}
+        doc_key = id(doc)
+        names = self._cached_named_dests.get(doc_key)
+        if names is None:
+            try:
+                names = dict(doc.resolve_names() or {})
+            except Exception:
+                names = {}
+            self._cached_named_dests[doc_key] = names
+        return names
+
+    def _resolve_named_destination(self, nameddest: str, source_page_index: int) -> Optional[Dict[str, Any]]:
+        """Resolve a PDF named action or catalog named destination to a target page/Y or nav action."""
+        doc = getattr(self, 'doc', None)
+        if not doc or getattr(doc, 'is_closed', False):
+            return None
+        page_count = pdf_handler.get_page_count(doc)
+        if page_count <= 0:
+            return None
+
+        raw_name = str(nameddest or "").strip()
+        if not raw_name:
+            return None
+        low = raw_name.lower()
+
+        # Built-in PDF standard named actions
+        if low == "firstpage":
+            return {"kind": "goto", "target_page": 0, "dest_y": None}
+        if low == "lastpage":
+            return {"kind": "goto", "target_page": page_count - 1, "dest_y": None}
+        if low == "nextpage":
+            return {"kind": "goto", "target_page": min(page_count - 1, source_page_index + 1), "dest_y": None}
+        if low == "prevpage":
+            return {"kind": "goto", "target_page": max(0, source_page_index - 1), "dest_y": None}
+        if low == "goback":
+            return {"kind": "named_action", "named_action": "GoBack"}
+        if low == "goforward":
+            return {"kind": "named_action", "named_action": "GoForward"}
+
+        # Document catalog named destinations (/Dests & /Names/Dests)
+        names = PdfEditorWindow._get_cached_named_dests(self)
+        dest_info = names.get(raw_name)
+        if dest_info is None:
+            stripped = raw_name.lstrip("#")
+            dest_info = names.get(stripped)
+        if dest_info is None:
+            try:
+                from urllib.parse import unquote
+                unq = unquote(raw_name.lstrip("#"))
+                dest_info = names.get(unq)
+            except Exception:
+                dest_info = None
+
+        if not isinstance(dest_info, dict):
+            return None
+
+        target_page = dest_info.get("page", -1)
+        try:
+            target_page = int(target_page)
+        except Exception:
+            return None
+        if not (0 <= target_page < page_count):
+            return None
+
+        dest_y: Optional[float] = None
+        to_val = dest_info.get("to")
+        if to_val is not None:
+            try:
+                pdf_y = float(to_val.y) if hasattr(to_val, "y") else float(to_val[1])
+                # PyMuPDF resolve_names() returns 'to' in PDF bottom-left coordinates; convert to top-down Y
+                _pw, page_h = self._fast_get_page_dimension(target_page)
+                if page_h and page_h > 0:
+                    dest_y = round(max(0.0, min(float(page_h), float(page_h) - pdf_y)), 1)
+                else:
+                    dest_y = round(max(0.0, pdf_y), 1)
+            except Exception:
+                dest_y = None
+
+        return {"kind": "goto", "target_page": target_page, "dest_y": dest_y}
+
+    def _find_matching_toc_title(self, target_page: int, dest_y: Optional[float] = None) -> Optional[str]:
+        """Find the closest TOC bookmark title matching `(target_page, dest_y)` for hover tooltips."""
+        sess = getattr(self, '_active_session', None)
+        entries = getattr(sess, 'toc_entries', None) if sess is not None else None
+        if not entries:
+            return None
+        on_page = [e for e in entries if getattr(e, 'page_number', -1) == target_page and getattr(e, 'title', None)]
+        if not on_page:
+            return None
+        if dest_y is not None:
+            best = None
+            best_dist = 85.0
+            for e in on_page:
+                ey = getattr(e, 'dest_y', None)
+                if ey is not None:
+                    d = abs(float(ey) - float(dest_y))
+                    if d < best_dist:
+                        best_dist = d
+                        best = e
+            if best is not None:
+                return str(best.title)
+        return str(on_page[0].title)
+
+    def _format_internal_link_tooltip(self, target_page: int, dest_y: Optional[float] = None) -> str:
+        """Format localized destination tooltip for internal page / section links."""
+        section_title = PdfEditorWindow._find_matching_toc_title(self, target_page, dest_y)
+        if section_title:
+            return _("link_goto_page_section_tip").format(target_page + 1, section_title)
+        return _("link_goto_page_tip").format(target_page + 1)
+
+    def _resolve_pdf_link_dict(self, link: Dict[str, Any], source_page_index: int) -> Optional[Dict[str, Any]]:
+        """Normalize a raw PyMuPDF page link dictionary into a unified link descriptor."""
+        if not isinstance(link, dict):
+            return None
+        rect = link.get('from')
+        if rect is None:
+            return None
+        rect_tuple = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
+        kind = link.get('kind')
+
+        if kind == fitz.LINK_URI and link.get('uri'):
+            uri = str(link.get('uri'))
+            return {
+                "kind": "uri",
+                "page_index": source_page_index,
+                "rect": rect_tuple,
+                "uri": uri,
+                "tooltip": uri,
+            }
+
+        doc = getattr(self, 'doc', None)
+        page_count = pdf_handler.get_page_count(doc) if (doc and not getattr(doc, 'is_closed', False)) else 0
+
+        if kind == fitz.LINK_GOTO:
+            raw_page = link.get('page', -1)
+            target_page = -1
+            try:
+                if raw_page is not None:
+                    target_page = int(raw_page)
+            except Exception:
+                target_page = -1
+
+            dest_y: Optional[float] = None
+            to_pt = link.get('to')
+            if to_pt is not None:
+                try:
+                    y_val = float(to_pt.y) if hasattr(to_pt, 'y') else float(to_pt[1])
+                    if y_val >= 0.0:
+                        dest_y = round(y_val, 1)
+                except Exception:
+                    dest_y = None
+
+            if not (0 <= target_page < page_count):
+                named = link.get('nameddest') or link.get('name')
+                if named:
+                    resolved = PdfEditorWindow._resolve_named_destination(self, str(named), source_page_index)
+                    if resolved:
+                        resolved["page_index"] = source_page_index
+                        resolved["rect"] = rect_tuple
+                        if resolved["kind"] == "goto":
+                            resolved["tooltip"] = PdfEditorWindow._format_internal_link_tooltip(
+                                self, resolved["target_page"], resolved.get("dest_y")
+                            )
+                        elif resolved.get("named_action") == "GoBack":
+                            resolved["tooltip"] = _("nav_back_tip")
+                        elif resolved.get("named_action") == "GoForward":
+                            resolved["tooltip"] = _("nav_forward_tip")
+                        return resolved
+                return None
+
+            return {
+                "kind": "goto",
+                "page_index": source_page_index,
+                "rect": rect_tuple,
+                "target_page": target_page,
+                "dest_y": dest_y,
+                "tooltip": PdfEditorWindow._format_internal_link_tooltip(self, target_page, dest_y),
+            }
+
+        if kind == fitz.LINK_NAMED:
+            named = link.get('nameddest') or link.get('name')
+            if not named:
+                return None
+            resolved = PdfEditorWindow._resolve_named_destination(self, str(named), source_page_index)
+            if not resolved:
+                return None
+            resolved["page_index"] = source_page_index
+            resolved["rect"] = rect_tuple
+            if resolved["kind"] == "goto":
+                resolved["tooltip"] = PdfEditorWindow._format_internal_link_tooltip(
+                    self, resolved["target_page"], resolved.get("dest_y")
+                )
+            elif resolved.get("named_action") == "GoBack":
+                resolved["tooltip"] = _("nav_back_tip")
+            elif resolved.get("named_action") == "GoForward":
+                resolved["tooltip"] = _("nav_forward_tip")
+            return resolved
+
+        return None
+
+    def _get_link_at_pos(self, page_index: int, page_x: float, page_y: float) -> Optional[Dict[str, Any]]:
+        """Resolve any URI, internal GOTO, or NAMED PDF link at visual page coordinates `(page_x, page_y)`."""
+        # 1. EditableText inline URI links (stored in unrotated page coords)
+        try:
+            unrot_x, unrot_y = (
+                self._visual_to_unrotated_page_coords(page_x, page_y, page_index=page_index)
+                if hasattr(self, '_visual_to_unrotated_page_coords')
+                else (page_x, page_y)
+            )
+        except Exception:
+            unrot_x, unrot_y = page_x, page_y
+
         if hasattr(self, '_get_page_spatial_index') and hasattr(self, '_spatial_indices') and isinstance(getattr(self, '_spatial_indices', None), dict):
-            grid = self._get_page_spatial_index(self.current_page_index, "text")
-            candidates = grid.query_point(page_x, page_y)
+            grid = self._get_page_spatial_index(page_index, "text")
+            candidates = grid.query_point(unrot_x, unrot_y)
         else:
             candidates = getattr(self, 'editable_texts', [])
         for t in candidates:
-            if getattr(t, 'page_number', None) != self.current_page_index:
+            if getattr(t, 'page_number', None) != page_index:
                 continue
             if getattr(t, 'bbox', None):
                 bx1, by1, bx2, by2 = t.bbox
-                if min(bx1, bx2) <= page_x <= max(bx1, bx2) and min(by1, by2) <= page_y <= max(by1, by2):
+                if min(bx1, bx2) <= unrot_x <= max(bx1, bx2) and min(by1, by2) <= unrot_y <= max(by1, by2):
                     if getattr(t, 'is_link', False):
                         url = t.get_link_url() if hasattr(t, 'get_link_url') else getattr(t, 'link_url', None)
                         if url:
-                            return url
-        if getattr(self, 'doc', None) and 0 <= self.current_page_index < len(self.doc):
+                            try:
+                                vx1, vy1 = self._unrotated_to_visual_page_coords(bx1, by1, page_index=page_index)
+                                vx2, vy2 = self._unrotated_to_visual_page_coords(bx2, by2, page_index=page_index)
+                                vis_rect = (min(vx1, vx2), min(vy1, vy2), max(vx1, vx2), max(vy1, vy2))
+                            except Exception:
+                                vis_rect = (min(bx1, bx2), min(by1, by2), max(bx1, bx2), max(by1, by2))
+                            return {
+                                "kind": "uri",
+                                "page_index": page_index,
+                                "rect": vis_rect,
+                                "uri": str(url),
+                                "tooltip": str(url),
+                            }
+
+        # 2. Native PyMuPDF link annotations (from rects are in visual page coords)
+        doc = getattr(self, 'doc', None)
+        if doc and not getattr(doc, 'is_closed', False) and 0 <= page_index < len(doc):
             try:
-                if not hasattr(self, '_cached_page_links'):
+                if not hasattr(self, '_cached_page_links') or not isinstance(self._cached_page_links, dict):
                     self._cached_page_links = {}
-                cache_key = (id(self.doc), self.current_page_index)
+                cache_key = (id(doc), page_index)
                 links = self._cached_page_links.get(cache_key)
                 if links is None:
-                    page = self.doc[self.current_page_index]
+                    page = doc[page_index]
                     links = list(page.get_links())
                     self._cached_page_links[cache_key] = links
                 pt = fitz.Point(page_x, page_y)
                 for link in links:
-                    if link.get('kind') == fitz.LINK_URI and link.get('uri'):
-                        rect = link.get('from')
-                        if rect and rect.contains(pt):
-                            return link.get('uri')
+                    rect = link.get('from')
+                    if rect and rect.contains(pt):
+                        resolved = PdfEditorWindow._resolve_pdf_link_dict(self, link, page_index)
+                        if resolved is not None:
+                            return resolved
             except Exception:
                 pass
+        return None
+
+    def _activate_link(self, link_info: Optional[Dict[str, Any]]) -> bool:
+        """Execute a resolved URI, internal GOTO, or NAMED PDF link."""
+        if not isinstance(link_info, dict):
+            return False
+        kind = link_info.get("kind")
+        if kind == "uri":
+            uri = link_info.get("uri")
+            if uri:
+                self._open_url(uri)
+                return True
+            return False
+        if kind == "named_action":
+            action_name = link_info.get("named_action")
+            if action_name == "GoBack":
+                return self.navigate_back()
+            if action_name == "GoForward":
+                return self.navigate_forward()
+            return False
+        if kind == "goto":
+            target_page = link_info.get("target_page")
+            if target_page is None:
+                return False
+            dest_y = link_info.get("dest_y")
+            self._set_hovered_link(None)
+            entry = TocEntry(
+                level=1,
+                title="",
+                page_number=int(target_page),
+                dest_y=dest_y,
+            )
+            return self.jump_to_toc_entry(entry, record_history=True)
+        return False
+
+    def _get_link_url_at_pos(self, page_x, page_y, page_index: Optional[int] = None):
+        """Find destination external URL at page coordinates (backward-compatible helper)."""
+        p_idx = self.current_page_index if page_index is None else int(page_index)
+        info = PdfEditorWindow._get_link_at_pos(self, p_idx, page_x, page_y)
+        if info and info.get("kind") == "uri":
+            return info.get("uri")
         return None
 
     def _open_url(self, url: str):
@@ -21192,7 +21560,82 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             dest_y = None
         return (p_idx, dest_y)
 
-    def jump_to_toc_entry(self, entry) -> bool:
+    def _update_nav_history_actions(self):
+        """Enable or disable Back/Forward navigation actions based on the active session stacks."""
+        sess = getattr(self, '_active_session', None)
+        has_doc = self.doc is not None and not getattr(self.doc, 'is_closed', False)
+        can_back = bool(has_doc and sess is not None and getattr(sess, 'nav_back_stack', None))
+        can_fwd = bool(has_doc and sess is not None and getattr(sess, 'nav_forward_stack', None))
+        act_back = self.lookup_action("nav_back") if hasattr(self, 'lookup_action') else None
+        if act_back is not None:
+            act_back.set_enabled(can_back)
+        act_fwd = self.lookup_action("nav_forward") if hasattr(self, 'lookup_action') else None
+        if act_fwd is not None:
+            act_fwd.set_enabled(can_fwd)
+
+    def _push_nav_history(self, pos: Optional[Tuple[int, Optional[float]]] = None):
+        """Push current viewport location onto the active session's Back stack and clear Forward."""
+        sess = getattr(self, '_active_session', None)
+        if sess is None or not self.doc or getattr(self.doc, 'is_closed', False):
+            return
+        if pos is None:
+            pos = self.get_current_toc_destination()
+        page_idx, dest_y = int(pos[0]), pos[1]
+        stack = sess.nav_back_stack
+        if stack:
+            last_p, last_y = stack[-1]
+            same_y = (last_y is None and dest_y is None) or (
+                last_y is not None and dest_y is not None and abs(float(last_y) - float(dest_y)) < 5.0
+            )
+            if last_p == page_idx and same_y:
+                sess.nav_forward_stack.clear()
+                self._update_nav_history_actions()
+                return
+        stack.append((page_idx, dest_y))
+        if len(stack) > 100:
+            del stack[:-100]
+        sess.nav_forward_stack.clear()
+        self._update_nav_history_actions()
+
+    def navigate_back(self) -> bool:
+        """Jump back to the previous recorded viewport location (Alt+Left)."""
+        sess = getattr(self, '_active_session', None)
+        if sess is None or not self.doc or getattr(self.doc, 'is_closed', False):
+            return False
+        if not sess.nav_back_stack:
+            return False
+        cur_pos = self.get_current_toc_destination()
+        prev_page, prev_y = sess.nav_back_stack.pop()
+        sess.nav_forward_stack.append((int(cur_pos[0]), cur_pos[1]))
+        if len(sess.nav_forward_stack) > 100:
+            del sess.nav_forward_stack[:-100]
+        ok = self.jump_to_toc_entry(
+            TocEntry(level=1, title="", page_number=prev_page, dest_y=prev_y),
+            record_history=False,
+        )
+        self._update_nav_history_actions()
+        return ok
+
+    def navigate_forward(self) -> bool:
+        """Jump forward to the next viewport location in history (Alt+Right)."""
+        sess = getattr(self, '_active_session', None)
+        if sess is None or not self.doc or getattr(self.doc, 'is_closed', False):
+            return False
+        if not sess.nav_forward_stack:
+            return False
+        cur_pos = self.get_current_toc_destination()
+        next_page, next_y = sess.nav_forward_stack.pop()
+        sess.nav_back_stack.append((int(cur_pos[0]), cur_pos[1]))
+        if len(sess.nav_back_stack) > 100:
+            del sess.nav_back_stack[:-100]
+        ok = self.jump_to_toc_entry(
+            TocEntry(level=1, title="", page_number=next_page, dest_y=next_y),
+            record_history=False,
+        )
+        self._update_nav_history_actions()
+        return ok
+
+    def jump_to_toc_entry(self, entry, record_history: bool = True) -> bool:
         """Navigate smoothly to a TocEntry's (page_number, dest_y) destination and sync active TOC highlight."""
         if entry is None or not self.doc or getattr(self.doc, "is_closed", False):
             return False
@@ -21202,6 +21645,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         target_page = max(0, min(page_count - 1, int(getattr(entry, "page_number", 0))))
         dest_y = getattr(entry, "dest_y", None)
+
+        if record_history:
+            cur_page, cur_y = self.get_current_toc_destination()
+            same_y = (cur_y is None and dest_y is None) or (
+                cur_y is not None and dest_y is not None and abs(float(cur_y) - float(dest_y)) < 5.0
+            )
+            if cur_page != target_page or not same_y:
+                self._push_nav_history((cur_page, cur_y))
 
         if dest_y is None:
             if getattr(self, "continuous_scroll", False):

@@ -1944,6 +1944,10 @@ class DocumentSession:
     toc_entries: List[TocEntry] = field(default_factory=list)
     toc_modified: bool = False
 
+    # Navigation history stacks: tuples of (page_index: int, dest_y: Optional[float])
+    nav_back_stack: List[Tuple[int, Optional[float]]] = field(default_factory=list)
+    nav_forward_stack: List[Tuple[int, Optional[float]]] = field(default_factory=list)
+
     # Security and Vault
     is_vault: bool = False
     vault_password: Optional[str] = None
@@ -2088,6 +2092,8 @@ class DocumentSession:
         self.selected_sticky_note = None
         self.synctex_doc = None
         self.synctex_file_path = None
+        self.nav_back_stack.clear()
+        self.nav_forward_stack.clear()
         self.scroll_x = 0.0
         self.scroll_y = 0.0
 

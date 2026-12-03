@@ -1087,5 +1087,195 @@ class TestModernLibadwaitaDialogs(unittest.TestCase):
             self.assertNotIn("(Gtk.Dialog)", src, f"Legacy Gtk.Dialog subclass found in {py_file.name}")
 
 
+class TestInternalPdfLinksAndNavHistory(unittest.TestCase):
+    """Verify native LINK_GOTO, LINK_NAMED, LINK_URI resolution, hover feedback, and Back/Forward history."""
+
+    def test_all_seven_languages_have_internal_link_and_nav_history_strings(self):
+        """All 7 locales define localized internal link tooltips and Back/Forward navigation hints."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "link_goto_page_tip",
+            "link_goto_page_section_tip",
+            "nav_back_tip",
+            "nav_forward_tip",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing '{key}' in locale '{lang}'",
+                )
+            # Placeholder parity
+            self.assertEqual(table["link_goto_page_tip"].count("{}"), 1)
+            self.assertEqual(table["link_goto_page_section_tip"].count("{}"), 2)
+
+    def test_native_goto_named_uri_links_hover_tooltips_and_alt_back_forward_history(self):
+        """Native LINK_GOTO, LINK_NAMED, and LINK_URI resolve cleanly, jump with TOC sync, and support Alt+Left/Right."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        # Build a 5-page PDF with native LINK_GOTO, LINK_NAMED, and LINK_URI annotations
+        raw_doc = fitz.open()
+        for idx in range(5):
+            p = raw_doc.new_page(width=595, height=842)
+            p.insert_text((50, 80), f"Page {idx + 1} Content", fontsize=14, fontname="hebo")
+        raw_doc[0].insert_link({
+            "kind": fitz.LINK_GOTO,
+            "from": fitz.Rect(50, 100, 260, 120),
+            "page": 2,
+            "to": fitz.Point(0, 180.0),
+        })
+        raw_doc[0].insert_link({
+            "kind": fitz.LINK_NAMED,
+            "from": fitz.Rect(50, 140, 260, 160),
+            "name": "LastPage",
+        })
+        raw_doc[0].insert_link({
+            "kind": fitz.LINK_NAMED,
+            "from": fitz.Rect(50, 180, 260, 200),
+            "name": "NextPage",
+        })
+        raw_doc[0].insert_link({
+            "kind": fitz.LINK_URI,
+            "from": fitz.Rect(50, 220, 260, 240),
+            "uri": "https://example.org/docs",
+        })
+        raw_doc[2].insert_link({
+            "kind": fitz.LINK_NAMED,
+            "from": fitz.Rect(50, 100, 220, 120),
+            "name": "PrevPage",
+        })
+        raw_doc[2].insert_link({
+            "kind": fitz.LINK_NAMED,
+            "from": fitz.Rect(50, 140, 220, 160),
+            "name": "FirstPage",
+        })
+        pdf_bytes = raw_doc.tobytes()
+        raw_doc.close()
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_internal_links_nav")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            sess.toc_entries = [
+                TocEntry(level=1, title="1. Giris", page_number=1, dest_y=80.0),
+                TocEntry(level=2, title="1.1. Amac", page_number=2, dest_y=180.0),
+            ]
+            try:
+                win.set_active_session(sess)
+                win._switch_active_page(0)
+
+                # Shortcuts & initial action state
+                self.assertIn("<Alt>Left", app.get_accels_for_action("win.nav_back"))
+                self.assertIn("<Alt>Right", app.get_accels_for_action("win.nav_forward"))
+                self.assertFalse(win.lookup_action("nav_back").get_enabled())
+                self.assertFalse(win.lookup_action("nav_forward").get_enabled())
+
+                # 1. LINK_GOTO resolves with TOC-enriched tooltip
+                goto_link = win._get_link_at_pos(0, 100.0, 110.0)
+                self.assertIsNotNone(goto_link)
+                self.assertEqual(goto_link["kind"], "goto")
+                self.assertEqual(goto_link["target_page"], 2)
+                self.assertAlmostEqual(goto_link["dest_y"], 180.0, places=1)
+                self.assertIn("3", goto_link["tooltip"])
+                self.assertIn("1.1. Amac", goto_link["tooltip"])
+
+                # 2. LINK_NAMED built-in actions resolve cleanly
+                last_link = win._get_link_at_pos(0, 100.0, 150.0)
+                self.assertEqual(last_link["kind"], "goto")
+                self.assertEqual(last_link["target_page"], 4)
+
+                next_link = win._get_link_at_pos(0, 100.0, 190.0)
+                self.assertEqual(next_link["kind"], "goto")
+                self.assertEqual(next_link["target_page"], 1)
+
+                prev_link = win._get_link_at_pos(2, 100.0, 110.0)
+                self.assertEqual(prev_link["kind"], "goto")
+                self.assertEqual(prev_link["target_page"], 1)
+
+                first_link = win._get_link_at_pos(2, 100.0, 150.0)
+                self.assertEqual(first_link["kind"], "goto")
+                self.assertEqual(first_link["target_page"], 0)
+
+                # 3. LINK_URI preserved & backward-compatible _get_link_url_at_pos works
+                uri_link = win._get_link_at_pos(0, 100.0, 230.0)
+                self.assertEqual(uri_link["kind"], "uri")
+                self.assertEqual(uri_link["uri"], "https://example.org/docs")
+                self.assertEqual(win._get_link_url_at_pos(100.0, 230.0, page_index=0), "https://example.org/docs")
+
+                # 4. Catalog named destination via doc.resolve_names() converts PDF bottom-left Y to top-down Y
+                win._cached_named_dests[id(doc)] = {
+                    "sec.results": {"page": 3, "to": (0.0, 642.0), "zoom": 0.0}
+                }
+                resolved_named = win._resolve_named_destination("sec.results", source_page_index=0)
+                self.assertIsNotNone(resolved_named)
+                self.assertEqual(resolved_named["kind"], "goto")
+                self.assertEqual(resolved_named["target_page"], 3)
+                # Page height 842 - PDF y 642 = top-down y 200.0
+                self.assertAlmostEqual(resolved_named["dest_y"], 200.0, places=1)
+
+                # 5. Hover state updates & clears cleanly on pointer leave
+                win._set_hovered_link(goto_link)
+                self.assertEqual(win._hovered_link, goto_link)
+                win._on_pointer_leave(None)
+                self.assertIsNone(win._hovered_link)
+
+                # 6. Activate LINK_GOTO -> jumps to page 2, syncs TocSidebar, pushes Back history
+                win._set_hovered_link(goto_link)
+                self.assertTrue(win._activate_link(goto_link))
+                self.assertEqual(win.current_page_index, 2)
+                self.assertIsNone(win._hovered_link)
+                self.assertEqual(win.toc_sidebar._active_entry_id, sess.toc_entries[1].entry_id)
+                self.assertTrue(win.lookup_action("nav_back").get_enabled())
+                self.assertFalse(win.lookup_action("nav_forward").get_enabled())
+                self.assertEqual(len(sess.nav_back_stack), 1)
+                self.assertEqual(sess.nav_back_stack[-1][0], 0)
+
+                # 7. Activate LastPage -> jumps to page 4, Back stack grows to 2
+                self.assertTrue(win._activate_link(last_link))
+                self.assertEqual(win.current_page_index, 4)
+                self.assertEqual(len(sess.nav_back_stack), 2)
+
+                # 8. Navigate Back (Alt+Left) twice -> page 2, then page 0
+                self.assertTrue(win.navigate_back())
+                self.assertEqual(win.current_page_index, 2)
+                self.assertTrue(win.lookup_action("nav_forward").get_enabled())
+
+                self.assertTrue(win.navigate_back())
+                self.assertEqual(win.current_page_index, 0)
+                self.assertFalse(win.lookup_action("nav_back").get_enabled())
+
+                # 9. Navigate Forward (Alt+Right) -> back to page 2
+                self.assertTrue(win.navigate_forward())
+                self.assertEqual(win.current_page_index, 2)
+                self.assertTrue(win.lookup_action("nav_back").get_enabled())
+
+                # 10. Closing session clears nav stacks
+                sess.close()
+                self.assertEqual(sess.nav_back_stack, [])
+                self.assertEqual(sess.nav_forward_stack, [])
+            finally:
+                win.doc = None
+                if sess.doc is not None:
+                    sess.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
