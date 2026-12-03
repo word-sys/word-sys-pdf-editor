@@ -56,6 +56,7 @@ from .stamp_manager import (
 from .search_engine import DocumentSearchEngine, SearchMatch
 from .search_results_sidebar import SearchResultsSidebar
 from .toc_sidebar import TocSidebar
+from .floating_palettes import PaletteDockManager
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 
@@ -921,8 +922,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._active_ocr_pipeline = None
         self._active_streaming_ocr_cmd = None
         self._font_combo_populated = False
+        self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
+        self._register_floating_palettes()
         self._setup_controllers()
         self._connect_actions()
         self._apply_css()
@@ -968,6 +971,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, "search_results_sidebar", None) is not None and hasattr(self.search_results_sidebar, "cleanup"):
             try:
                 self.search_results_sidebar.cleanup()
+            except Exception:
+                pass
+        if getattr(self, "palette_dock_manager", None) is not None:
+            try:
+                self.palette_dock_manager.shutdown()
             except Exception:
                 pass
         try:
@@ -2613,9 +2621,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.sidebar_box = sidebar_box
 
         self.tools_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        tools_label = Gtk.Label(label=_("tools"), xalign=0.0)
+        tools_header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tools_label = Gtk.Label(label=_("tools"), xalign=0.0, hexpand=True)
         tools_label.add_css_class('title-4')
-        self.tools_section.append(tools_label)
+        tools_header_box.append(tools_label)
+        self.detach_tools_btn = self.palette_dock_manager.create_detach_button(
+            "tools",
+            tooltip=_("palette_detach_tip"),
+        )
+        tools_header_box.append(self.detach_tools_btn)
+        self.tools_section.append(tools_header_box)
 
         # Compact View Mode discoverability hint (shown only when a document is open in View Mode)
         self.view_mode_tools_hint_box = Gtk.Box(
@@ -2665,6 +2680,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             box.append(img)
             box.append(lbl)
             btn.set_child(box)
+            btn._tool_box = box
+            btn._tool_label_widget = lbl
             btn._base_tooltip = tooltip
             btn.set_tooltip_text(tooltip)
             btn.add_css_class("tool-button")
@@ -2747,7 +2764,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.tools_section.append(tools_grid)
         sidebar_box.append(self.tools_section)
 
-        sidebar_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, margin_top=6, margin_bottom=6))
+        self.tools_section_separator = Gtk.Separator(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            margin_top=6,
+            margin_bottom=6,
+        )
+        sidebar_box.append(self.tools_section_separator)
 
         # Unified Left Sidebar Navigation Hub (Pages / Bookmarks / Search)
         self.left_sidebar_nav_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
@@ -2872,6 +2894,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         self.toolbar_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.toolbar_row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.detach_properties_btn = self.palette_dock_manager.create_detach_button(
+            "properties",
+            tooltip=_("palette_detach_tip"),
+        )
+        self.toolbar_row2.append(self.detach_properties_btn)
         self.main_toolbar.append(self.toolbar_row1)
         self.main_toolbar.append(self.toolbar_row2)
 
@@ -3418,6 +3445,97 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.view_mode_secondary_toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.toolbar_row2.append(self.view_mode_secondary_toolbar)
         self.view_mode_secondary_toolbar.set_visible(False)
+
+    def _set_tools_compact_mode(self, compact: bool):
+        """Switch sidebar tool buttons between compact icon-only floating mode and labeled docked mode."""
+        is_compact = bool(compact)
+        btn_map = getattr(self, "tool_buttons_by_id", None) or {}
+        all_btns = list(btn_map.values())
+        more_btn = getattr(self, "more_tools_button", None)
+        if more_btn is not None:
+            all_btns.append(more_btn)
+        for btn in all_btns:
+            if btn is None:
+                continue
+            lbl = getattr(btn, "_tool_label_widget", None)
+            if lbl is not None:
+                lbl.set_visible(not is_compact)
+            tbox = getattr(btn, "_tool_box", None)
+            if tbox is not None:
+                tbox.set_spacing(0 if is_compact else 6)
+        grid = getattr(self, "tools_grid", None)
+        if grid is not None:
+            grid.set_row_spacing(3 if is_compact else 6)
+            grid.set_column_spacing(3 if is_compact else 6)
+
+    def _set_properties_floating_mode(self, floating: bool):
+        """Adapt the contextual formatting toolbar layout for compact floating vs. docked horizontal display."""
+        is_flt = bool(floating)
+        row2 = getattr(self, "toolbar_row2", None)
+        if row2 is not None:
+            row2.set_orientation(Gtk.Orientation.VERTICAL if is_flt else Gtk.Orientation.HORIZONTAL)
+            row2.set_spacing(4 if is_flt else 6)
+        det_btn = getattr(self, "detach_properties_btn", None)
+        if det_btn is not None:
+            det_btn.set_visible(not is_flt)
+
+    def _register_floating_palettes(self):
+        """Register detachable compact floating palettes with PaletteDockManager."""
+        mgr = getattr(self, "palette_dock_manager", None)
+        if mgr is None:
+            return
+
+        if getattr(self, "tools_grid", None) is not None and getattr(self, "tools_section", None) is not None:
+            def _on_tools_detach(_widget, _win):
+                self._set_tools_compact_mode(True)
+                if getattr(self, "tools_section", None) is not None:
+                    self.tools_section.set_visible(False)
+                if getattr(self, "tools_section_separator", None) is not None:
+                    self.tools_section_separator.set_visible(False)
+
+            def _on_tools_redock(_widget):
+                self._set_tools_compact_mode(False)
+                if getattr(self, "tools_section", None) is not None:
+                    self.tools_section.set_visible(True)
+                if getattr(self, "tools_section_separator", None) is not None:
+                    self.tools_section_separator.set_visible(True)
+
+            mgr.register_panel(
+                panel_id="tools",
+                title=_("palette_tools_title"),
+                widget=self.tools_grid,
+                dock_container=self.tools_section,
+                attach_mode="append",
+                default_size=(94, 340),
+                compact=True,
+                scrollable=True,
+                h_scroll=False,
+                resizable=True,
+                on_detach=_on_tools_detach,
+                on_redock=_on_tools_redock,
+            )
+
+        if getattr(self, "toolbar_row2", None) is not None and getattr(self, "main_toolbar", None) is not None:
+            def _on_props_detach(_widget, _win):
+                self._set_properties_floating_mode(True)
+
+            def _on_props_redock(_widget):
+                self._set_properties_floating_mode(False)
+
+            mgr.register_panel(
+                panel_id="properties",
+                title=_("palette_properties_title"),
+                widget=self.toolbar_row2,
+                dock_container=self.main_toolbar,
+                attach_mode="append",
+                default_size=(520, 76),
+                compact=True,
+                scrollable=True,
+                h_scroll=True,
+                resizable=True,
+                on_detach=_on_props_detach,
+                on_redock=_on_props_redock,
+            )
 
     def _setup_controllers(self):
         """Setup controllers."""
@@ -17885,6 +18003,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 more_box.append(more_img)
                 more_box.append(more_lbl)
                 more_btn.set_child(more_box)
+                more_btn._tool_box = more_box
+                more_btn._tool_label_widget = more_lbl
                 more_btn.set_tooltip_text(_("more_tools_tip"))
                 more_btn.add_css_class("tool-button")
 
@@ -17940,6 +18060,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.more_tools_button = None
                 self.more_tools_popover = None
                 self.more_tools_popover_buttons = {}
+
+            dock_mgr = getattr(self, "palette_dock_manager", None)
+            if dock_mgr is not None and dock_mgr.is_floating("tools"):
+                self._set_tools_compact_mode(True)
 
             return grid
         finally:
@@ -18203,6 +18327,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if self.check_unsaved_changes(s):
                 return True
         self._is_closing = True
+        if getattr(self, "palette_dock_manager", None) is not None:
+            try:
+                self.palette_dock_manager.shutdown()
+            except Exception:
+                pass
         for s in list(self.sessions):
             self.remove_session(s)
         return False

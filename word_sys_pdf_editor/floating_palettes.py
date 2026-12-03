@@ -243,6 +243,7 @@ class FloatingPaletteWindow(Adw.Window):
         default_size: Tuple[int, int] = (240, 320),
         compact: bool = True,
         scrollable: bool = False,
+        h_scroll: bool = False,
         resizable: bool = True,
         on_redock: Optional[Callable[[str], None]] = None,
         on_size_changed: Optional[Callable[[str, int, int], None]] = None,
@@ -301,7 +302,8 @@ class FloatingPaletteWindow(Adw.Window):
 
         if scrollable:
             self.scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-            self.scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            h_policy = Gtk.PolicyType.AUTOMATIC if h_scroll else Gtk.PolicyType.NEVER
+            self.scrolled.set_policy(h_policy, Gtk.PolicyType.AUTOMATIC)
             self.scrolled.set_child(self.body_box)
             root_box.append(self.scrolled)
         else:
@@ -384,6 +386,7 @@ class RegisteredPaletteSpec:
     default_size: Tuple[int, int] = (240, 320)
     compact: bool = True
     scrollable: bool = False
+    h_scroll: bool = False
     resizable: bool = True
     on_detach: Optional[Callable[[Gtk.Widget, FloatingPaletteWindow], None]] = None
     on_redock: Optional[Callable[[Gtk.Widget], None]] = None
@@ -447,6 +450,7 @@ class PaletteDockManager:
         default_size: Optional[Tuple[int, int]] = None,
         compact: bool = True,
         scrollable: bool = False,
+        h_scroll: bool = False,
         resizable: bool = True,
         on_detach: Optional[Callable[[Gtk.Widget, FloatingPaletteWindow], None]] = None,
         on_redock: Optional[Callable[[Gtk.Widget], None]] = None,
@@ -467,6 +471,7 @@ class PaletteDockManager:
             default_size=(int(resolved_size[0]), int(resolved_size[1])),
             compact=bool(compact),
             scrollable=bool(scrollable),
+            h_scroll=bool(h_scroll),
             resizable=bool(resizable),
             on_detach=on_detach,
             on_redock=on_redock,
@@ -574,6 +579,7 @@ class PaletteDockManager:
             default_size=init_size,
             compact=spec.compact,
             scrollable=spec.scrollable,
+            h_scroll=spec.h_scroll,
             resizable=spec.resizable,
             on_redock=lambda pid: self.redock_panel(pid, persist=True),
             on_size_changed=self._on_palette_size_changed,

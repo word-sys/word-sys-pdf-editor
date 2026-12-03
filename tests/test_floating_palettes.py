@@ -269,5 +269,151 @@ class TestPaletteDockManagerLifecycle(unittest.TestCase):
                 parent_win.destroy()
 
 
+class TestDetachableToolsAndPropertiesPalettes(unittest.TestCase):
+    """Verify PdfEditorWindow Tools Palette and Formatting Property Bar detach, live updates, and re-dock."""
+
+    def test_tools_palette_compact_icon_only_detach_live_selection_and_redock(self):
+        """Detaching tools_grid creates a compact icon-only floating strip, stays interactive, and restores labels on redock."""
+        from unittest.mock import patch
+        import fitz
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_detach_tools_palette")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.palette_dock_manager.set_settings_manager(mgr)
+
+            doc = fitz.open()
+            doc.new_page(width=595, height=842)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win), view_mode=False)
+            try:
+                win.set_active_session(sess)
+                win.view_mode = False
+                win._update_ui_state()
+
+                # Docked state: labels visible, tools_section visible, detach button present
+                self.assertIsNotNone(getattr(win, "detach_tools_btn", None))
+                self.assertEqual(win.detach_tools_btn.get_icon_name(), "window-new-symbolic")
+                self.assertTrue(win.tools_section.get_visible())
+                self.assertTrue(win.select_tool_button._tool_label_widget.get_visible())
+                self.assertIs(win.tools_grid.get_parent(), win.tools_section)
+
+                # Detach into floating compact icon-only palette
+                flt_win = win.palette_dock_manager.detach_panel("tools", present=False)
+                self.assertIsInstance(flt_win, FloatingPaletteWindow)
+                self.assertIsInstance(flt_win, Adw.Window)
+                self.assertIs(win.tools_grid.get_parent(), flt_win.body_box)
+                self.assertFalse(win.tools_section.get_visible())
+                self.assertFalse(win.tools_section_separator.get_visible())
+                self.assertTrue(win.tools_grid.has_css_class("compact-palette"))
+                self.assertEqual(win.tools_grid.get_row_spacing(), 3)
+                for btn in win.tool_buttons_by_id.values():
+                    self.assertFalse(btn._tool_label_widget.get_visible())
+
+                # Clicking tool buttons inside the floating palette still switches active tool mode live
+                win.pen_tool_button.emit("clicked")
+                self.assertEqual(win.tool_mode, "pen")
+
+                # Rebuilding grid (e.g., hiding a tool to create 'More' button) preserves compact icon-only mode
+                vis = dict(mgr.get("toolbar_visible_tools"))
+                vis["place_signature"] = False
+                mgr.set("toolbar_visible_tools", vis)
+                win.rebuild_tools_grid(settings_manager=mgr)
+                self.assertIsNotNone(win.more_tools_button)
+                self.assertFalse(win.more_tools_button._tool_label_widget.get_visible())
+
+                # Re-dock restores labels, spacing, and docked parent container
+                self.assertTrue(win.palette_dock_manager.redock_panel("tools"))
+                self.assertIs(win.tools_grid.get_parent(), win.tools_section)
+                self.assertTrue(win.tools_section.get_visible())
+                self.assertTrue(win.tools_section_separator.get_visible())
+                self.assertEqual(win.tools_grid.get_row_spacing(), 6)
+                for btn in win.tool_buttons_by_id.values():
+                    self.assertTrue(btn._tool_label_widget.get_visible())
+                self.assertTrue(win.more_tools_button._tool_label_widget.get_visible())
+            finally:
+                win.palette_dock_manager.redock_all(persist=False)
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+    def test_properties_top_bar_detaches_updates_live_and_redocks(self):
+        """Detaching toolbar_row2 creates a compact Properties Palette that updates live on tool switches."""
+        from unittest.mock import patch
+        import fitz
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.undo_manager import UndoManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_detach_props_palette")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.palette_dock_manager.set_settings_manager(mgr)
+
+            doc = fitz.open()
+            doc.new_page(width=595, height=842)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win), view_mode=False)
+            try:
+                win.set_active_session(sess)
+                win.view_mode = False
+                win._update_ui_state()
+
+                # Docked state: horizontal orientation inside main_toolbar with detach button visible
+                self.assertIsNotNone(getattr(win, "detach_properties_btn", None))
+                self.assertEqual(win.detach_properties_btn.get_icon_name(), "window-new-symbolic")
+                self.assertTrue(win.detach_properties_btn.get_visible())
+                self.assertEqual(win.toolbar_row2.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                self.assertIs(win.toolbar_row2.get_parent(), win.main_toolbar)
+
+                # Detach Properties Palette
+                flt_props = win.palette_dock_manager.detach_panel("properties", present=False)
+                self.assertIsInstance(flt_props, FloatingPaletteWindow)
+                self.assertIs(win.toolbar_row2.get_parent(), flt_props.body_box)
+                self.assertEqual(win.toolbar_row2.get_orientation(), Gtk.Orientation.VERTICAL)
+                self.assertFalse(win.detach_properties_btn.get_visible())
+                self.assertIsNotNone(flt_props.scrolled)
+
+                # Live contextual property updates while floating
+                win.on_tool_selected(None, "add_text")
+                self.assertTrue(win.text_format_box.get_visible())
+                self.assertFalse(win.shape_toolbar_box.get_visible())
+
+                win.on_tool_selected(None, "add_rectangle")
+                self.assertTrue(win.shape_toolbar_box.get_visible())
+                self.assertFalse(win.text_format_box.get_visible())
+
+                win.on_tool_selected(None, "pen")
+                self.assertTrue(win.stroke_toolbar_box.get_visible())
+                self.assertFalse(win.shape_toolbar_box.get_visible())
+
+                win.on_tool_selected(None, "redact")
+                self.assertTrue(win.redaction_toolbar_box.get_visible())
+                self.assertFalse(win.stroke_toolbar_box.get_visible())
+
+                # Close-to-redock restores toolbar_row2 back into main_toolbar with horizontal layout
+                flt_props.emit("close-request")
+                self.assertFalse(win.palette_dock_manager.is_floating("properties"))
+                self.assertIs(win.toolbar_row2.get_parent(), win.main_toolbar)
+                self.assertEqual(win.toolbar_row2.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                self.assertTrue(win.detach_properties_btn.get_visible())
+            finally:
+                win.palette_dock_manager.redock_all(persist=False)
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
