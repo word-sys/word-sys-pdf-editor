@@ -479,6 +479,217 @@ class TocEntryDialog(Gtk.Window):
         self.close()
 
 
+class AutoGenerateTocDialog(Gtk.Window):
+    """Preview and selection dialog for auto-generating a Table of Contents from document headings."""
+
+    def __init__(
+        self,
+        parent_window,
+        doc,
+        existing_count: int = 0,
+        initial_max_levels: int = 3,
+        on_apply: Optional[Callable[[List[TocEntry], bool], None]] = None,
+    ):
+        super().__init__(
+            title=_("toc_auto_dialog_title"),
+            modal=True,
+            resizable=True,
+        )
+        if parent_window is not None and isinstance(parent_window, Gtk.Window):
+            self.set_transient_for(parent_window)
+        self.set_default_size(460, 480)
+
+        self._doc = doc
+        self._existing_count = int(existing_count)
+        self._on_apply = on_apply
+        self._candidates: List[TocEntry] = []
+        self._row_checks: List[Tuple[Gtk.CheckButton, TocEntry]] = []
+
+        outer = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            margin_top=14,
+            margin_bottom=14,
+            margin_start=16,
+            margin_end=16,
+        )
+
+        # Controls row: max heading levels + select/deselect all
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top_row.append(Gtk.Label(label=_("toc_auto_max_levels"), xalign=0.0, hexpand=True))
+
+        lvl_adj = Gtk.Adjustment(
+            value=float(max(1, min(6, int(initial_max_levels)))),
+            lower=1.0,
+            upper=6.0,
+            step_increment=1.0,
+            page_increment=1.0,
+        )
+        self.max_levels_spin = Gtk.SpinButton(adjustment=lvl_adj, climb_rate=1.0, digits=0)
+        self.max_levels_spin.set_numeric(True)
+        self.max_levels_spin.connect("value-changed", lambda _s: self.refresh_candidates())
+        top_row.append(self.max_levels_spin)
+        outer.append(top_row)
+
+        sel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.select_all_btn = Gtk.Button(label=_("toc_auto_select_all"))
+        self.select_all_btn.add_css_class("flat")
+        self.select_all_btn.connect("clicked", lambda _b: self.set_all_checked(True))
+        sel_row.append(self.select_all_btn)
+
+        self.deselect_all_btn = Gtk.Button(label=_("toc_auto_deselect_all"))
+        self.deselect_all_btn.add_css_class("flat")
+        self.deselect_all_btn.connect("clicked", lambda _b: self.set_all_checked(False))
+        sel_row.append(self.deselect_all_btn)
+
+        self.selected_count_label = Gtk.Label(label="", xalign=1.0, hexpand=True)
+        self.selected_count_label.add_css_class("dim-label")
+        self.selected_count_label.add_css_class("caption")
+        sel_row.append(self.selected_count_label)
+        outer.append(sel_row)
+
+        # Preview list inside ScrolledWindow
+        self.preview_list = Gtk.ListBox()
+        self.preview_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.preview_list.add_css_class("boxed-list")
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_min_content_height(240)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_child(self.preview_list)
+
+        self.empty_label = Gtk.Label(
+            label=_("toc_auto_no_headings"),
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+            valign=Gtk.Align.CENTER,
+        )
+        self.empty_label.add_css_class("dim-label")
+
+        self.preview_stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self.preview_stack.add_named(self.empty_label, "empty")
+        self.preview_stack.add_named(scrolled, "list")
+        outer.append(self.preview_stack)
+
+        # Replace existing toggle (shown when document already has bookmarks)
+        self.replace_existing_check = Gtk.CheckButton(label=_("toc_auto_replace_existing"))
+        self.replace_existing_check.set_active(True)
+        self.replace_existing_check.set_visible(self._existing_count > 0)
+        outer.append(self.replace_existing_check)
+
+        # Footer action buttons
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_halign(Gtk.Align.END)
+        btn_row.set_margin_top(4)
+
+        cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        cancel_btn.connect("clicked", lambda _b: self.close())
+        btn_row.append(cancel_btn)
+
+        self.apply_btn = Gtk.Button(label=_("toc_auto_apply_btn"))
+        self.apply_btn.add_css_class("suggested-action")
+        self.apply_btn.connect("clicked", lambda _b: self._submit())
+        btn_row.append(self.apply_btn)
+        outer.append(btn_row)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(key_ctrl)
+
+        self.set_child(outer)
+        self.refresh_candidates()
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _clear_preview_list(self):
+        child = self.preview_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.preview_list.remove(child)
+            child = nxt
+        self._row_checks.clear()
+
+    def refresh_candidates(self):
+        """Re-run heading detection with the chosen max_levels and rebuild the preview checklist."""
+        self._clear_preview_list()
+        max_lvls = int(self.max_levels_spin.get_value())
+        self._candidates = pdf_handler.detect_heading_candidates(self._doc, max_levels=max_lvls)
+
+        if not self._candidates:
+            self.preview_stack.set_visible_child_name("empty")
+            self.select_all_btn.set_sensitive(False)
+            self.deselect_all_btn.set_sensitive(False)
+            self._update_selected_count()
+            return
+
+        self.select_all_btn.set_sensitive(True)
+        self.deselect_all_btn.set_sensitive(True)
+
+        for entry in self._candidates:
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row_box.set_margin_top(4)
+            row_box.set_margin_bottom(4)
+            row_box.set_margin_start(8 + max(0, entry.level - 1) * 16)
+            row_box.set_margin_end(8)
+
+            chk = Gtk.CheckButton()
+            chk.set_active(True)
+            chk.connect("toggled", lambda _c: self._update_selected_count())
+            row_box.append(chk)
+
+            lvl_lbl = Gtk.Label(label=f"H{entry.level}")
+            lvl_lbl.add_css_class("dim-label")
+            lvl_lbl.add_css_class("caption")
+            row_box.append(lvl_lbl)
+
+            title_lbl = Gtk.Label(label=entry.title, xalign=0.0, hexpand=True)
+            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            title_lbl.set_tooltip_text(entry.title)
+            row_box.append(title_lbl)
+
+            page_lbl = Gtk.Label(label=_("badge_page_fmt").format(entry.page_number + 1), xalign=1.0)
+            page_lbl.add_css_class("dim-label")
+            page_lbl.add_css_class("caption")
+            row_box.append(page_lbl)
+
+            self.preview_list.append(row_box)
+            self._row_checks.append((chk, entry))
+
+        self.preview_stack.set_visible_child_name("list")
+        self._update_selected_count()
+
+    def set_all_checked(self, checked: bool):
+        """Check or uncheck all candidate rows in the preview list."""
+        val = bool(checked)
+        for chk, _entry in self._row_checks:
+            if chk.get_active() != val:
+                chk.set_active(val)
+        self._update_selected_count()
+
+    def get_checked_entries(self) -> List[TocEntry]:
+        """Return cloned TocEntry list for all currently checked candidates."""
+        return [entry.clone() for chk, entry in self._row_checks if chk.get_active()]
+
+    def _update_selected_count(self):
+        total = len(self._row_checks)
+        selected = sum(1 for chk, _e in self._row_checks if chk.get_active())
+        self.selected_count_label.set_text(_("toc_auto_selected_count").format(selected, total))
+        self.apply_btn.set_sensitive(selected > 0)
+
+    def _submit(self):
+        chosen = self.get_checked_entries()
+        if not chosen:
+            return
+        replace = bool(self.replace_existing_check.get_active()) if self._existing_count > 0 else True
+        if callable(self._on_apply):
+            self._on_apply(chosen, replace)
+        self.close()
+
+
 class TocRowItem(GObject.Object):
     """List model item backing a single visible row in TocSidebar."""
 
@@ -604,6 +815,12 @@ class TocSidebar(Gtk.Box):
         self.delete_bookmark_btn.connect("clicked", lambda _b: self.delete_entry(delete_subtree=False))
         self.editor_toolbar_slot.append(self.delete_bookmark_btn)
 
+        self.auto_generate_toc_btn = Gtk.Button.new_from_icon_name("view-list-symbolic")
+        self.auto_generate_toc_btn.add_css_class("flat")
+        self.auto_generate_toc_btn.set_tooltip_text(_("toc_auto_generate_tip"))
+        self.auto_generate_toc_btn.connect("clicked", lambda _b: self.open_auto_generate_dialog())
+        self.editor_toolbar_slot.append(self.auto_generate_toc_btn)
+
         self.append(self.editor_toolbar_slot)
 
         # Quick filter entry
@@ -653,6 +870,11 @@ class TocSidebar(Gtk.Box):
         )
         self.empty_label.add_css_class("dim-label")
         empty_box.append(self.empty_label)
+
+        self.empty_auto_generate_btn = Gtk.Button(label=_("toc_auto_generate_btn"))
+        self.empty_auto_generate_btn.set_halign(Gtk.Align.CENTER)
+        self.empty_auto_generate_btn.connect("clicked", lambda _b: self.open_auto_generate_dialog())
+        empty_box.append(self.empty_auto_generate_btn)
 
         self.content_stack = Gtk.Stack(vexpand=True, hexpand=True)
         self.content_stack.add_named(empty_box, "empty")
@@ -1017,6 +1239,9 @@ class TocSidebar(Gtk.Box):
         has_sel = has_doc and (0 <= sel_idx < len(self._entries))
 
         self.add_bookmark_btn.set_sensitive(has_doc)
+        self.auto_generate_toc_btn.set_sensitive(has_doc)
+        self.empty_auto_generate_btn.set_sensitive(has_doc)
+        self.empty_auto_generate_btn.set_visible(has_doc and len(self._entries) == 0)
         self.edit_bookmark_btn.set_sensitive(has_sel)
         self.delete_bookmark_btn.set_sensitive(has_sel)
 
@@ -1234,6 +1459,53 @@ class TocSidebar(Gtk.Box):
         if present:
             dlg.present()
         return dlg
+
+    def open_auto_generate_dialog(
+        self,
+        max_levels: int = 3,
+        present: bool = True,
+    ) -> Optional[AutoGenerateTocDialog]:
+        """Open the Auto-Generate TOC preview dialog allowing inspection and selective application."""
+        if not self._has_open_doc():
+            return None
+        doc = getattr(self.editor_window, "doc", None)
+
+        def _on_apply(chosen: List[TocEntry], replace_existing: bool):
+            if replace_existing:
+                merged = list(chosen)
+            else:
+                merged = [e.clone() for e in self._entries] + list(chosen)
+            normalized = pdf_handler.validate_toc_hierarchy(merged, page_count=self._get_page_count())
+            first_id = chosen[0].entry_id if chosen else None
+            self._commit_entries(normalized, description="Auto-Generate TOC", select_entry_id=first_id)
+
+        dlg = AutoGenerateTocDialog(
+            parent_window=self.editor_window,
+            doc=doc,
+            existing_count=len(self._entries),
+            initial_max_levels=max_levels,
+            on_apply=_on_apply,
+        )
+        if present:
+            dlg.present()
+        return dlg
+
+    def auto_generate_toc(self, max_levels: int = 3, replace_existing: bool = True) -> List[TocEntry]:
+        """Detect heading candidates from the active document and apply them via EditTocCommand."""
+        if not self._has_open_doc():
+            return []
+        doc = getattr(self.editor_window, "doc", None)
+        detected = pdf_handler.detect_heading_candidates(doc, max_levels=max_levels)
+        if not detected:
+            return []
+        merged = list(detected) if replace_existing else ([e.clone() for e in self._entries] + list(detected))
+        normalized = pdf_handler.validate_toc_hierarchy(merged, page_count=self._get_page_count())
+        self._commit_entries(
+            normalized,
+            description="Auto-Generate TOC",
+            select_entry_id=detected[0].entry_id if detected else None,
+        )
+        return normalized
 
     # -----------------------------------------------------------------------
     # Navigation, collapse, filter, and active-section synchronization

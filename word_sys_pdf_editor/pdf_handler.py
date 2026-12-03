@@ -8658,6 +8658,191 @@ def apply_toc_entries(doc, entries: List[Any]) -> Tuple[bool, Optional[str]]:
     return True, None
 
 
+def detect_heading_candidates(
+    doc,
+    max_levels: int = 3,
+    min_size_ratio: float = 1.15,
+    include_bold_body: bool = True,
+    deduplicate: bool = True,
+) -> List[Any]:
+    """Detect candidate TOC headings from document typography (font sizes & bold weights).
+
+    Analyzes text spans relative to the document's character-weighted median body font size
+    to classify Level 1..max_levels headings while ignoring body paragraphs, standalone page
+    numbers, and repeated running headers/footers.
+    """
+    from .models import TocEntry
+
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+
+    try:
+        page_count = len(doc)
+    except Exception:
+        return []
+    if page_count <= 0:
+        return []
+
+    max_lvl = max(1, min(6, int(max_levels)))
+    ratio_thresh = max(1.02, float(min_size_ratio))
+    dict_flags = getattr(fitz, "TEXTFLAGS_DICT", 0) & ~getattr(fitz, "TEXT_PRESERVE_IMAGES", 0)
+    page_num_re = re.compile(r"^(?:[-–—\s]*\d+[-–—\s]*|page\s+\d+(?:\s*(?:/|of)\s*\d+)?)$", re.IGNORECASE)
+
+    size_char_weights: Dict[float, int] = {}
+    raw_lines: List[Tuple[int, float, str, float, bool]] = []
+
+    with acquire_worker_doc(doc, allow_readonly=True) as (read_doc, needs_lock):
+        lock_ctx = get_doc_lock(doc) if needs_lock else contextlib.nullcontext()
+        with lock_ctx:
+            for p_idx in range(page_count):
+                try:
+                    page = read_doc[p_idx]
+                    text_dict = page.get_text("dict", flags=dict_flags)
+                except Exception:
+                    continue
+
+                for block in text_dict.get("blocks", ()):
+                    if block.get("type") != 0:
+                        continue
+                    for line in block.get("lines", ()):
+                        spans = line.get("spans", ())
+                        if not spans:
+                            continue
+                        parts: List[str] = []
+                        total_chars = 0
+                        weighted_size = 0.0
+                        bold_chars = 0
+                        for sp in spans:
+                            txt = str(sp.get("text", ""))
+                            stripped = txt.strip()
+                            if not stripped:
+                                continue
+                            c_len = len(stripped)
+                            sz = float(sp.get("size", 0.0) or 0.0)
+                            if sz <= 0.0:
+                                continue
+                            parts.append(stripped)
+                            total_chars += c_len
+                            weighted_size += sz * c_len
+                            sp_flags = int(sp.get("flags", 0) or 0)
+                            font_low = str(sp.get("font", "") or "").lower()
+                            is_sp_bold = bool(sp_flags & 16) or any(
+                                tok in font_low for tok in ("bold", "black", "semibold", "demi", "heavy")
+                            )
+                            if is_sp_bold:
+                                bold_chars += c_len
+
+                            rounded_sp_sz = round(sz * 2.0) / 2.0
+                            size_char_weights[rounded_sp_sz] = size_char_weights.get(rounded_sp_sz, 0) + c_len
+
+                        if total_chars == 0:
+                            continue
+
+                        line_text = " ".join(parts).strip()
+                        if not line_text or len(line_text) < 2:
+                            continue
+
+                        avg_size = weighted_size / float(total_chars)
+                        rounded_line_size = round(avg_size * 2.0) / 2.0
+                        line_bold = (bold_chars >= total_chars * 0.6)
+                        bbox = line.get("bbox")
+                        line_y0 = float(bbox[1]) if (bbox and len(bbox) >= 2) else 0.0
+
+                        raw_lines.append((p_idx, line_y0, line_text, rounded_line_size, line_bold))
+
+    if not size_char_weights or not raw_lines:
+        return []
+
+    # Compute character-weighted median body font size
+    total_weight = sum(size_char_weights.values())
+    half_weight = total_weight / 2.0
+    cum_weight = 0
+    body_median_size = 10.0
+    for sz in sorted(size_char_weights.keys()):
+        cum_weight += size_char_weights[sz]
+        if cum_weight >= half_weight:
+            body_median_size = sz
+            break
+
+    # Detect repeated running headers/footers across >= 3 distinct pages at similar Y
+    running_header_keys: Set[Tuple[str, int]] = set()
+    if page_count >= 4:
+        header_pages: Dict[Tuple[str, int], Set[int]] = {}
+        for p_idx, y0, txt, _sz, _bold in raw_lines:
+            if len(txt) <= 100:
+                key = (txt.lower(), int(round(y0 / 15.0)))
+                header_pages.setdefault(key, set()).add(p_idx)
+        for key, pages_set in header_pages.items():
+            if len(pages_set) >= 3:
+                running_header_keys.add(key)
+
+    # Filter qualifying heading lines
+    qualifying: List[Tuple[int, float, str, float, bool]] = []
+    for p_idx, y0, txt, sz, is_bold in raw_lines:
+        if len(txt) > 140 or len(txt.split()) > 22:
+            continue
+        if not any(ch.isalpha() for ch in txt):
+            continue
+        if page_num_re.match(txt):
+            continue
+        if (txt.lower(), int(round(y0 / 15.0))) in running_header_keys:
+            continue
+
+        is_larger = sz >= (body_median_size * ratio_thresh)
+        is_bold_subheading = (
+            include_bold_body
+            and is_bold
+            and sz >= (body_median_size * 0.98)
+            and len(txt) <= 90
+            and not txt.endswith((",", ";"))
+        )
+        if is_larger or is_bold_subheading:
+            qualifying.append((p_idx, y0, txt, sz, is_bold))
+
+    if not qualifying:
+        return []
+
+    # Rank distinct heading style tiers: larger font size first, then bold over regular
+    distinct_tiers = sorted(
+        {(sz, is_bold) for (_p, _y, _t, sz, is_bold) in qualifying},
+        key=lambda item: (item[0], 1 if item[1] else 0),
+        reverse=True,
+    )
+
+    # Merge tiers separated by < 0.75 pt with same boldness so minor rounding jitter does not split levels
+    merged_tiers: List[Tuple[float, bool]] = []
+    tier_to_level: Dict[Tuple[float, bool], int] = {}
+    for sz, is_bold in distinct_tiers:
+        assigned_lvl = None
+        for idx, (m_sz, m_bold) in enumerate(merged_tiers):
+            if m_bold == is_bold and abs(m_sz - sz) < 0.75:
+                assigned_lvl = min(idx + 1, max_lvl)
+                break
+        if assigned_lvl is None:
+            merged_tiers.append((sz, is_bold))
+            assigned_lvl = min(len(merged_tiers), max_lvl)
+        tier_to_level[(sz, is_bold)] = assigned_lvl
+
+    candidates: List[TocEntry] = []
+    seen_page_titles: Set[Tuple[int, str]] = set()
+    for p_idx, y0, txt, sz, is_bold in qualifying:
+        norm_title = re.sub(r"\s+", " ", txt).strip().lower()
+        if deduplicate and (p_idx, norm_title) in seen_page_titles:
+            continue
+        seen_page_titles.add((p_idx, norm_title))
+        lvl = tier_to_level.get((sz, is_bold), max_lvl)
+        candidates.append(
+            TocEntry(
+                level=lvl,
+                title=txt,
+                page_number=p_idx,
+                dest_y=round(max(0.0, y0), 1),
+            )
+        )
+
+    return validate_toc_hierarchy(candidates, page_count=page_count)
+
+
 def __getattr__(name: str):
     """Lazily resolve export conversion modules on demand."""
     if name in ("anyconvert", "ConversionMode"):

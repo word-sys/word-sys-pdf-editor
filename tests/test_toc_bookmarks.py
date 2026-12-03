@@ -730,5 +730,175 @@ class TestInteractiveTocEditor(unittest.TestCase):
                 win.destroy()
 
 
+class TestAutoGenerateTocFromHeadings(unittest.TestCase):
+    """Verify heading candidate detection, preview dialog selective apply, and Undo/Redo."""
+
+    def _build_headed_document(self) -> fitz.Document:
+        doc = fitz.open()
+        body_para = (
+            "This is standard body text explaining details of the system architecture and workflow "
+            "across multiple words so the document median font size is firmly established at ten points."
+        )
+        for p_idx in range(5):
+            page = doc.new_page(width=595, height=842)
+            # Repeated running header on every page (should be filtered out)
+            page.insert_text((50, 32), "Annual Technical Manual", fontsize=12, fontname="helv")
+            # Standalone page number at bottom (should be filtered out)
+            page.insert_text((290, 815), str(p_idx + 1), fontsize=10, fontname="helv")
+            # Long body paragraphs establishing 10 pt median
+            page.insert_text((50, 400), body_para, fontsize=10, fontname="helv")
+            page.insert_text((50, 420), body_para, fontsize=10, fontname="helv")
+            page.insert_text((50, 440), body_para, fontsize=10, fontname="helv")
+
+        # Page 0: H1 + duplicate shadow draw of the same H1
+        doc[0].insert_text((50, 90), "1. Introduction", fontsize=18, fontname="hebo")
+        doc[0].insert_text((50.3, 90.2), "1. Introduction", fontsize=18, fontname="hebo")
+
+        # Page 1: H2
+        doc[1].insert_text((50, 110), "1.1 Scope", fontsize=14, fontname="hebo")
+
+        # Page 2: H1
+        doc[2].insert_text((50, 90), "2. Architecture", fontsize=18, fontname="hebo")
+
+        # Page 3: H2 + bold body-size H3 subheading
+        doc[3].insert_text((50, 100), "2.1 Rendering Pipeline", fontsize=14, fontname="hebo")
+        doc[3].insert_text((50, 180), "Key Metrics", fontsize=10, fontname="hebo")
+
+        return doc
+
+    def test_all_seven_languages_have_auto_generate_toc_strings(self):
+        """All 7 locales provide non-empty strings for Auto-Generate TOC button and preview dialog."""
+        from word_sys_pdf_editor import i18n
+
+        keys = (
+            "toc_auto_generate_btn",
+            "toc_auto_generate_tip",
+            "toc_auto_dialog_title",
+            "toc_auto_max_levels",
+            "toc_auto_select_all",
+            "toc_auto_deselect_all",
+            "toc_auto_replace_existing",
+            "toc_auto_selected_count",
+            "toc_auto_no_headings",
+            "toc_auto_apply_btn",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing translation for '{key}' in locale '{lang}'",
+                )
+
+    def test_detect_heading_candidates_levels_bold_headers_and_deduplication(self):
+        """detect_heading_candidates ranks H1/H2/H3, skips headers/page numbers, deduplicates, and respects max_levels."""
+        doc = self._build_headed_document()
+        try:
+            detected = pdf_handler.detect_heading_candidates(doc, max_levels=3)
+            self.assertEqual(
+                [(e.level, e.title, e.page_number) for e in detected],
+                [
+                    (1, "1. Introduction", 0),
+                    (2, "1.1 Scope", 1),
+                    (1, "2. Architecture", 2),
+                    (2, "2.1 Rendering Pipeline", 3),
+                    (3, "Key Metrics", 3),
+                ],
+            )
+            # Every detected entry carries a valid vertical dest_y
+            for entry in detected:
+                self.assertIsNotNone(entry.dest_y)
+                self.assertGreater(entry.dest_y, 50.0)
+
+            # Configurable max_levels=2 caps deepest level at 2
+            capped = pdf_handler.detect_heading_candidates(doc, max_levels=2)
+            self.assertEqual(max(e.level for e in capped), 2)
+        finally:
+            doc.close()
+
+        # Uniform body-only document produces zero false-positive headings
+        plain_doc = fitz.open()
+        for idx in range(2):
+            p = plain_doc.new_page(width=595, height=842)
+            p.insert_text((50, 100), f"Plain paragraph line on page {idx + 1}.", fontsize=11, fontname="helv")
+        try:
+            self.assertEqual(pdf_handler.detect_heading_candidates(plain_doc), [])
+        finally:
+            plain_doc.close()
+
+    def test_auto_generate_toc_preview_dialog_selective_apply_and_undo_redo(self):
+        """AutoGenerateTocDialog lets users uncheck items, applies selected entries via EditTocCommand, and supports Undo/Redo."""
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_auto_toc_dialog")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_left_sidebar_settings(settings_manager=mgr)
+
+            doc = self._build_headed_document()
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            sess.toc_entries = [TocEntry(level=1, title="Existing Manual Entry", page_number=0)]
+            sess.toc_modified = False
+            try:
+                win.set_active_session(sess)
+                sb = win.toc_sidebar
+
+                dlg = sb.open_auto_generate_dialog(max_levels=3, present=False)
+                self.assertIsNotNone(dlg)
+                self.assertEqual(dlg.preview_stack.get_visible_child_name(), "list")
+                self.assertEqual(len(dlg.get_checked_entries()), 5)
+                self.assertTrue(dlg.apply_btn.get_sensitive())
+
+                # Deselect All disables Apply; Select All re-enables Apply
+                dlg.set_all_checked(False)
+                self.assertEqual(len(dlg.get_checked_entries()), 0)
+                self.assertFalse(dlg.apply_btn.get_sensitive())
+                dlg.set_all_checked(True)
+                self.assertEqual(len(dlg.get_checked_entries()), 5)
+                self.assertTrue(dlg.apply_btn.get_sensitive())
+
+                # Uncheck "1.1 Scope" (index 1) and apply replacing existing bookmarks
+                dlg._row_checks[1][0].set_active(False)
+                self.assertEqual(len(dlg.get_checked_entries()), 4)
+                dlg.replace_existing_check.set_active(True)
+                dlg._submit()
+                dlg.destroy()
+
+                self.assertEqual(
+                    [e.title for e in sess.toc_entries],
+                    ["1. Introduction", "2. Architecture", "2.1 Rendering Pipeline", "Key Metrics"],
+                )
+                self.assertTrue(sess.toc_modified)
+                self.assertTrue(sess.is_modified)
+
+                # Undo restores original "Existing Manual Entry"
+                win.undo_manager.undo()
+                self.assertEqual([e.title for e in sess.toc_entries], ["Existing Manual Entry"])
+                self.assertFalse(sess.toc_modified)
+
+                # Redo re-applies the 4 selected generated bookmarks
+                win.undo_manager.redo()
+                self.assertEqual(
+                    [e.title for e in sess.toc_entries],
+                    ["1. Introduction", "2. Architecture", "2.1 Rendering Pipeline", "Key Metrics"],
+                )
+            finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
