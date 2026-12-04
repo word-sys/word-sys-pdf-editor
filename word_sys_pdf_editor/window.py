@@ -922,6 +922,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._active_ocr_pipeline = None
         self._active_streaming_ocr_cmd = None
         self._font_combo_populated = False
+        try:
+            from .settings_manager import get_settings_manager
+            _init_reading_mode = pdf_handler.normalize_reading_color_mode(
+                get_settings_manager().get("reading_color_mode", "normal")
+            )
+        except Exception:
+            _init_reading_mode = "normal"
+        self.reading_color_mode = _init_reading_mode
+        self._last_non_night_reading_mode = _init_reading_mode if _init_reading_mode != "night" else "normal"
+        pdf_handler.set_reading_color_mode(_init_reading_mode, invalidate_caches=False)
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -2936,6 +2946,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.ocr_overlay_btn.connect("toggled", lambda b: self.set_ocr_overlay_mode(b.get_active()))
         self.toolbar_row1.append(self.ocr_overlay_btn)
 
+        self.reading_mode_button = Gtk.MenuButton()
+        self.reading_mode_button.set_icon_name("display-brightness-symbolic")
+        self.reading_mode_button.set_tooltip_text(_("reading_mode_tip"))
+        self.reading_mode_button.set_menu_model(self._build_reading_mode_menu_model())
+        self.toolbar_row1.append(self.reading_mode_button)
+        self._sync_reading_mode_controls()
+
         self.toolbar_row1.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6))
 
         self.prev_button = Gtk.Button.new_from_icon_name("go-previous-symbolic")
@@ -3529,6 +3546,86 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._update_dock_all_palettes_action()
         return count
 
+    def _build_reading_mode_menu_model(self) -> Gio.Menu:
+        """Build a Gio.Menu listing all non-destructive display reading color filter modes."""
+        menu = Gio.Menu()
+        mode_specs = (
+            ("normal", "reading_mode_normal"),
+            ("night", "reading_mode_night"),
+            ("sepia", "reading_mode_sepia"),
+            ("high_contrast", "reading_mode_high_contrast"),
+        )
+        for mode_id, label_key in mode_specs:
+            item = Gio.MenuItem.new(_(label_key), None)
+            item.set_action_and_target_value("win.reading_color_mode", GLib.Variant.new_string(mode_id))
+            menu.append_item(item)
+        return menu
+
+    def _sync_reading_mode_controls(self):
+        """Sync toolbar selector icon/styling and stateful Gio action with `self.reading_color_mode`."""
+        mode = pdf_handler.normalize_reading_color_mode(getattr(self, "reading_color_mode", "normal"))
+        icon_map = {
+            "normal": "display-brightness-symbolic",
+            "night": "weather-clear-night-symbolic",
+            "sepia": "weather-clear-symbolic",
+            "high_contrast": "weather-clear-night-symbolic",
+        }
+        btn = getattr(self, "reading_mode_button", None)
+        if btn is not None:
+            btn.set_icon_name(icon_map.get(mode, "display-brightness-symbolic"))
+            if mode != "normal":
+                btn.add_css_class("accent")
+            else:
+                btn.remove_css_class("accent")
+        act = self.lookup_action("reading_color_mode") if hasattr(self, "lookup_action") else None
+        if act is not None and hasattr(act, "set_state"):
+            cur_state = act.get_state()
+            if cur_state is None or cur_state.get_string() != mode:
+                act.set_state(GLib.Variant.new_string(mode))
+
+    def set_reading_color_mode(self, mode: str, persist: bool = True, settings_manager=None) -> str:
+        """Apply a non-destructive display-only reading color filter (normal / night / sepia / high_contrast)."""
+        norm = pdf_handler.normalize_reading_color_mode(mode)
+        if norm != "night":
+            self._last_non_night_reading_mode = norm
+        self.reading_color_mode = norm
+        pdf_handler.set_reading_color_mode(norm, invalidate_caches=True)
+
+        if persist:
+            from .settings_manager import get_settings_manager
+            mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+            if settings_manager is not None:
+                self._settings_manager = settings_manager
+            try:
+                mgr.set("reading_color_mode", norm)
+            except Exception as exc:
+                print(f"Warning: could not persist reading_color_mode: {exc}")
+
+        self._sync_reading_mode_controls()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return norm
+
+    def toggle_night_reading_mode(self, persist: bool = True, settings_manager=None) -> str:
+        """Toggle Night Reading mode on/off (Ctrl+Alt+I)."""
+        cur = pdf_handler.normalize_reading_color_mode(getattr(self, "reading_color_mode", "normal"))
+        if cur == "night":
+            restore = getattr(self, "_last_non_night_reading_mode", "normal")
+            if restore == "night":
+                restore = "normal"
+            return self.set_reading_color_mode(restore, persist=persist, settings_manager=settings_manager)
+        self._last_non_night_reading_mode = cur
+        return self.set_reading_color_mode("night", persist=persist, settings_manager=settings_manager)
+
+    def apply_reading_color_mode_settings(self, settings_manager=None) -> str:
+        """Load and apply persisted reading_color_mode from SettingsManager without re-writing disk."""
+        from .settings_manager import get_settings_manager
+        mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+        mode = mgr.get("reading_color_mode", "normal")
+        return self.set_reading_color_mode(mode, persist=False, settings_manager=mgr)
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -3951,6 +4048,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_toggle_eco.connect('activate', on_toggle_eco_activate)
         self.add_action(action_toggle_eco)
 
+        action_reading_color_mode = Gio.SimpleAction.new_stateful(
+            'reading_color_mode',
+            GLib.VariantType.new('s'),
+            GLib.Variant.new_string(getattr(self, 'reading_color_mode', 'normal')),
+        )
+        action_reading_color_mode.connect(
+            'activate',
+            lambda a, param: self.set_reading_color_mode(param.get_string() if param else 'normal', persist=True),
+        )
+        self.add_action(action_reading_color_mode)
+
+        action_toggle_night = Gio.SimpleAction.new('toggle_night_reading', None)
+        action_toggle_night.connect('activate', lambda a, p: self.toggle_night_reading_mode(persist=True))
+        self.add_action(action_toggle_night)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -3989,6 +4101,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle_left_sidebar", ["F9", "<Control>backslash"])
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
+            app.set_accels_for_action("win.toggle_night_reading", ["<Control><Alt>i"])
             app.set_accels_for_action("win.go_to_page", ["<Control>g"])
             app.set_accels_for_action("win.nav_back", ["<Alt>Left"])
             app.set_accels_for_action("win.nav_forward", ["<Alt>Right"])
@@ -6927,11 +7040,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             rendered_tile_fallback = True
 
                     if not rendered_tile_fallback:
+                        pr, pg, pb = pdf_handler.get_reading_mode_page_placeholder_rgb(
+                            getattr(self, "reading_color_mode", "normal")
+                        )
                         cr.save()
-                        cr.set_source_rgb(1.0, 1.0, 1.0)
+                        cr.set_source_rgb(pr, pg, pb)
                         cr.rectangle(tx0, ty0, tw, th)
                         cr.fill()
-                        cr.set_source_rgb(0.9, 0.9, 0.9)
+                        cr.set_source_rgb(0.5 if pr < 0.5 else 0.9, 0.5 if pg < 0.5 else 0.9, 0.5 if pb < 0.5 else 0.9)
                         cr.set_line_width(1.0)
                         cr.rectangle(tx0, ty0, tw, th)
                         cr.stroke()
@@ -7004,11 +7120,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             rendered_fallback = True
 
                     if not rendered_fallback:
+                        pr, pg, pb = pdf_handler.get_reading_mode_page_placeholder_rgb(
+                            getattr(self, "reading_color_mode", "normal")
+                        )
                         cr.save()
-                        cr.set_source_rgb(1.0, 1.0, 1.0)
+                        cr.set_source_rgb(pr, pg, pb)
                         cr.rectangle(0, 0, page_w, page_h)
                         cr.fill()
-                        cr.set_source_rgb(0.85, 0.85, 0.85)
+                        cr.set_source_rgb(0.45 if pr < 0.5 else 0.85, 0.45 if pg < 0.5 else 0.85, 0.45 if pb < 0.5 else 0.85)
                         cr.set_line_width(1.0)
                         cr.rectangle(0, 0, page_w, page_h)
                         cr.stroke()
@@ -18028,6 +18147,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 menu.append_section(None, pref_section)
 
             app_section = Gio.Menu()
+            app_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
             app_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             app_section.append(_("menu_preferences"), "win.preferences")
             app_section.append(_("menu_quick_guide"), "win.quick_guide")

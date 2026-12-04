@@ -349,6 +349,13 @@ FLOATING_PALETTE_MAX_WIDTH: int = 1200
 FLOATING_PALETTE_MIN_HEIGHT: int = 54
 FLOATING_PALETTE_MAX_HEIGHT: int = 1200
 
+VALID_READING_COLOR_MODES: Tuple[str, ...] = (
+    "normal",
+    "night",
+    "sepia",
+    "high_contrast",
+)
+
 
 def validate_floating_palettes(raw: Any) -> Dict[str, Dict[str, Any]]:
     """Validate and normalize persisted floating palette states and window size hints."""
@@ -395,6 +402,7 @@ def get_default_settings() -> Dict[str, Any]:
         "left_sidebar_visible": True,
         "left_sidebar_width": LEFT_SIDEBAR_DEFAULT_WIDTH,
         "floating_palettes": {},
+        "reading_color_mode": "normal",
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
         "hamburger_menu_preset": "standard",
@@ -472,6 +480,13 @@ def validate_setting_value(key: str, value: Any) -> Any:
 
     if key == "floating_palettes":
         return validate_floating_palettes(value)
+
+    if key == "reading_color_mode":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in VALID_READING_COLOR_MODES:
+                return low
+        return "normal"
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():

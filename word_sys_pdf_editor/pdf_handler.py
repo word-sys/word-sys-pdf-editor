@@ -395,23 +395,158 @@ def resolve_device_scale(widget=None, cr=None, override: Optional[float] = None)
     return 1.0
 
 
-def _make_page_cache_key(doc_id: int, page_index: int, zoom_level: float, device_scale: float = 1.0):
+READING_COLOR_MODES: Tuple[str, ...] = (
+    "normal",
+    "night",
+    "sepia",
+    "high_contrast",
+)
+_reading_color_mode: str = "normal"
+_reading_color_mode_lock = threading.Lock()
+
+
+def normalize_reading_color_mode(mode: Optional[str]) -> str:
+    """Validate and normalize a reading color filter mode to a canonical identifier."""
+    if isinstance(mode, str):
+        low = mode.strip().lower()
+        if low in READING_COLOR_MODES:
+            return low
+    return "normal"
+
+
+def get_reading_color_mode() -> str:
+    """Return the currently active non-destructive display reading color mode."""
+    with _reading_color_mode_lock:
+        return _reading_color_mode
+
+
+def set_reading_color_mode(mode: Optional[str], invalidate_caches: bool = True) -> str:
+    """Set the active display-only reading color mode and clear rendered surface caches when changed."""
+    global _reading_color_mode
+    norm = normalize_reading_color_mode(mode)
+    changed = False
+    with _reading_color_mode_lock:
+        if _reading_color_mode != norm:
+            _reading_color_mode = norm
+            changed = True
+    if changed and invalidate_caches:
+        invalidate_page_cache(doc=None)
+    return norm
+
+
+def get_reading_mode_page_placeholder_rgb(mode: Optional[str] = None) -> Tuple[float, float, float]:
+    """Return comfortable placeholder fill RGB for unloading pages matching the active reading filter."""
+    eff = normalize_reading_color_mode(mode if mode is not None else get_reading_color_mode())
+    if eff == "night":
+        return (0.102, 0.102, 0.106)
+    if eff == "sepia":
+        return (0.961, 0.922, 0.839)
+    if eff == "high_contrast":
+        return (0.031, 0.031, 0.035)
+    return (1.0, 1.0, 1.0)
+
+
+def apply_reading_color_filter_bgra(dest_bgra: np.ndarray, mode: Optional[str]) -> None:
+    """Apply a non-destructive display-only color filter in-place to a `(H, W, 4)` uint8 BGRA/BGRX array.
+
+    Strictly preserves the alpha/padding channel (`dest_bgra[..., 3]`).
+    """
+    eff = normalize_reading_color_mode(mode)
+    if eff == "normal" or dest_bgra is None or dest_bgra.size == 0:
+        return
+
+    bgr = dest_bgra[..., :3]
+
+    if eff == "night":
+        # Hue-preserving lightness inversion (HSL L -> 1 - L) mapped to comfortable charcoal paper [26..232]
+        bgr_i32 = bgr.astype(np.int32)
+        c_max = np.max(bgr_i32, axis=2, keepdims=True)
+        c_min = np.min(bgr_i32, axis=2, keepdims=True)
+        inv = bgr_i32 + (255 - (c_max + c_min))
+        np.clip(inv, 0, 255, out=inv)
+        # Soft dark-paper dynamic range: white -> #1a1a1a (26), black -> #e8e8e8 (232)
+        mapped = 26 + ((inv * 206) // 255)
+        bgr[...] = mapped.astype(np.uint8)
+        return
+
+    if eff == "sepia":
+        # Warm parchment tint: black -> warm espresso (R=32,G=24,B=18), white -> warm cream (R=245,G=235,B=214)
+        # Gently softens saturation by 15% toward luminance while preserving diagram readability.
+        b = bgr[..., 0].astype(np.float32)
+        g = bgr[..., 1].astype(np.float32)
+        r = bgr[..., 2].astype(np.float32)
+        lum = 0.114 * b + 0.587 * g + 0.299 * r
+        b_soft = b * 0.85 + lum * 0.15
+        g_soft = g * 0.85 + lum * 0.15
+        r_soft = r * 0.85 + lum * 0.15
+        # Linear paper mapping per channel
+        bgr[..., 0] = np.clip(18.0 + b_soft * (196.0 / 255.0), 0.0, 255.0).astype(np.uint8)
+        bgr[..., 1] = np.clip(24.0 + g_soft * (211.0 / 255.0), 0.0, 255.0).astype(np.uint8)
+        bgr[..., 2] = np.clip(32.0 + r_soft * (213.0 / 255.0), 0.0, 255.0).astype(np.uint8)
+        return
+
+    if eff == "high_contrast":
+        # High-contrast dark accessibility transform: hue-preserving inversion + crisp midtone contrast boost
+        bgr_i32 = bgr.astype(np.int32)
+        c_max = np.max(bgr_i32, axis=2, keepdims=True)
+        c_min = np.min(bgr_i32, axis=2, keepdims=True)
+        inv = bgr_i32 + (255 - (c_max + c_min))
+        np.clip(inv, 0, 255, out=inv)
+        # Contrast boost (~1.48x around 128) mapped to [8..255] for WCAG AAA dark reading clarity
+        boosted = 128 + (((inv - 128) * 37) // 25)
+        np.clip(boosted, 8, 255, out=boosted)
+        bgr[...] = boosted.astype(np.uint8)
+        return
+
+
+def apply_reading_color_filter_to_surface(surface: Optional[cairo.ImageSurface], mode: Optional[str]) -> Optional[cairo.ImageSurface]:
+    """Apply a reading color filter in-place to an existing Cairo ImageSurface (RGB24 / ARGB32)."""
+    eff = normalize_reading_color_mode(mode)
+    if surface is None or eff == "normal":
+        return surface
+    try:
+        w = int(surface.get_width())
+        h = int(surface.get_height())
+        stride = int(surface.get_stride())
+        if w <= 0 or h <= 0 or stride < w * 4:
+            return surface
+        surface.flush()
+        buf = surface.get_data()
+        arr = np.frombuffer(buf, dtype=np.uint8)
+        if stride == w * 4:
+            bgra = arr.reshape((h, w, 4))
+        else:
+            bgra = arr.reshape((h, stride))[:, :w * 4].reshape((h, w, 4))
+        apply_reading_color_filter_bgra(bgra, eff)
+        surface.mark_dirty()
+    except Exception as exc:
+        print(f"Warning: failed to apply reading color filter '{eff}' to Cairo surface: {exc}")
+    return surface
+
+
+def _make_page_cache_key(doc_id: int, page_index: int, zoom_level: float, device_scale: float = 1.0, color_mode: Optional[str] = None):
     zoom_rounded = round(float(zoom_level), 4)
     scale_norm = normalize_device_scale(device_scale)
-    if abs(scale_norm - 1.0) < 0.001:
-        return (doc_id, page_index, zoom_rounded)
-    return (doc_id, page_index, zoom_rounded, scale_norm)
+    eff_mode = normalize_reading_color_mode(color_mode if color_mode is not None else get_reading_color_mode())
+    if eff_mode == "normal":
+        if abs(scale_norm - 1.0) < 0.001:
+            return (doc_id, page_index, zoom_rounded)
+        return (doc_id, page_index, zoom_rounded, scale_norm)
+    return (doc_id, page_index, zoom_rounded, scale_norm, eff_mode)
 
 
-def _make_tile_cache_key(doc_id: int, page_index: int, zoom_level: float, col: int, row: int, device_scale: float = 1.0):
+def _make_tile_cache_key(doc_id: int, page_index: int, zoom_level: float, col: int, row: int, device_scale: float = 1.0, color_mode: Optional[str] = None):
     zoom_rounded = round(float(zoom_level), 4)
     scale_norm = normalize_device_scale(device_scale)
-    if abs(scale_norm - 1.0) < 0.001:
-        return (doc_id, page_index, zoom_rounded, int(col), int(row))
-    return (doc_id, page_index, zoom_rounded, int(col), int(row), scale_norm)
+    eff_mode = normalize_reading_color_mode(color_mode if color_mode is not None else get_reading_color_mode())
+    if eff_mode == "normal":
+        if abs(scale_norm - 1.0) < 0.001:
+            return (doc_id, page_index, zoom_rounded, int(col), int(row))
+        return (doc_id, page_index, zoom_rounded, int(col), int(row), scale_norm)
+    return (doc_id, page_index, zoom_rounded, int(col), int(row), scale_norm, eff_mode)
 
 
-def pixmap_to_cairo_surface(pix, device_scale: float = 1.0):
+def pixmap_to_cairo_surface(pix, device_scale: float = 1.0, color_mode: Optional[str] = None):
     """Convert PyMuPDF Pixmap directly to Cairo ImageSurface via direct memory transfer into Cairo-allocated buffer."""
     if pix is None or pix.width <= 0 or pix.height <= 0:
         return None, None
@@ -470,6 +605,12 @@ def pixmap_to_cairo_surface(pix, device_scale: float = 1.0):
                 dest_bgra[..., 3] = 255            # X/Padding
             else:
                 return None, None
+
+        eff_color_mode = normalize_reading_color_mode(
+            color_mode if color_mode is not None else get_reading_color_mode()
+        )
+        if eff_color_mode != "normal":
+            apply_reading_color_filter_bgra(dest_bgra, eff_color_mode)
 
         surface.mark_dirty()
         scale_norm = normalize_device_scale(device_scale)
@@ -661,12 +802,16 @@ class PageRasterizerPool:
             return None
         doc_id = id(doc)
         scale_norm = normalize_device_scale(device_scale)
+        active_mode = get_reading_color_mode()
         global _cairo_page_cache, _preview_page_cache
         candidates = []
         for store in (_cairo_page_cache, _preview_page_cache):
             with getattr(store, '_lock', threading.Lock()):
                 for k in list(store.keys()):
                     if k[0] == doc_id and k[1] == page_index:
+                        key_mode = k[4] if len(k) >= 5 else "normal"
+                        if key_mode != active_mode:
+                            continue
                         surf = store.get(k)
                         if (
                             surf is not None
