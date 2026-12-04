@@ -356,6 +356,12 @@ VALID_READING_COLOR_MODES: Tuple[str, ...] = (
     "high_contrast",
 )
 
+VALID_PAGE_LAYOUT_MODES: Tuple[str, ...] = (
+    "single",
+    "two_page",
+    "book_cover",
+)
+
 
 def validate_floating_palettes(raw: Any) -> Dict[str, Dict[str, Any]]:
     """Validate and normalize persisted floating palette states and window size hints."""
@@ -403,6 +409,7 @@ def get_default_settings() -> Dict[str, Any]:
         "left_sidebar_width": LEFT_SIDEBAR_DEFAULT_WIDTH,
         "floating_palettes": {},
         "reading_color_mode": "normal",
+        "page_layout_mode": "single",
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
         "hamburger_menu_preset": "standard",
@@ -487,6 +494,13 @@ def validate_setting_value(key: str, value: Any) -> Any:
             if low in VALID_READING_COLOR_MODES:
                 return low
         return "normal"
+
+    if key == "page_layout_mode":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in VALID_PAGE_LAYOUT_MODES:
+                return low
+        return "single"
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():

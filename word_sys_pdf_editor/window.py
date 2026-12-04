@@ -115,6 +115,61 @@ class UniformPageOffsets(list):
         return list(self)
 
 
+VALID_PAGE_LAYOUT_MODES: Tuple[str, ...] = ("single", "two_page", "book_cover")
+
+
+def normalize_page_layout_mode(mode: Any) -> str:
+    """Normalize a page layout mode string to 'single', 'two_page', or 'book_cover'."""
+    if isinstance(mode, str):
+        low = mode.strip().lower()
+        if low in VALID_PAGE_LAYOUT_MODES:
+            return low
+    return "single"
+
+
+def build_spread_rows(num_pages: int, layout_mode: str = "single") -> List[List[int]]:
+    """Group 0-based page indices into visual rows for single, two_page, or book_cover spread layouts."""
+    n = int(num_pages)
+    if n <= 0:
+        return []
+    mode = normalize_page_layout_mode(layout_mode)
+    if mode == "single":
+        return [[i] for i in range(n)]
+    rows: List[List[int]] = []
+    idx = 0
+    if mode == "book_cover":
+        rows.append([0])
+        idx = 1
+    while idx < n:
+        if idx + 1 < n:
+            rows.append([idx, idx + 1])
+            idx += 2
+        else:
+            rows.append([idx])
+            idx += 1
+    return rows
+
+
+def get_spread_row_for_page(page_index: int, num_pages: int, layout_mode: str = "single") -> List[int]:
+    """Return the 1- or 2-page spread row containing `page_index` in O(1) time."""
+    n = int(num_pages)
+    if n <= 0:
+        return []
+    idx = max(0, min(n - 1, int(page_index)))
+    mode = normalize_page_layout_mode(layout_mode)
+    if mode == "single":
+        return [idx]
+    if mode == "book_cover":
+        if idx == 0:
+            return [0]
+        left = ((idx - 1) // 2) * 2 + 1
+    else:
+        left = (idx // 2) * 2
+    if left + 1 < n:
+        return [left, left + 1]
+    return [left]
+
+
 class VirtualDrawingArea(Gtk.DrawingArea):
     """Sub-viewport virtualized DrawingArea for massive documents and extreme zoom levels.
 
@@ -924,14 +979,23 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._font_combo_populated = False
         try:
             from .settings_manager import get_settings_manager
+            _init_mgr = get_settings_manager()
             _init_reading_mode = pdf_handler.normalize_reading_color_mode(
-                get_settings_manager().get("reading_color_mode", "normal")
+                _init_mgr.get("reading_color_mode", "normal")
+            )
+            _init_page_layout_mode = normalize_page_layout_mode(
+                _init_mgr.get("page_layout_mode", "single")
             )
         except Exception:
             _init_reading_mode = "normal"
+            _init_page_layout_mode = "single"
         self.reading_color_mode = _init_reading_mode
         self._last_non_night_reading_mode = _init_reading_mode if _init_reading_mode != "night" else "normal"
         pdf_handler.set_reading_color_mode(_init_reading_mode, invalidate_caches=False)
+        self.page_layout_mode = _init_page_layout_mode
+        self._continuous_spread_rows = []
+        self._continuous_row_widths = []
+        self._continuous_layout_mode = None
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -2953,6 +3017,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.toolbar_row1.append(self.reading_mode_button)
         self._sync_reading_mode_controls()
 
+        self.page_layout_button = Gtk.MenuButton()
+        self.page_layout_button.set_icon_name("view-paged-symbolic")
+        self.page_layout_button.set_tooltip_text(_("page_layout_tip"))
+        self.page_layout_button.set_menu_model(self._build_page_layout_menu_model())
+        self.toolbar_row1.append(self.page_layout_button)
+        self._sync_page_layout_controls()
+
         self.toolbar_row1.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6))
 
         self.prev_button = Gtk.Button.new_from_icon_name("go-previous-symbolic")
@@ -3626,6 +3697,88 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         mode = mgr.get("reading_color_mode", "normal")
         return self.set_reading_color_mode(mode, persist=False, settings_manager=mgr)
 
+    def _build_page_layout_menu_model(self) -> Gio.Menu:
+        """Build a Gio.Menu listing Single Page, Two-Page Spread, and Book Cover Spread modes."""
+        menu = Gio.Menu()
+        layout_specs = (
+            ("single", "page_layout_single"),
+            ("two_page", "page_layout_two_page"),
+            ("book_cover", "page_layout_book_cover"),
+        )
+        for mode_id, label_key in layout_specs:
+            item = Gio.MenuItem.new(_(label_key), None)
+            item.set_action_and_target_value("win.page_layout_mode", GLib.Variant.new_string(mode_id))
+            menu.append_item(item)
+        return menu
+
+    def _sync_page_layout_controls(self):
+        """Sync toolbar layout selector icon/styling and stateful Gio action with `self.page_layout_mode`."""
+        mode = self._get_active_page_layout_mode()
+        icon_map = {
+            "single": "view-paged-symbolic",
+            "two_page": "view-dual-symbolic",
+            "book_cover": "view-dual-symbolic",
+        }
+        btn = getattr(self, "page_layout_button", None)
+        if btn is not None:
+            btn.set_icon_name(icon_map.get(mode, "view-paged-symbolic"))
+            if mode != "single":
+                btn.add_css_class("accent")
+            else:
+                btn.remove_css_class("accent")
+        act = self.lookup_action("page_layout_mode") if hasattr(self, "lookup_action") else None
+        if act is not None and hasattr(act, "set_state"):
+            cur_state = act.get_state()
+            if cur_state is None or cur_state.get_string() != mode:
+                act.set_state(GLib.Variant.new_string(mode))
+
+    def set_page_layout_mode(self, mode: str, persist: bool = True, settings_manager=None) -> str:
+        """Switch canvas page layout between 'single', 'two_page', and 'book_cover'."""
+        norm = normalize_page_layout_mode(mode)
+        self.page_layout_mode = norm
+        self._continuous_layout_mode = None
+
+        if persist:
+            from .settings_manager import get_settings_manager
+            mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+            if settings_manager is not None:
+                self._settings_manager = settings_manager
+            try:
+                mgr.set("page_layout_mode", norm)
+            except Exception as exc:
+                print(f"Warning: could not persist page_layout_mode: {exc}")
+
+        self._sync_page_layout_controls()
+
+        if self.doc and len(self.doc) > 0:
+            target_page = max(0, min(len(self.doc) - 1, getattr(self, "current_page_index", 0)))
+            self._update_canvas_content_size()
+            if getattr(self, "continuous_scroll", False):
+                if hasattr(self, "continuous_page_offsets") and 0 <= target_page < len(self.continuous_page_offsets):
+                    target_y = self.continuous_page_offsets[target_page][1]
+                    v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, "pdf_scroll") and self.pdf_scroll else None
+                    if v_adj:
+                        self._is_programmatic_scrolling = True
+                        v_adj.set_value(target_y)
+                        self._is_programmatic_scrolling = False
+            elif getattr(self, "async_page_rendering", True) and not getattr(self.doc, "is_closed", False):
+                device_scale = PdfEditorWindow._get_canvas_device_scale(self)
+                for p_idx in get_spread_row_for_page(target_page, len(self.doc), norm):
+                    pdf_handler.request_page_cairo_surface(self.doc, p_idx, self.zoom_level, progressive=True, device_scale=device_scale)
+
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return norm
+
+    def apply_page_layout_mode_settings(self, settings_manager=None) -> str:
+        """Load and apply persisted page_layout_mode from SettingsManager without re-writing disk."""
+        from .settings_manager import get_settings_manager
+        mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+        mode = mgr.get("page_layout_mode", "single")
+        return self.set_page_layout_mode(mode, persist=False, settings_manager=mgr)
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -4062,6 +4215,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_toggle_night = Gio.SimpleAction.new('toggle_night_reading', None)
         action_toggle_night.connect('activate', lambda a, p: self.toggle_night_reading_mode(persist=True))
         self.add_action(action_toggle_night)
+
+        action_page_layout_mode = Gio.SimpleAction.new_stateful(
+            'page_layout_mode',
+            GLib.VariantType.new('s'),
+            GLib.Variant.new_string(self._get_active_page_layout_mode()),
+        )
+        action_page_layout_mode.connect(
+            'activate',
+            lambda a, param: self.set_page_layout_mode(param.get_string() if param else 'single', persist=True),
+        )
+        self.add_action(action_page_layout_mode)
 
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
@@ -5182,15 +5346,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         GLib.idle_add(_feed_bg_chunk, priority=GLib.PRIORITY_LOW)
 
+    def _get_active_page_layout_mode(self) -> str:
+        """Return normalized active page layout mode ('single', 'two_page', or 'book_cover')."""
+        return normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+
+    def _get_scaled_page_size(self, page_index: int) -> Tuple[float, float]:
+        """Return zoomed (width, height) for `page_index` using fast cached page dimensions."""
+        zoom = float(getattr(self, "zoom_level", 1.0))
+        cache = getattr(self, "_doc_page_sizes_cache", None)
+        if isinstance(cache, dict) and page_index in cache:
+            base_w, base_h = cache[page_index]
+        else:
+            base_w, base_h = self._fast_get_page_dimension(page_index)
+        return (float(base_w * zoom), float(base_h * zoom))
+
+    def _ensure_continuous_layout_valid(self):
+        """Recompute continuous layout if missing, page count changed, or layout mode switched."""
+        if not self.doc:
+            return
+        mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+        if (
+            not hasattr(self, 'continuous_page_offsets')
+            or len(self.continuous_page_offsets) != len(self.doc)
+            or getattr(self, '_continuous_layout_mode', 'single') != mode
+        ):
+            self._recompute_continuous_layout()
+
     def _invalidate_continuous_layout(self):
         """Invalidate continuous layout geometry cache upon page structure or orientation change."""
         self._doc_page_sizes_cache = None
         self._is_geometry_uniform = None
         self._uniform_page_size = None
         self.continuous_page_offsets = []
+        self._continuous_spread_rows = []
+        self._continuous_row_widths = []
+        self._continuous_layout_mode = None
         if hasattr(self, '_invalidate_spatial_index'):
             self._invalidate_spatial_index()
-        if getattr(self, 'continuous_scroll', False):
+        if getattr(self, 'continuous_scroll', False) or normalize_page_layout_mode(getattr(self, "page_layout_mode", "single")) != "single":
             self._update_canvas_content_size()
 
     def _fast_get_page_dimension(self, page_index: int) -> Tuple[float, float]:
@@ -5215,9 +5408,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return (float(getattr(self, 'current_pdf_page_width', 595)), float(getattr(self, 'current_pdf_page_height', 842)))
 
     def _recompute_continuous_layout(self):
-        """Compute cumulative vertical offsets and dimensions for all pages using fast metadata and O(1) uniform indexing."""
+        """Compute cumulative vertical offsets and dimensions for single-page or two-page spread layouts."""
+        layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
         if not self.doc or len(self.doc) == 0:
             self.continuous_page_offsets = []
+            self._continuous_spread_rows = []
+            self._continuous_row_widths = []
+            self._continuous_layout_mode = layout_mode
             self.continuous_total_height = 0.0
             self.continuous_max_width = 0.0
             return
@@ -5243,35 +5440,82 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._is_geometry_uniform = is_uniform
             self._uniform_page_size = first_dim
 
-        if getattr(self, '_is_geometry_uniform', False) and self._uniform_page_size is not None:
-            base_w, base_h = self._uniform_page_size
-            pw = float(base_w * zoom)
-            ph = float(base_h * zoom)
-            stride = ph + gap
-            self.continuous_page_offsets = UniformPageOffsets(num_pages, gap, pw, ph)
-            self.continuous_total_height = gap + num_pages * stride
-            self.continuous_max_width = pw
+        if layout_mode == "single":
+            self._continuous_spread_rows = []
+            self._continuous_row_widths = []
+            self._continuous_layout_mode = "single"
+            if getattr(self, '_is_geometry_uniform', False) and self._uniform_page_size is not None:
+                base_w, base_h = self._uniform_page_size
+                pw = float(base_w * zoom)
+                ph = float(base_h * zoom)
+                stride = ph + gap
+                self.continuous_page_offsets = UniformPageOffsets(num_pages, gap, pw, ph)
+                self.continuous_total_height = gap + num_pages * stride
+                self.continuous_max_width = pw
+                return
+
+            # Non-uniform document fallback (fast cached dimensions, no fitz re-parsing)
+            offsets = []
+            current_y = gap
+            max_w = 0.0
+            for i in range(num_pages):
+                base_w, base_h = self._doc_page_sizes_cache.get(i) or self._fast_get_page_dimension(i)
+                pw = float(base_w * zoom)
+                ph = float(base_h * zoom)
+                if pw > max_w:
+                    max_w = pw
+                offsets.append((0.0, current_y, pw, ph))
+                current_y += ph + gap
+
+            self.continuous_page_offsets = offsets
+            self.continuous_total_height = current_y
+            self.continuous_max_width = max_w
             return
 
-        # Non-uniform document fallback (fast cached dimensions, no fitz re-parsing)
-        offsets = []
+        # Two-page facing spread / book cover layout
+        rows = build_spread_rows(num_pages, layout_mode)
+        offsets = [(0.0, 0.0, 0.0, 0.0)] * num_pages
+        row_widths = [0.0] * num_pages
+        spread_rows: List[Tuple[float, float, List[int]]] = []
         current_y = gap
         max_w = 0.0
-        for i in range(num_pages):
-            base_w, base_h = self._doc_page_sizes_cache.get(i) or self._fast_get_page_dimension(i)
-            pw = float(base_w * zoom)
-            ph = float(base_h * zoom)
-            if pw > max_w:
-                max_w = pw
-            offsets.append((0.0, current_y, pw, ph))
-            current_y += ph + gap
+
+        for row_pages in rows:
+            if len(row_pages) == 1:
+                p = row_pages[0]
+                pw, ph = PdfEditorWindow._get_scaled_page_size(self, p)
+                offsets[p] = (0.0, current_y, pw, ph)
+                row_widths[p] = pw
+                spread_rows.append((current_y, ph, row_pages))
+                if pw > max_w:
+                    max_w = pw
+                current_y += ph + gap
+            else:
+                p_l, p_r = row_pages[0], row_pages[1]
+                pw_l, ph_l = PdfEditorWindow._get_scaled_page_size(self, p_l)
+                pw_r, ph_r = PdfEditorWindow._get_scaled_page_size(self, p_r)
+                row_w = pw_l + gap + pw_r
+                row_h = max(ph_l, ph_r)
+                py_l = current_y + (row_h - ph_l) / 2.0
+                py_r = current_y + (row_h - ph_r) / 2.0
+                offsets[p_l] = (0.0, py_l, pw_l, ph_l)
+                offsets[p_r] = (pw_l + gap, py_r, pw_r, ph_r)
+                row_widths[p_l] = row_w
+                row_widths[p_r] = row_w
+                spread_rows.append((current_y, row_h, row_pages))
+                if row_w > max_w:
+                    max_w = row_w
+                current_y += row_h + gap
 
         self.continuous_page_offsets = offsets
+        self._continuous_spread_rows = spread_rows
+        self._continuous_row_widths = row_widths
+        self._continuous_layout_mode = layout_mode
         self.continuous_total_height = current_y
         self.continuous_max_width = max_w
 
     def _update_canvas_content_size(self):
-        """Update drawing area content width and height based on mode."""
+        """Update drawing area content width and height based on scroll and page layout mode."""
         if not hasattr(self, 'pdf_view') or not self.pdf_view:
             return
         if self.continuous_scroll:
@@ -5287,6 +5531,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if v_adj.get_page_size() <= 0:
                     v_adj.set_page_size(800.0)
         else:
+            layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+            if layout_mode != "single" and self.doc and len(self.doc) > 0:
+                row_pages = get_spread_row_for_page(self.current_page_index, len(self.doc), layout_mode)
+                if len(row_pages) == 2:
+                    pw_l, ph_l = PdfEditorWindow._get_scaled_page_size(self, row_pages[0])
+                    pw_r, ph_r = PdfEditorWindow._get_scaled_page_size(self, row_pages[1])
+                    gap = float(getattr(self, "page_gap", 20))
+                    self.pdf_view.set_content_width(max(int(round(pw_l + gap + pw_r)), 1))
+                    self.pdf_view.set_content_height(max(int(round(max(ph_l, ph_r))), 1))
+                    return
             self.pdf_view.set_content_width(max(self.current_pdf_page_width, 1))
             self.pdf_view.set_content_height(max(self.current_pdf_page_height, 1))
 
@@ -5297,19 +5551,43 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         alloc_w = float(self.pdf_view.get_allocated_width()) if hasattr(self, 'pdf_view') and self.pdf_view.get_allocated_width() > 0 else float(self.current_pdf_page_width)
         alloc_h = float(self.pdf_view.get_allocated_height()) if hasattr(self, 'pdf_view') and self.pdf_view.get_allocated_height() > 0 else float(self.current_pdf_page_height)
+        layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
 
         if not self.continuous_scroll:
+            if layout_mode != "single":
+                row_pages = get_spread_row_for_page(page_index, len(self.doc), layout_mode)
+                if len(row_pages) == 2:
+                    pw_l, ph_l = PdfEditorWindow._get_scaled_page_size(self, row_pages[0])
+                    pw_r, ph_r = PdfEditorWindow._get_scaled_page_size(self, row_pages[1])
+                    gap = float(getattr(self, "page_gap", 20))
+                    row_w = pw_l + gap + pw_r
+                    row_h = max(ph_l, ph_r)
+                    effective_w = max(alloc_w, row_w)
+                    effective_h = max(alloc_h, row_h)
+                    row_start_x = max(0.0, (effective_w - row_w) / 2.0)
+                    row_start_y = max(0.0, (effective_h - row_h) / 2.0)
+                    if page_index == row_pages[0]:
+                        return (row_start_x, row_start_y + (row_h - ph_l) / 2.0, pw_l, ph_l)
+                    return (row_start_x + pw_l + gap, row_start_y + (row_h - ph_r) / 2.0, pw_r, ph_r)
+                pw, ph = PdfEditorWindow._get_scaled_page_size(self, page_index)
+                px = max(0.0, (alloc_w - pw) / 2.0)
+                py = max(0.0, (alloc_h - ph) / 2.0)
+                return (px, py, pw, ph)
             pw = float(self.current_pdf_page_width)
             ph = float(self.current_pdf_page_height)
             px = max(0.0, (alloc_w - pw) / 2.0)
             py = max(0.0, (alloc_h - ph) / 2.0)
             return (px, py, pw, ph)
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         if 0 <= page_index < len(self.continuous_page_offsets):
-            _, py, pw, ph = self.continuous_page_offsets[page_index]
+            rel_x, py, pw, ph = self.continuous_page_offsets[page_index]
+            if layout_mode != "single" and page_index < len(getattr(self, '_continuous_row_widths', [])):
+                row_w = float(self._continuous_row_widths[page_index])
+                effective_w = max(alloc_w, float(getattr(self, 'continuous_max_width', row_w)))
+                row_start_x = max(0.0, (effective_w - row_w) / 2.0)
+                return (row_start_x + rel_x, py, pw, ph)
             px = max(0.0, (alloc_w - pw) / 2.0)
             return (px, py, pw, ph)
 
@@ -5509,22 +5787,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not self.doc or len(self.doc) == 0:
             return []
 
+        layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
         if not self.continuous_scroll:
-            if 0 <= self.current_page_index < len(self.doc):
-                return [self.current_page_index]
-            return [0]
+            return get_spread_row_for_page(self.current_page_index, len(self.doc), layout_mode)
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         num_pages = len(self.doc)
         _, scroll_y, _, vp_h = self.get_visible_viewport_rect()
+        spread_rows = getattr(self, '_continuous_spread_rows', None) or []
 
         if prefetch_margin is None:
             if getattr(self, 'is_eco_mode', False):
                 prefetch_margin = 0.0
             else:
-                avg_h = (self.continuous_total_height / max(num_pages, 1)) if getattr(self, 'continuous_total_height', 0) > 0 else 800.0
+                row_count = len(spread_rows) if (layout_mode != "single" and spread_rows) else num_pages
+                avg_h = (self.continuous_total_height / max(row_count, 1)) if getattr(self, 'continuous_total_height', 0) > 0 else 800.0
                 prefetch_margin = min(float(vp_h), float(avg_h) * 1.0)
 
         cull_top = scroll_y - prefetch_margin
@@ -5532,7 +5810,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         fallback_idx = max(0, min(num_pages - 1, getattr(self, 'current_page_index', 0)))
 
-        # Fast O(1) algebraic path for uniform geometry
+        if layout_mode != "single" and spread_rows:
+            lo, hi = 0, len(spread_rows) - 1
+            while lo < hi:
+                mid = (lo + hi) // 2
+                row_y, row_h, _ = spread_rows[mid]
+                if row_y + row_h >= cull_top:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            visible: List[int] = []
+            for r_idx in range(lo, len(spread_rows)):
+                row_y, row_h, row_pages = spread_rows[r_idx]
+                if row_y > cull_bottom:
+                    break
+                if row_y + row_h >= cull_top:
+                    visible.extend(row_pages)
+            return visible if visible else get_spread_row_for_page(fallback_idx, num_pages, layout_mode)
+
+        # Fast O(1) algebraic path for uniform single-page geometry
         if getattr(self, '_is_geometry_uniform', False) and hasattr(self.continuous_page_offsets, 'stride'):
             stride = self.continuous_page_offsets.stride
             gap = self.continuous_page_offsets.gap
@@ -5578,8 +5874,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not self.continuous_scroll:
             return self.current_page_index
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         _, scroll_y, _, vp_h = self.get_visible_viewport_rect()
         vp_top = scroll_y
@@ -5592,6 +5887,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         max_vis_height = -1.0
         dominant_page = self.current_page_index
+        tied_pages: List[int] = []
 
         for p_idx in candidate_pages:
             px, py, pw, ph = self.get_page_canvas_rect(p_idx)
@@ -5602,9 +5898,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             vis_bottom = min(vp_bottom, p_bottom)
             vis_h = max(0.0, vis_bottom - vis_top)
 
-            if vis_h > max_vis_height:
+            if vis_h > max_vis_height + 1.0:
                 max_vis_height = vis_h
                 dominant_page = p_idx
+                tied_pages = [p_idx]
+            elif abs(vis_h - max_vis_height) <= 1.0 and max_vis_height >= 0.0:
+                tied_pages.append(p_idx)
+
+        if normalize_page_layout_mode(getattr(self, "page_layout_mode", "single")) != "single" and self.current_page_index in tied_pages and max_vis_height > 0.0:
+            return self.current_page_index
 
         if max_vis_height <= 0.0:
             focal_y = vp_top + (vp_h * 0.4)
@@ -5919,8 +6221,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._load_page(page_index)
             return
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         target_y = self.continuous_page_offsets[page_index][1]
         v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, 'pdf_scroll') and self.pdf_scroll else None
@@ -6031,18 +6332,52 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not self.doc or len(self.doc) == 0:
             return (0, canvas_x / max(self.zoom_level, 0.001), canvas_y / max(self.zoom_level, 0.001))
 
+        layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+
         if not self.continuous_scroll:
-            px, py, _, _ = self.get_page_canvas_rect(self.current_page_index)
+            target_page = self.current_page_index
+            if layout_mode != "single":
+                row_pages = get_spread_row_for_page(self.current_page_index, len(self.doc), layout_mode)
+                if len(row_pages) == 2:
+                    lx, _, lw, _ = self.get_page_canvas_rect(row_pages[0])
+                    rx, _, _, _ = self.get_page_canvas_rect(row_pages[1])
+                    split_x = ((lx + lw) + rx) / 2.0
+                    target_page = row_pages[0] if canvas_x < split_x else row_pages[1]
+            px, py, _, _ = self.get_page_canvas_rect(target_page)
             page_x = (canvas_x - px) / max(self.zoom_level, 0.001)
             page_y = (canvas_y - py) / max(self.zoom_level, 0.001)
-            return (self.current_page_index, page_x, page_y)
+            return (target_page, page_x, page_y)
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         target_page = 0
         num_pages = len(self.doc)
-        if canvas_y < self.continuous_page_offsets[0][1]:
+        spread_rows = getattr(self, '_continuous_spread_rows', None) or []
+
+        if layout_mode != "single" and spread_rows:
+            if canvas_y < spread_rows[0][0]:
+                chosen_row_pages = spread_rows[0][2]
+            elif canvas_y >= spread_rows[-1][0] + spread_rows[-1][1]:
+                chosen_row_pages = spread_rows[-1][2]
+            else:
+                lo, hi = 0, len(spread_rows) - 1
+                half_gap = self.page_gap / 2.0
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    row_y, row_h, _ = spread_rows[mid]
+                    if canvas_y < row_y + row_h + half_gap:
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                chosen_row_pages = spread_rows[lo][2]
+            if len(chosen_row_pages) == 2:
+                lx, _, lw, _ = self.get_page_canvas_rect(chosen_row_pages[0])
+                rx, _, _, _ = self.get_page_canvas_rect(chosen_row_pages[1])
+                split_x = ((lx + lw) + rx) / 2.0
+                target_page = chosen_row_pages[0] if canvas_x < split_x else chosen_row_pages[1]
+            else:
+                target_page = chosen_row_pages[0]
+        elif canvas_y < self.continuous_page_offsets[0][1]:
             target_page = 0
         elif canvas_y >= self.continuous_page_offsets[-1][1] + self.continuous_page_offsets[-1][3]:
             target_page = num_pages - 1
@@ -6533,16 +6868,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.current_pdf_page_width = int(page.rect.width * self.zoom_level)
         self.current_pdf_page_height = int(page.rect.height * self.zoom_level)
 
-        if self.continuous_scroll:
-            self._update_canvas_content_size()
-        else:
-            self.pdf_view.set_content_width(self.current_pdf_page_width)
-            self.pdf_view.set_content_height(self.current_pdf_page_height)
+        self._update_canvas_content_size()
 
         self.pdf_view.queue_draw()
         if getattr(self, 'async_page_rendering', True) and self.doc and not getattr(self.doc, 'is_closed', False):
             device_scale = PdfEditorWindow._get_canvas_device_scale(self)
             pdf_handler.request_page_cairo_surface(self.doc, page_index, self.zoom_level, progressive=True, device_scale=device_scale)
+            _load_layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+            if not self.continuous_scroll and _load_layout_mode != "single":
+                for sibling in get_spread_row_for_page(page_index, len(self.doc), _load_layout_mode):
+                    if sibling != page_index:
+                        pdf_handler.request_page_cairo_surface(self.doc, sibling, self.zoom_level, progressive=True, device_scale=device_scale)
             if hasattr(self, '_trigger_directional_prefetch'):
                 self._trigger_directional_prefetch()
             elif not getattr(self, 'is_eco_mode', False):
@@ -6906,6 +7242,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.paint()
                 return
 
+            layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+            row_pages = get_spread_row_for_page(self.current_page_index, len(self.doc), layout_mode)
+            if layout_mode != "single" and len(row_pages) == 2:
+                rects = [self.get_page_canvas_rect(p_idx) for p_idx in row_pages]
+                cr.save()
+                cr.set_source_rgb(0.42, 0.42, 0.42)
+                cr.rectangle(0, 0, width, height)
+                for px, py, pw, ph in rects:
+                    cr.rectangle(px, py, pw, ph)
+                cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+                cr.fill()
+                cr.restore()
+
+                for p_idx, (px, py, pw, ph) in zip(row_pages, rects):
+                    cr.save()
+                    cr.set_source_rgba(0, 0, 0, 0.15)
+                    cr.rectangle(px + 4.0, py + 4.0, pw, ph)
+                    cr.fill()
+                    cr.restore()
+                    self._draw_page_content(area, cr, p_idx, px, py, pw, ph, dirty_rect=dirty_rect)
+                return
+
             page_w = float(self.current_pdf_page_width)
             page_h = float(self.current_pdf_page_height)
             page_offset_x = max(0.0, (width - page_w) / 2.0)
@@ -6929,8 +7287,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._draw_page_content(area, cr, self.current_page_index, page_offset_x, page_offset_y, page_w, page_h, dirty_rect=dirty_rect)
             return
 
-        if not hasattr(self, 'continuous_page_offsets') or len(self.continuous_page_offsets) != len(self.doc):
-            self._recompute_continuous_layout()
+        PdfEditorWindow._ensure_continuous_layout_valid(self)
 
         visible_pages = self.get_visible_page_indices(prefetch_margin=24.0)
         for p_idx in visible_pages:
@@ -13884,17 +14241,36 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_prev_page(self, button=None, smooth: bool = True):
         if self.doc and self.current_page_index > 0:
-            if self.continuous_scroll:
-                self.scroll_to_page(self.current_page_index - 1, smooth=smooth)
+            layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+            if layout_mode != "single":
+                num_pages = pdf_handler.get_page_count(self.doc)
+                cur_row = get_spread_row_for_page(self.current_page_index, num_pages, layout_mode)
+                prev_anchor = cur_row[0] - 1
+                if prev_anchor < 0:
+                    return
+                target = get_spread_row_for_page(prev_anchor, num_pages, layout_mode)[0]
             else:
-                self._load_page(self.current_page_index - 1)
+                target = self.current_page_index - 1
+            if self.continuous_scroll:
+                self.scroll_to_page(target, smooth=smooth)
+            else:
+                self._load_page(target)
 
     def on_next_page(self, button=None, smooth: bool = True):
         if self.doc and self.current_page_index < pdf_handler.get_page_count(self.doc) - 1:
-            if self.continuous_scroll:
-                self.scroll_to_page(self.current_page_index + 1, smooth=smooth)
+            layout_mode = normalize_page_layout_mode(getattr(self, "page_layout_mode", "single"))
+            num_pages = pdf_handler.get_page_count(self.doc)
+            if layout_mode != "single":
+                cur_row = get_spread_row_for_page(self.current_page_index, num_pages, layout_mode)
+                target = cur_row[-1] + 1
+                if target >= num_pages:
+                    return
             else:
-                self._load_page(self.current_page_index + 1)
+                target = self.current_page_index + 1
+            if self.continuous_scroll:
+                self.scroll_to_page(target, smooth=smooth)
+            else:
+                self._load_page(target)
 
     def on_add_page(self, button):
         """Insert a new blank page with matching dimensions after current page."""
@@ -18146,9 +18522,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if pref_section.get_n_items() > 0:
                 menu.append_section(None, pref_section)
 
+            view_section = Gio.Menu()
+            view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
+            view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
+            view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
+            menu.append_section(None, view_section)
+
             app_section = Gio.Menu()
-            app_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
-            app_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             app_section.append(_("menu_preferences"), "win.preferences")
             app_section.append(_("menu_quick_guide"), "win.quick_guide")
             app_section.append(_("menu_about"), "win.about")

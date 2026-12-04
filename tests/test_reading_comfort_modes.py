@@ -1,4 +1,4 @@
-"""Regression tests for non-destructive Reading Color Filter Modes (Normal, Night, Sepia, High-Contrast)."""
+"""Regression tests for Reading Comfort Modes (color filters and two-page / book spread layouts)."""
 
 import os
 import sys
@@ -21,12 +21,19 @@ from gi.repository import Adw, Gio, GLib
 from word_sys_pdf_editor import i18n, pdf_handler
 from word_sys_pdf_editor.models import DocumentSession
 from word_sys_pdf_editor.settings_manager import (
+    VALID_PAGE_LAYOUT_MODES,
     VALID_READING_COLOR_MODES,
     SettingsManager,
     validate_setting_value,
 )
 from word_sys_pdf_editor.undo_manager import UndoManager
-from word_sys_pdf_editor.window import PdfEditorWindow
+from word_sys_pdf_editor.window import (
+    PdfEditorWindow,
+    UniformPageOffsets,
+    build_spread_rows,
+    get_spread_row_for_page,
+    normalize_page_layout_mode,
+)
 
 
 def _surface_pixel_rgb(surface, x: int, y: int):
@@ -262,6 +269,234 @@ class TestReadingColorModeSettingsAndWindowUI(unittest.TestCase):
                 self.assertFalse(win.reading_mode_button.has_css_class("accent"))
             finally:
                 pdf_handler.set_reading_color_mode("normal")
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+
+class TestPageSpreadLayoutGeometry(unittest.TestCase):
+    """Verify pure spread-row grouping, settings validation, persistence, and 7-language parity."""
+
+    def test_build_spread_rows_and_lookup_all_modes(self):
+        """Single, two-page, and book-cover modes group pages accurately across odd/even page counts."""
+        self.assertEqual(build_spread_rows(0, "two_page"), [])
+        self.assertEqual(build_spread_rows(1, "single"), [[0]])
+        self.assertEqual(build_spread_rows(1, "two_page"), [[0]])
+        self.assertEqual(build_spread_rows(1, "book_cover"), [[0]])
+
+        self.assertEqual(build_spread_rows(4, "single"), [[0], [1], [2], [3]])
+        self.assertEqual(build_spread_rows(5, "two_page"), [[0, 1], [2, 3], [4]])
+        self.assertEqual(build_spread_rows(6, "two_page"), [[0, 1], [2, 3], [4, 5]])
+        self.assertEqual(build_spread_rows(5, "book_cover"), [[0], [1, 2], [3, 4]])
+        self.assertEqual(build_spread_rows(6, "book_cover"), [[0], [1, 2], [3, 4], [5]])
+
+        self.assertEqual(normalize_page_layout_mode("BOOK_COVER"), "book_cover")
+        self.assertEqual(normalize_page_layout_mode("unknown"), "single")
+
+        for mode in ("single", "two_page", "book_cover"):
+            for n in (1, 2, 3, 5, 6):
+                rows = build_spread_rows(n, mode)
+                for row in rows:
+                    for p in row:
+                        self.assertEqual(get_spread_row_for_page(p, n, mode), row)
+
+    def test_settings_validation_persistence_and_seven_language_parity_for_page_layout(self):
+        """page_layout_mode validates, persists across SettingsManager reloads, and translates in 7 locales."""
+        for mode in VALID_PAGE_LAYOUT_MODES:
+            self.assertEqual(validate_setting_value("page_layout_mode", mode), mode)
+        self.assertEqual(validate_setting_value("page_layout_mode", "invalid_layout"), "single")
+        self.assertEqual(validate_setting_value("page_layout_mode", None), "single")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            self.assertEqual(mgr.get("page_layout_mode"), "single")
+            mgr.set("page_layout_mode", "book_cover")
+
+            reloaded = SettingsManager(config_file=cfg_path)
+            self.assertEqual(reloaded.get("page_layout_mode"), "book_cover")
+
+        keys = (
+            "page_layout_menu",
+            "page_layout_tip",
+            "page_layout_single",
+            "page_layout_two_page",
+            "page_layout_book_cover",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing '{key}' in locale '{lang}'",
+                )
+
+
+class TestTwoPageSpreadCanvasAndWindowUI(unittest.TestCase):
+    """Verify facing spread canvas layout, hit-testing, visibility, navigation, and toolbar/menu wiring."""
+
+    def test_continuous_and_paged_spread_coordinates_hit_testing_visibility_and_ui(self):
+        """Two-page and book-cover spreads map left/right pages, hit-testing, visibility, and UI controls cleanly."""
+
+        def _collect_menu_actions(menu_model: Gio.MenuModel):
+            found = []
+            for idx in range(menu_model.get_n_items()):
+                act = menu_model.get_item_attribute_value(idx, "action", None)
+                if act is not None:
+                    found.append(act.get_string())
+                link_iter = menu_model.iterate_item_links(idx)
+                while link_iter.next():
+                    sub = link_iter.get_value()
+                    if sub is not None:
+                        found.extend(_collect_menu_actions(sub))
+            return found
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_spread_layout_ui")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_page_layout_mode_settings(settings_manager=mgr)
+                win.rebuild_hamburger_menu(settings_manager=mgr)
+
+            doc = fitz.open()
+            for i in range(6):
+                p = doc.new_page(width=400, height=500)
+                p.insert_text((50, 80), f"Spread Page {i + 1}", fontsize=14)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win.zoom_level = 1.0
+                win.continuous_scroll = True
+                win._update_canvas_content_size()
+                single_height = win.continuous_total_height
+
+                # Default single-page toolbar/menu/action state
+                self.assertIsNotNone(getattr(win, "page_layout_button", None))
+                self.assertEqual(win.page_layout_mode, "single")
+                self.assertFalse(win.page_layout_button.has_css_class("accent"))
+                self.assertIsInstance(win.continuous_page_offsets, UniformPageOffsets)
+                self.assertIn("win.page_layout_mode", _collect_menu_actions(win.hamburger_menu_model))
+
+                # 1. Switch to Book Cover Spread via stateful Gio action
+                layout_act = win.lookup_action("page_layout_mode")
+                self.assertIsNotNone(layout_act)
+                layout_act.activate(GLib.Variant.new_string("book_cover"))
+                self.assertEqual(win.page_layout_mode, "book_cover")
+                self.assertEqual(layout_act.get_state().get_string(), "book_cover")
+                self.assertTrue(win.page_layout_button.has_css_class("accent"))
+                self.assertEqual(mgr.get("page_layout_mode"), "book_cover")
+
+                gap = float(win.page_gap)
+                r0 = win.get_page_canvas_rect(0)
+                r1 = win.get_page_canvas_rect(1)
+                r2 = win.get_page_canvas_rect(2)
+                r3 = win.get_page_canvas_rect(3)
+                r4 = win.get_page_canvas_rect(4)
+                r5 = win.get_page_canvas_rect(5)
+
+                # Cover page 0 is centered horizontally above facing pair [1, 2]
+                self.assertAlmostEqual(r0[2], 400.0, places=2)
+                self.assertAlmostEqual(r1[1], r2[1], places=2)
+                self.assertAlmostEqual(r2[0], r1[0] + r1[2] + gap, places=2)
+                self.assertGreater(r0[0], r1[0])
+                self.assertLess(r0[0] + r0[2], r2[0] + r2[2])
+                self.assertAlmostEqual(r3[1], r4[1], places=2)
+                self.assertGreater(r3[1], r1[1] + r1[3])
+                self.assertGreater(r5[1], r3[1] + r3[3])
+                self.assertAlmostEqual(win.continuous_max_width, 800.0 + gap, places=2)
+                self.assertLess(win.continuous_total_height, single_height)
+
+                # Hit-testing round-trip for every page slot (cover, left, right, trailing)
+                for p_idx in range(6):
+                    cx, cy = win.page_to_canvas_coords(p_idx, 125.0, 210.0)
+                    self.assertTrue(win.is_canvas_point_on_page(cx, cy, p_idx))
+                    hit_p, px, py = win.canvas_to_page_coords(cx, cy)
+                    self.assertEqual(hit_p, p_idx)
+                    self.assertAlmostEqual(px, 125.0, places=2)
+                    self.assertAlmostEqual(py, 210.0, places=2)
+
+                # Gutter point between facing pages 1 and 2 is not inside either page boundary
+                gutter_x = r1[0] + r1[2] + (gap / 2.0)
+                gutter_y = r1[1] + 100.0
+                self.assertFalse(win.is_canvas_point_on_page(gutter_x, gutter_y, 1))
+                self.assertFalse(win.is_canvas_point_on_page(gutter_x, gutter_y, 2))
+
+                # Visibility & dominant-page preservation on facing spread [1, 2]
+                v_adj = win.pdf_scroll.get_vadjustment()
+                v_adj.set_upper(win.continuous_total_height)
+                v_adj.set_page_size(520.0)
+                v_adj.set_value(r1[1])
+                vis = win.get_visible_page_indices(prefetch_margin=0.0)
+                self.assertIn(1, vis)
+                self.assertIn(2, vis)
+
+                win.current_page_index = 2
+                self.assertEqual(win.get_dominant_visible_page_index(), 2)
+
+                # Spread-aware Next/Prev page stepping in book_cover mode
+                win.scroll_to_page(0, smooth=False)
+                self.assertEqual(win.current_page_index, 0)
+                win.on_next_page(smooth=False)
+                self.assertEqual(win.current_page_index, 1)
+                win.on_next_page(smooth=False)
+                self.assertEqual(win.current_page_index, 3)
+                win.on_next_page(smooth=False)
+                self.assertEqual(win.current_page_index, 5)
+                win.on_prev_page(smooth=False)
+                self.assertEqual(win.current_page_index, 3)
+                win.on_prev_page(smooth=False)
+                self.assertEqual(win.current_page_index, 1)
+                win.on_prev_page(smooth=False)
+                self.assertEqual(win.current_page_index, 0)
+
+                # 2. Switch to Two-Page Facing Spread ([0, 1], [2, 3], [4, 5])
+                win.set_page_layout_mode("two_page", persist=True, settings_manager=mgr)
+                self.assertEqual(win.page_layout_mode, "two_page")
+                self.assertEqual(mgr.get("page_layout_mode"), "two_page")
+                t0 = win.get_page_canvas_rect(0)
+                t1 = win.get_page_canvas_rect(1)
+                self.assertAlmostEqual(t0[1], t1[1], places=2)
+                self.assertAlmostEqual(t1[0], t0[0] + t0[2] + gap, places=2)
+
+                for p_idx in (0, 1):
+                    cx, cy = win.page_to_canvas_coords(p_idx, 90.0, 160.0)
+                    hit_p, px, py = win.canvas_to_page_coords(cx, cy)
+                    self.assertEqual(hit_p, p_idx)
+                    self.assertAlmostEqual(px, 90.0, places=2)
+                    self.assertAlmostEqual(py, 160.0, places=2)
+
+                # 3. Paged mode (non-continuous) facing spread support
+                win.set_continuous_scroll_mode(False)
+                win._load_page(0)
+                self.assertEqual(win.get_visible_page_indices(), [0, 1])
+                p0 = win.get_page_canvas_rect(0)
+                p1 = win.get_page_canvas_rect(1)
+                self.assertAlmostEqual(p0[1], p1[1], places=2)
+                self.assertAlmostEqual(p1[0], p0[0] + p0[2] + gap, places=2)
+
+                cx_r, cy_r = win.page_to_canvas_coords(1, 75.0, 120.0)
+                hit_p, px, py = win.canvas_to_page_coords(cx_r, cy_r)
+                self.assertEqual(hit_p, 1)
+                self.assertAlmostEqual(px, 75.0, places=2)
+                self.assertAlmostEqual(py, 120.0, places=2)
+
+                win.on_next_page(smooth=False)
+                self.assertEqual(win.current_page_index, 2)
+                self.assertEqual(win.get_visible_page_indices(), [2, 3])
+
+                # 4. Return to Single Page restores UniformPageOffsets fast path
+                win.set_continuous_scroll_mode(True)
+                win.set_page_layout_mode("single", persist=True, settings_manager=mgr)
+                self.assertEqual(win.page_layout_mode, "single")
+                self.assertFalse(win.page_layout_button.has_css_class("accent"))
+                self.assertIsInstance(win.continuous_page_offsets, UniformPageOffsets)
+                self.assertEqual(mgr.get("page_layout_mode"), "single")
+            finally:
                 win.doc = None
                 sess.close()
                 win.destroy()
