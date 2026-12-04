@@ -57,6 +57,7 @@ from .search_engine import DocumentSearchEngine, SearchMatch
 from .search_results_sidebar import SearchResultsSidebar
 from .toc_sidebar import TocSidebar
 from .floating_palettes import PaletteDockManager
+from .split_view import SecondaryPdfViewport, normalize_split_orientation
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 
@@ -986,9 +987,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             _init_page_layout_mode = normalize_page_layout_mode(
                 _init_mgr.get("page_layout_mode", "single")
             )
+            _init_split_orient = normalize_split_orientation(
+                _init_mgr.get("split_view_orientation", "horizontal")
+            )
         except Exception:
             _init_reading_mode = "normal"
             _init_page_layout_mode = "single"
+            _init_split_orient = "horizontal"
         self.reading_color_mode = _init_reading_mode
         self._last_non_night_reading_mode = _init_reading_mode if _init_reading_mode != "night" else "normal"
         pdf_handler.set_reading_color_mode(_init_reading_mode, invalidate_caches=False)
@@ -996,6 +1001,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._continuous_spread_rows = []
         self._continuous_row_widths = []
         self._continuous_layout_mode = None
+        self.split_view_enabled = False
+        self.split_view_orientation = _init_split_orient
+        self.split_view_sync_scroll = False
+        self._split_sync_guard = False
+        self._syncing_split_view_btn = False
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -1519,7 +1529,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, '_update_external_reload_banner'):
                 self._update_external_reload_banner(session)
             self._restore_session_search_state(session)
+            if getattr(self, 'secondary_pdf_viewport', None) is not None:
+                if getattr(self, 'split_view_enabled', False):
+                    self.secondary_pdf_viewport.set_document(
+                        session.doc,
+                        initial_page=session.current_page_index,
+                    )
+                else:
+                    self.secondary_pdf_viewport.set_document(None)
         else:
+            if getattr(self, 'secondary_pdf_viewport', None) is not None:
+                self.secondary_pdf_viewport.set_document(None)
             self._restore_session_search_state(session)
             self._update_signature_banner(None)
             if hasattr(self, '_update_external_reload_banner'):
@@ -2650,8 +2670,32 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.pdf_viewport.set_scroll_to_focus(False)
         self.pdf_viewport.set_child(self.pdf_overlay)
         self.pdf_scroll.set_child(self.pdf_viewport)
-        
-        content_box.append(self.pdf_scroll)
+
+        _split_gtk_orient = (
+            Gtk.Orientation.VERTICAL
+            if getattr(self, "split_view_orientation", "horizontal") == "vertical"
+            else Gtk.Orientation.HORIZONTAL
+        )
+        self.split_view_paned = Gtk.Paned(
+            orientation=_split_gtk_orient,
+            wide_handle=True,
+            hexpand=True,
+            vexpand=True,
+            shrink_start_child=False,
+            shrink_end_child=False,
+        )
+        self.split_view_paned.set_start_child(self.pdf_scroll)
+        self.secondary_pdf_viewport = SecondaryPdfViewport(
+            on_close=lambda: self.set_split_view_enabled(False),
+            on_orientation_changed=lambda orient: self.set_split_view_orientation(orient, persist=True),
+            on_sync_scroll_toggled=lambda active: self.set_split_view_sync_scroll(active),
+            on_secondary_scrolled=self._on_secondary_viewport_scrolled,
+        )
+        self.secondary_pdf_viewport.set_orientation_state(getattr(self, "split_view_orientation", "horizontal"))
+        self.secondary_pdf_viewport.set_visible(False)
+        self.split_view_paned.set_end_child(self.secondary_pdf_viewport)
+
+        content_box.append(self.split_view_paned)
 
         self.main_content_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, shrink_end_child=False)
         self.main_content_paned.set_start_child(content_box)
@@ -3023,6 +3067,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.page_layout_button.set_menu_model(self._build_page_layout_menu_model())
         self.toolbar_row1.append(self.page_layout_button)
         self._sync_page_layout_controls()
+
+        self.split_view_button = Gtk.ToggleButton()
+        self.split_view_button.set_icon_name("view-dual-symbolic")
+        self.split_view_button.set_tooltip_text(_("split_view_tip"))
+        self.split_view_button.set_active(False)
+        self.split_view_button.connect("toggled", self._on_split_view_button_toggled)
+        self.toolbar_row1.append(self.split_view_button)
 
         self.toolbar_row1.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6))
 
@@ -3675,6 +3726,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._sync_reading_mode_controls()
         if hasattr(self, "pdf_view") and self.pdf_view is not None:
             self.pdf_view.queue_draw()
+        sec = getattr(self, "secondary_pdf_viewport", None)
+        if sec is not None and getattr(self, "split_view_enabled", False):
+            sec.queue_redraw()
         return norm
 
     def toggle_night_reading_mode(self, persist: bool = True, settings_manager=None) -> str:
@@ -3778,6 +3832,180 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._settings_manager = settings_manager
         mode = mgr.get("page_layout_mode", "single")
         return self.set_page_layout_mode(mode, persist=False, settings_manager=mgr)
+
+    def _on_split_view_button_toggled(self, btn: Gtk.ToggleButton):
+        if getattr(self, "_syncing_split_view_btn", False):
+            return
+        self.set_split_view_enabled(btn.get_active())
+
+    def _sync_split_view_controls(self):
+        """Sync Split-View toolbar toggle button and stateful Gio action."""
+        enabled = bool(getattr(self, "split_view_enabled", False))
+        btn = getattr(self, "split_view_button", None)
+        if btn is not None:
+            self._syncing_split_view_btn = True
+            try:
+                if btn.get_active() != enabled:
+                    btn.set_active(enabled)
+                if enabled:
+                    btn.add_css_class("accent")
+                else:
+                    btn.remove_css_class("accent")
+            finally:
+                self._syncing_split_view_btn = False
+        act = self.lookup_action("toggle_split_view") if hasattr(self, "lookup_action") else None
+        if act is not None and hasattr(act, "set_state"):
+            cur = act.get_state()
+            if cur is None or cur.get_boolean() != enabled:
+                act.set_state(GLib.Variant.new_boolean(enabled))
+
+    def _apply_split_view_paned_geometry(self):
+        """Position the split Gtk.Paned divider evenly for the current orientation."""
+        paned = getattr(self, "split_view_paned", None)
+        if paned is None:
+            return
+        orient = normalize_split_orientation(getattr(self, "split_view_orientation", "horizontal"))
+        gtk_orient = Gtk.Orientation.VERTICAL if orient == "vertical" else Gtk.Orientation.HORIZONTAL
+        if paned.get_orientation() != gtk_orient:
+            paned.set_orientation(gtk_orient)
+        if orient == "vertical":
+            alloc_size = paned.get_allocated_height()
+            pos = max(200, alloc_size // 2) if alloc_size > 200 else 360
+        else:
+            alloc_size = paned.get_allocated_width()
+            pos = max(240, alloc_size // 2) if alloc_size > 240 else 480
+        paned.set_position(pos)
+
+    def set_split_view_enabled(self, enabled: bool) -> bool:
+        """Show or hide the secondary read-only Split-View Dual Document Panel."""
+        flag = bool(enabled)
+        sec = getattr(self, "secondary_pdf_viewport", None)
+        if flag and (not self.doc or getattr(self.doc, "is_closed", False)):
+            flag = False
+        self.split_view_enabled = flag
+        if sec is not None:
+            if flag:
+                sec.set_orientation_state(getattr(self, "split_view_orientation", "horizontal"))
+                sec.set_sync_scroll(getattr(self, "split_view_sync_scroll", False))
+                sec.set_document(
+                    self.doc,
+                    initial_page=getattr(self, "current_page_index", 0),
+                    zoom_level=getattr(self, "zoom_level", 1.0),
+                )
+                sec.set_visible(True)
+                self._apply_split_view_paned_geometry()
+            else:
+                sec.set_visible(False)
+                sec.set_document(None)
+        self._sync_split_view_controls()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return flag
+
+    def toggle_split_view(self, enabled: Optional[bool] = None) -> bool:
+        """Toggle Split-View Dual Document Panel on/off (F8)."""
+        target = (not getattr(self, "split_view_enabled", False)) if enabled is None else bool(enabled)
+        return self.set_split_view_enabled(target)
+
+    def set_split_view_orientation(self, orientation: str, persist: bool = True, settings_manager=None) -> str:
+        """Switch Split-View between 'horizontal' (Side-by-Side) and 'vertical' (Top-Bottom)."""
+        norm = normalize_split_orientation(orientation)
+        self.split_view_orientation = norm
+        sec = getattr(self, "secondary_pdf_viewport", None)
+        if sec is not None:
+            sec.set_orientation_state(norm)
+        self._apply_split_view_paned_geometry()
+
+        if persist:
+            from .settings_manager import get_settings_manager
+            mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+            if settings_manager is not None:
+                self._settings_manager = settings_manager
+            try:
+                mgr.set("split_view_orientation", norm)
+            except Exception as exc:
+                print(f"Warning: could not persist split_view_orientation: {exc}")
+        return norm
+
+    def apply_split_view_settings(self, settings_manager=None) -> str:
+        """Load persisted split_view_orientation from SettingsManager without re-writing disk."""
+        from .settings_manager import get_settings_manager
+        mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+        orient = mgr.get("split_view_orientation", "horizontal")
+        return self.set_split_view_orientation(orient, persist=False, settings_manager=mgr)
+
+    def set_split_view_sync_scroll(self, enabled: bool) -> bool:
+        """Enable or disable synchronized scrolling between primary and secondary viewports."""
+        flag = bool(enabled)
+        self.split_view_sync_scroll = flag
+        sec = getattr(self, "secondary_pdf_viewport", None)
+        if sec is not None:
+            sec.set_sync_scroll(flag)
+            if flag and getattr(self, "split_view_enabled", False):
+                self._sync_secondary_viewport_from_primary()
+        return flag
+
+    def _sync_secondary_viewport_from_primary(self):
+        """Push primary canvas scroll position to the secondary viewport when Sync Scroll is active."""
+        if (
+            not getattr(self, "split_view_enabled", False)
+            or not getattr(self, "split_view_sync_scroll", False)
+            or getattr(self, "_split_sync_guard", False)
+            or not self.doc
+        ):
+            return
+        sec = getattr(self, "secondary_pdf_viewport", None)
+        if sec is None or not sec.get_visible():
+            return
+        self._split_sync_guard = True
+        try:
+            page_idx = max(0, min(len(self.doc) - 1, getattr(self, "current_page_index", 0)))
+            frac = 0.0
+            if getattr(self, "continuous_scroll", False):
+                v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, "pdf_scroll") and self.pdf_scroll else None
+                if v_adj is not None:
+                    scroll_y = float(v_adj.get_value())
+                    page_idx = self.get_dominant_visible_page_index()
+                    _px, py, _pw, ph = self.get_page_canvas_rect(page_idx)
+                    frac = max(0.0, min(1.0, (scroll_y - py) / max(ph, 1.0)))
+            sec.sync_from_primary(page_idx, frac)
+        finally:
+            self._split_sync_guard = False
+
+    def _on_secondary_viewport_scrolled(self, page_index: int, page_fraction: float):
+        """Mirror secondary viewport scrolling back to primary canvas when Sync Scroll is active."""
+        if (
+            not getattr(self, "split_view_enabled", False)
+            or not getattr(self, "split_view_sync_scroll", False)
+            or getattr(self, "_split_sync_guard", False)
+            or not self.doc
+        ):
+            return
+        self._split_sync_guard = True
+        try:
+            target = max(0, min(len(self.doc) - 1, int(page_index)))
+            frac = max(0.0, min(1.0, float(page_fraction)))
+            if getattr(self, "continuous_scroll", False):
+                PdfEditorWindow._ensure_continuous_layout_valid(self)
+                _px, py, _pw, ph = self.get_page_canvas_rect(target)
+                v_adj = self.pdf_scroll.get_vadjustment() if hasattr(self, "pdf_scroll") and self.pdf_scroll else None
+                if v_adj is not None:
+                    max_v = max(0.0, float(v_adj.get_upper()) - float(v_adj.get_page_size()))
+                    self._is_programmatic_scrolling = True
+                    try:
+                        v_adj.set_value(max(0.0, min(py + frac * ph, max_v)))
+                    finally:
+                        self._is_programmatic_scrolling = False
+                if target != self.current_page_index:
+                    self._switch_active_page(target, defer_object_extraction=not getattr(self, "view_mode", False))
+                if hasattr(self, "pdf_view") and self.pdf_view is not None:
+                    self.pdf_view.queue_draw()
+            elif target != self.current_page_index:
+                self._load_page(target)
+        finally:
+            self._split_sync_guard = False
 
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
@@ -4227,6 +4455,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self.add_action(action_page_layout_mode)
 
+        action_toggle_split_view = Gio.SimpleAction.new_stateful(
+            'toggle_split_view',
+            None,
+            GLib.Variant.new_boolean(bool(getattr(self, 'split_view_enabled', False))),
+        )
+        action_toggle_split_view.connect(
+            'activate',
+            lambda a, p: self.set_split_view_enabled(not a.get_state().get_boolean()),
+        )
+        self.add_action(action_toggle_split_view)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -4262,6 +4501,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.preferences", ["<Control>comma"])
             app.set_accels_for_action("win.quick_guide", ["F1"])
             app.set_accels_for_action("win.toggle_annotations", ["F7"])
+            app.set_accels_for_action("win.toggle_split_view", ["F8"])
             app.set_accels_for_action("win.toggle_left_sidebar", ["F9", "<Control>backslash"])
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
@@ -5385,6 +5625,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._invalidate_spatial_index()
         if getattr(self, 'continuous_scroll', False) or normalize_page_layout_mode(getattr(self, "page_layout_mode", "single")) != "single":
             self._update_canvas_content_size()
+        sec = getattr(self, 'secondary_pdf_viewport', None)
+        if sec is not None and getattr(self, 'split_view_enabled', False):
+            sec.refresh_document_geometry(keep_page=True)
 
     def _fast_get_page_dimension(self, page_index: int) -> Tuple[float, float]:
         """Query page dimensions via fast PyMuPDF page_cropbox and Rotate metadata without parsing content streams."""
@@ -5971,6 +6214,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         dominant = self.get_dominant_visible_page_index()
         if dominant != self.current_page_index:
             self._switch_active_page(dominant, defer_object_extraction=not getattr(self, 'view_mode', False))
+        if getattr(self, 'split_view_enabled', False) and getattr(self, 'split_view_sync_scroll', False):
+            PdfEditorWindow._sync_secondary_viewport_from_primary(self)
         if hasattr(self, 'pdf_view') and self.pdf_view:
             self.pdf_view.queue_draw()
 
@@ -6219,6 +6464,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if not self.continuous_scroll:
             self._load_page(page_index)
+            if getattr(self, 'split_view_enabled', False) and getattr(self, 'split_view_sync_scroll', False):
+                PdfEditorWindow._sync_secondary_viewport_from_primary(self)
             return
 
         PdfEditorWindow._ensure_continuous_layout_valid(self)
@@ -6254,6 +6501,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._is_programmatic_scrolling = True
             v_adj.set_value(target_y)
             self._is_programmatic_scrolling = False
+            if getattr(self, 'split_view_enabled', False) and getattr(self, 'split_view_sync_scroll', False):
+                PdfEditorWindow._sync_secondary_viewport_from_primary(self)
             if hasattr(self, '_scroll_tracker'):
                 self._scroll_tracker.reset()
                 self._trigger_directional_prefetch()
@@ -6989,6 +7238,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._deferred_thumbnail_pages.clear()
         self._fast_scroll_needs_crisp_refinement = False
         pdf_handler.set_thumbnail_pipeline_paused(False)
+        if getattr(self, 'secondary_pdf_viewport', None) is not None:
+            self.set_split_view_enabled(False)
         self.pdf_view.set_content_width(1)
         self.pdf_view.set_content_height(1)
         self.pdf_view.queue_draw()
@@ -18525,6 +18776,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section = Gio.Menu()
             view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
             view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
+            view_section.append(_("split_view_menu"), "win.toggle_split_view")
             view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             menu.append_section(None, view_section)
 

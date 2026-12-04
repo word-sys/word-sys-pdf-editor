@@ -1,4 +1,4 @@
-"""Regression tests for Reading Comfort Modes (color filters and two-page / book spread layouts)."""
+"""Regression tests for Reading Comfort Modes (color filters, spread layouts, and Split-View dual panel)."""
 
 import os
 import sys
@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import cairo
 import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -16,15 +17,22 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib
+from gi.repository import Adw, Gio, GLib, Gtk
 
 from word_sys_pdf_editor import i18n, pdf_handler
 from word_sys_pdf_editor.models import DocumentSession
 from word_sys_pdf_editor.settings_manager import (
     VALID_PAGE_LAYOUT_MODES,
     VALID_READING_COLOR_MODES,
+    VALID_SPLIT_VIEW_ORIENTATIONS,
     SettingsManager,
     validate_setting_value,
+)
+from word_sys_pdf_editor.split_view import (
+    MAX_SPLIT_ZOOM,
+    MIN_SPLIT_ZOOM,
+    SecondaryPdfViewport,
+    normalize_split_orientation,
 )
 from word_sys_pdf_editor.undo_manager import UndoManager
 from word_sys_pdf_editor.window import (
@@ -497,6 +505,240 @@ class TestTwoPageSpreadCanvasAndWindowUI(unittest.TestCase):
                 self.assertIsInstance(win.continuous_page_offsets, UniformPageOffsets)
                 self.assertEqual(mgr.get("page_layout_mode"), "single")
             finally:
+                win.doc = None
+                sess.close()
+                win.destroy()
+
+
+class TestSplitViewSettingsAndViewport(unittest.TestCase):
+    """Verify Split-View settings persistence, 7-language strings, and SecondaryPdfViewport behavior."""
+
+    def tearDown(self):
+        pdf_handler.set_reading_color_mode("normal")
+
+    def test_split_view_orientation_validation_persistence_and_seven_language_parity(self):
+        """split_view_orientation validates, persists across reloads, and translates in 7 locales."""
+        for orient in VALID_SPLIT_VIEW_ORIENTATIONS:
+            self.assertEqual(validate_setting_value("split_view_orientation", orient), orient)
+        self.assertEqual(validate_setting_value("split_view_orientation", "diagonal"), "horizontal")
+        self.assertEqual(validate_setting_value("split_view_orientation", None), "horizontal")
+        self.assertEqual(normalize_split_orientation("VERTICAL"), "vertical")
+        self.assertEqual(normalize_split_orientation("invalid"), "horizontal")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            self.assertEqual(mgr.get("split_view_orientation"), "horizontal")
+            mgr.set("split_view_orientation", "vertical")
+
+            reloaded = SettingsManager(config_file=cfg_path)
+            self.assertEqual(reloaded.get("split_view_orientation"), "vertical")
+
+        keys = (
+            "split_view_menu",
+            "split_view_tip",
+            "split_view_sync_scroll_tip",
+            "split_view_switch_vertical_tip",
+            "split_view_switch_horizontal_tip",
+            "split_view_close_tip",
+        )
+        for lang in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS.get(lang, {})
+            for key in keys:
+                val = table.get(key, "")
+                self.assertTrue(
+                    isinstance(val, str) and len(val.strip()) > 0,
+                    f"Missing '{key}' in locale '{lang}'",
+                )
+
+    def test_secondary_pdf_viewport_independent_navigation_zoom_and_reading_filter_draw(self):
+        """SecondaryPdfViewport navigates, zooms, syncs scroll, and renders with active Reading Color Filter."""
+        doc = fitz.open()
+        for idx in range(5):
+            page = doc.new_page(width=300, height=400)
+            page.insert_text((40, 80), f"Secondary Pane Page {idx + 1}", fontsize=16)
+
+        try:
+            vp = SecondaryPdfViewport()
+            vp.async_rendering = False
+            vp.set_document(doc, initial_page=0, zoom_level=1.0)
+
+            self.assertEqual(vp.current_page_index, 0)
+            self.assertEqual(vp.page_label.get_text(), "1 / 5")
+            self.assertFalse(vp.prev_btn.get_sensitive())
+            self.assertTrue(vp.next_btn.get_sensitive())
+
+            vp.next_page()
+            self.assertEqual(vp.current_page_index, 1)
+            self.assertEqual(vp.page_label.get_text(), "2 / 5")
+
+            vp.go_to_page(4)
+            self.assertEqual(vp.current_page_index, 4)
+            self.assertFalse(vp.next_btn.get_sensitive())
+            self.assertTrue(vp.prev_btn.get_sensitive())
+
+            vp.prev_page()
+            self.assertEqual(vp.current_page_index, 3)
+
+            # Independent zoom controls & clamping
+            vp.zoom_in()
+            self.assertGreater(vp.zoom_level, 1.0)
+            self.assertEqual(vp.zoom_label.get_text(), f"{int(round(vp.zoom_level * 100))}%")
+            vp.set_zoom(99.0)
+            self.assertAlmostEqual(vp.zoom_level, MAX_SPLIT_ZOOM, places=2)
+            vp.set_zoom(0.01)
+            self.assertAlmostEqual(vp.zoom_level, MIN_SPLIT_ZOOM, places=2)
+            vp.set_zoom(1.0)
+
+            # Sync scroll gating
+            vp.set_sync_scroll(False)
+            vp.sync_from_primary(0, 0.0)
+            self.assertEqual(vp.current_page_index, 3)
+
+            vp.set_sync_scroll(True)
+            vp.sync_from_primary(0, 0.0)
+            self.assertEqual(vp.current_page_index, 0)
+
+            # Draw in Normal mode -> bright white page area
+            pdf_handler.set_reading_color_mode("normal")
+            surf_norm = cairo.ImageSurface(cairo.FORMAT_ARGB32, 400, 500)
+            cr_norm = cairo.Context(surf_norm)
+            vp._on_draw(vp.drawing_area, cr_norm, 400, 500)
+            self.assertEqual(_surface_pixel_rgb(surf_norm, 200, 40), (255, 255, 255))
+
+            # Draw in Night mode -> charcoal paper respecting active Reading Color Filter
+            pdf_handler.set_reading_color_mode("night")
+            surf_night = cairo.ImageSurface(cairo.FORMAT_ARGB32, 400, 500)
+            cr_night = cairo.Context(surf_night)
+            vp._on_draw(vp.drawing_area, cr_night, 400, 500)
+            rn, gn, bn = _surface_pixel_rgb(surf_night, 200, 40)
+            self.assertLess(rn, 40)
+            self.assertLess(gn, 40)
+            self.assertLess(bn, 40)
+        finally:
+            pdf_handler.set_reading_color_mode("normal")
+            doc.close()
+
+
+class TestSplitViewWindowIntegration(unittest.TestCase):
+    """Verify Split-View Dual Document Panel wiring inside PdfEditorWindow."""
+
+    def tearDown(self):
+        pdf_handler.set_reading_color_mode("normal")
+
+    def test_window_split_view_toggle_orientation_sync_scroll_shortcut_and_close(self):
+        """PdfEditorWindow wires F8 shortcut, toolbar button, menu item, orientation, Sync Scroll, and cleanup."""
+
+        def _collect_menu_actions(menu_model: Gio.MenuModel):
+            found = []
+            for idx in range(menu_model.get_n_items()):
+                act = menu_model.get_item_attribute_value(idx, "action", None)
+                if act is not None:
+                    found.append(act.get_string())
+                link_iter = menu_model.iterate_item_links(idx)
+                while link_iter.next():
+                    sub = link_iter.get_value()
+                    if sub is not None:
+                        found.extend(_collect_menu_actions(sub))
+            return found
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "settings.json"
+            mgr = SettingsManager(config_file=cfg_path)
+            app = Adw.Application(application_id="org.word_sys.test_split_view_ui")
+            with patch("word_sys_pdf_editor.i18n._save_settings"):
+                win = PdfEditorWindow(application=app)
+                win.font_scan_in_progress = False
+                win._settings_manager = mgr
+                win.apply_split_view_settings(settings_manager=mgr)
+                win.rebuild_hamburger_menu(settings_manager=mgr)
+
+            doc = fitz.open()
+            for i in range(6):
+                p = doc.new_page(width=400, height=500)
+                p.insert_text((50, 80), f"Split Pane Page {i + 1}", fontsize=14)
+            sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+            try:
+                win.set_active_session(sess)
+                win.zoom_level = 1.0
+                win.continuous_scroll = True
+                win._update_canvas_content_size()
+
+                # Initial hidden state, shortcut F8, toolbar toggle, and Hamburger Menu entry
+                self.assertIsNotNone(getattr(win, "split_view_paned", None))
+                self.assertIsNotNone(getattr(win, "secondary_pdf_viewport", None))
+                self.assertIsNotNone(getattr(win, "split_view_button", None))
+                self.assertFalse(win.split_view_enabled)
+                self.assertFalse(win.secondary_pdf_viewport.get_visible())
+                self.assertIn("F8", app.get_accels_for_action("win.toggle_split_view"))
+                self.assertIn("win.toggle_split_view", _collect_menu_actions(win.hamburger_menu_model))
+
+                # Open Split View via stateful Gio action
+                split_act = win.lookup_action("toggle_split_view")
+                self.assertIsNotNone(split_act)
+                split_act.activate(None)
+                self.assertTrue(win.split_view_enabled)
+                self.assertTrue(split_act.get_state().get_boolean())
+                self.assertTrue(win.split_view_button.get_active())
+                self.assertTrue(win.split_view_button.has_css_class("accent"))
+                self.assertTrue(win.secondary_pdf_viewport.get_visible())
+                self.assertIs(win.secondary_pdf_viewport.doc, doc)
+
+                # Independent secondary navigation & zoom leave primary pane untouched
+                win.secondary_pdf_viewport.go_to_page(4)
+                win.secondary_pdf_viewport.set_zoom(1.3)
+                self.assertEqual(win.secondary_pdf_viewport.current_page_index, 4)
+                self.assertAlmostEqual(win.secondary_pdf_viewport.zoom_level, 1.3, places=2)
+                self.assertEqual(win.current_page_index, 0)
+                self.assertAlmostEqual(win.zoom_level, 1.0, places=2)
+
+                # Orientation switch via mini header button persists to SettingsManager
+                self.assertEqual(win.split_view_paned.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                win.secondary_pdf_viewport.orientation_btn.emit("clicked")
+                self.assertEqual(win.split_view_orientation, "vertical")
+                self.assertEqual(win.split_view_paned.get_orientation(), Gtk.Orientation.VERTICAL)
+                self.assertEqual(mgr.get("split_view_orientation"), "vertical")
+
+                win.secondary_pdf_viewport.orientation_btn.emit("clicked")
+                self.assertEqual(win.split_view_orientation, "horizontal")
+                self.assertEqual(win.split_view_paned.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                self.assertEqual(mgr.get("split_view_orientation"), "horizontal")
+
+                # Sync Scroll mirrors primary canvas scroll and programmatic page jumps to secondary viewport
+                win._is_programmatic_scrolling = False
+                win.secondary_pdf_viewport.sync_scroll_btn.set_active(True)
+                self.assertTrue(win.split_view_sync_scroll)
+                v_adj = win.pdf_scroll.get_vadjustment()
+                v_adj.set_upper(win.continuous_total_height)
+                v_adj.set_page_size(520.0)
+                r3 = win.get_page_canvas_rect(3)
+                v_adj.set_value(r3[1])
+                win._on_canvas_scrolled(v_adj)
+                self.assertEqual(win.secondary_pdf_viewport.current_page_index, 3)
+
+                win.scroll_to_page(1, smooth=False)
+                self.assertEqual(win.secondary_pdf_viewport.current_page_index, 1)
+
+                # Reading color filter switch updates smoothly while Split View is active
+                win.set_reading_color_mode("night", persist=False)
+                self.assertEqual(pdf_handler.get_reading_color_mode(), "night")
+                win.set_reading_color_mode("normal", persist=False)
+
+                # Mini header Close button hides Split View cleanly
+                win.secondary_pdf_viewport.close_btn.emit("clicked")
+                self.assertFalse(win.split_view_enabled)
+                self.assertFalse(win.secondary_pdf_viewport.get_visible())
+                self.assertFalse(win.split_view_button.get_active())
+                self.assertFalse(split_act.get_state().get_boolean())
+
+                # Re-open then close document -> Split View cleanly closes & unbinds doc
+                win.toggle_split_view(True)
+                self.assertTrue(win.split_view_enabled)
+                win.close_document()
+                self.assertFalse(win.split_view_enabled)
+                self.assertIsNone(win.secondary_pdf_viewport.doc)
+            finally:
+                pdf_handler.set_reading_color_mode("normal")
                 win.doc = None
                 sess.close()
                 win.destroy()

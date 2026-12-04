@@ -362,6 +362,11 @@ VALID_PAGE_LAYOUT_MODES: Tuple[str, ...] = (
     "book_cover",
 )
 
+VALID_SPLIT_VIEW_ORIENTATIONS: Tuple[str, ...] = (
+    "horizontal",
+    "vertical",
+)
+
 
 def validate_floating_palettes(raw: Any) -> Dict[str, Dict[str, Any]]:
     """Validate and normalize persisted floating palette states and window size hints."""
@@ -410,6 +415,7 @@ def get_default_settings() -> Dict[str, Any]:
         "floating_palettes": {},
         "reading_color_mode": "normal",
         "page_layout_mode": "single",
+        "split_view_orientation": "horizontal",
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
         "hamburger_menu_preset": "standard",
@@ -501,6 +507,13 @@ def validate_setting_value(key: str, value: Any) -> Any:
             if low in VALID_PAGE_LAYOUT_MODES:
                 return low
         return "single"
+
+    if key == "split_view_orientation":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in VALID_SPLIT_VIEW_ORIENTATIONS:
+                return low
+        return "horizontal"
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():
