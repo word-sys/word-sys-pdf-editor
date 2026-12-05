@@ -12836,8 +12836,71 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.before_format_change_state = snapshot_object_state(selected_obj)
             self._update_text_format_controls(selected_obj)
 
+    def _build_inline_editor_pango_font_desc(self, text_obj) -> Tuple[str, str, Pango.FontDescription]:
+        """Build style-matched CSS font-family list, Pango family chain, and scaled FontDescription."""
+        family = (getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans').strip()
+        style_cls = pdf_handler.infer_font_style_class(
+            family,
+            is_serif=bool(getattr(text_obj, 'is_serif', False)),
+            is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
+        )
+        safe_css_fam = family.replace("\\", "\\\\").replace("'", "\\'")
+        if style_cls == "serif":
+            css_chain = f"'{safe_css_fam}', 'Liberation Serif', 'DejaVu Serif', serif"
+            pango_chain = f"{family}, Liberation Serif, DejaVu Serif, serif"
+        elif style_cls == "monospace":
+            css_chain = f"'{safe_css_fam}', 'Liberation Mono', 'DejaVu Sans Mono', monospace"
+            pango_chain = f"{family}, Liberation Mono, DejaVu Sans Mono, monospace"
+        else:
+            css_chain = f"'{safe_css_fam}', 'Liberation Sans', 'DejaVu Sans', sans-serif"
+            pango_chain = f"{family}, Liberation Sans, DejaVu Sans, sans-serif"
+
+        scaled_font_size = max(6.0, float(getattr(text_obj, 'font_size', 11.0)) * float(getattr(self, 'zoom_level', 1.0)))
+        desc = Pango.FontDescription.from_string(pango_chain)
+        desc.set_weight(Pango.Weight.BOLD if getattr(text_obj, 'is_bold', False) else Pango.Weight.NORMAL)
+        desc.set_style(Pango.Style.ITALIC if getattr(text_obj, 'is_italic', False) else Pango.Style.NORMAL)
+        desc.set_absolute_size(int(round(scaled_font_size * Pango.SCALE)))
+        return css_chain, pango_chain, desc
+
+    def _sync_inline_editor_buffer_tag(self, buf=None) -> None:
+        """Apply live WYSIWYG Pango TextTag (font, size, bold, italic, underline, strikethrough, color) across buffer."""
+        tv = getattr(self, 'inline_editor_tv', None)
+        text_obj = getattr(self, 'inline_editor_text_obj', None)
+        if tv is None or text_obj is None:
+            return
+        target_buf = buf if buf is not None else tv.get_buffer()
+        if target_buf is None:
+            return
+
+        _css_chain, _pango_chain, font_desc = self._build_inline_editor_pango_font_desc(text_obj)
+        col = getattr(text_obj, 'color', (0, 0, 0))
+        if isinstance(col, (tuple, list)) and len(col) >= 3:
+            r = max(0, min(255, int(round(float(col[0]) * 255))))
+            g = max(0, min(255, int(round(float(col[1]) * 255))))
+            b = max(0, min(255, int(round(float(col[2]) * 255))))
+        else:
+            r, g, b = 0, 0, 0
+        hex_col = f"#{r:02x}{g:02x}{b:02x}"
+
+        tag_table = target_buf.get_tag_table()
+        tag = tag_table.lookup("inline_wysiwyg") if tag_table is not None else None
+        if tag is None:
+            tag = target_buf.create_tag("inline_wysiwyg")
+
+        tag.set_property("font-desc", font_desc)
+        tag.set_property("foreground", hex_col)
+        tag.set_property(
+            "underline",
+            Pango.Underline.SINGLE if getattr(text_obj, 'is_underline', False) else Pango.Underline.NONE,
+        )
+        tag.set_property("strikethrough", bool(getattr(text_obj, 'is_strikethrough', False)))
+
+        start_it = target_buf.get_start_iter()
+        end_it = target_buf.get_end_iter()
+        target_buf.apply_tag(tag, start_it, end_it)
+
     def _apply_inline_editor_style(self):
-        """Apply dynamic typography styling and Adwaita theme colors to the inline text editor."""
+        """Apply full live WYSIWYG typography styling (font, size, weight, italic, underline, strikethrough, color, alignment)."""
         if not getattr(self, 'inline_editor_widget', None) or not getattr(self, 'inline_editor_tv', None):
             return
         text_obj = getattr(self, 'inline_editor_text_obj', None)
@@ -12852,34 +12915,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 pass
             self._inline_editor_css_provider = None
 
-        family = getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
-        scaled_font_size = max(9, int(round(text_obj.font_size * self.zoom_level)))
+        css_chain, _pango_chain, _desc = self._build_inline_editor_pango_font_desc(text_obj)
+        scaled_font_size = max(6.0, float(getattr(text_obj, 'font_size', 11.0)) * float(getattr(self, 'zoom_level', 1.0)))
         weight_css = "bold" if getattr(text_obj, 'is_bold', False) else "normal"
         style_css = "italic" if getattr(text_obj, 'is_italic', False) else "normal"
 
         col = getattr(text_obj, 'color', (0, 0, 0))
         if isinstance(col, (tuple, list)) and len(col) >= 3:
-            r = max(0, min(255, int(round(col[0] * 255))))
-            g = max(0, min(255, int(round(col[1] * 255))))
-            b = max(0, min(255, int(round(col[2] * 255))))
+            r = max(0, min(255, int(round(float(col[0]) * 255))))
+            g = max(0, min(255, int(round(float(col[1]) * 255))))
+            b = max(0, min(255, int(round(float(col[2]) * 255))))
         else:
             r, g, b = 0, 0, 0
         color_css = f"rgb({r}, {g}, {b})"
+        # Keep near-white text readable inside the editor box
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        bg_css = "#2c2c2e" if lum > 235.0 else "#ffffff"
 
         css_str = f"""
-            .inline-editor-tv {{
+            .inline-editor-tv,
+            .inline-editor-tv text {{
                 min-height: 0px;
                 min-width: 0px;
                 margin: 0px;
                 padding: 1px 3px;
-                background-color: #ffffff;
+                background-color: {bg_css};
                 border: none;
                 box-shadow: none;
-                font-family: '{family}', 'Liberation Sans', 'DejaVu Sans', sans-serif;
-                font-size: {scaled_font_size}px;
+                font-family: {css_chain};
+                font-size: {scaled_font_size:.1f}px;
                 font-weight: {weight_css};
                 font-style: {style_css};
                 color: {color_css};
+                caret-color: {color_css};
             }}
             .inline-editor-frame {{
                 min-height: 0px;
@@ -12888,7 +12956,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 margin: 0px;
                 border: 1.5px solid @accent_color;
                 border-radius: 4px;
-                background-color: #ffffff;
+                background-color: {bg_css};
                 box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
             }}
         """
@@ -12903,8 +12971,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
         )
 
+        # Live alignment sync
+        align_val = getattr(text_obj, 'alignment', 'left')
+        if align_val == 'center':
+            self.inline_editor_tv.set_justification(Gtk.Justification.CENTER)
+        elif align_val == 'right':
+            self.inline_editor_tv.set_justification(Gtk.Justification.RIGHT)
+        elif align_val == 'justify':
+            self.inline_editor_tv.set_justification(Gtk.Justification.FILL)
+        else:
+            self.inline_editor_tv.set_justification(Gtk.Justification.LEFT)
+
+        # Apply live Pango TextTag (handles underline, strikethrough, exact font/size/color across buffer)
+        self._sync_inline_editor_buffer_tag()
+
     def _on_inline_editor_text_changed(self, buffer):
-        """Dynamically expand inline editor width and height as text is typed."""
+        """Dynamically re-apply WYSIWYG tag and expand inline editor width and height as text is typed."""
         if not getattr(self, 'inline_editor_widget', None) or not getattr(self, 'inline_editor_tv', None):
             return
         text_obj = getattr(self, 'inline_editor_text_obj', None)
@@ -12912,24 +12994,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
 
         buf = self.inline_editor_tv.get_buffer()
+        self._sync_inline_editor_buffer_tag(buf)
         current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
 
         try:
             pango_ctx = self.inline_editor_tv.get_pango_context()
             layout = Pango.Layout(pango_ctx)
-            family = getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
-            font_desc = Pango.FontDescription.from_string(family)
-            if getattr(text_obj, 'is_bold', False):
-                font_desc.set_weight(Pango.Weight.BOLD)
-            if getattr(text_obj, 'is_italic', False):
-                font_desc.set_style(Pango.Style.ITALIC)
-            scaled_font_size = max(9.0, text_obj.font_size * self.zoom_level)
-            font_desc.set_absolute_size(int(scaled_font_size * Pango.SCALE))
+            _css_chain, _pango_chain, font_desc = self._build_inline_editor_pango_font_desc(text_obj)
             layout.set_font_description(font_desc)
             layout.set_text(current_text or " ", -1)
             pw, ph = layout.get_size()
-            calc_w = int(pw / Pango.SCALE) + 20
-            calc_h = int(ph / Pango.SCALE) + 6
+            calc_w = int(pw / Pango.SCALE) + 26
+            calc_h = int(ph / Pango.SCALE) + 10
         except Exception:
             calc_w = getattr(self, '_inline_editor_base_w', 60)
             calc_h = getattr(self, '_inline_editor_base_h', 24)
@@ -12960,6 +13036,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.inline_editor_text_obj = text_obj
         self._inline_editor_target_rect = target_rect
         self._inline_editor_initial_text = text_obj.text
+        self._inline_editor_initial_state = snapshot_object_state(text_obj)
 
         page_offset_x, page_offset_y, _, _ = self.get_page_canvas_rect(self.current_page_index)
 
@@ -13053,9 +13130,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     text_obj.linked_patch.linked_text = None
                 self.selected_text = None
             else:
-                init_text = getattr(self, '_inline_editor_initial_text', None)
-                if init_text is not None:
-                    text_obj.text = init_text
+                init_state = getattr(self, '_inline_editor_initial_state', None)
+                if isinstance(init_state, dict):
+                    text_obj.__dict__.update(init_state)
+                    if hasattr(self, '_update_text_format_controls'):
+                        self._update_text_format_controls(text_obj)
+                else:
+                    init_text = getattr(self, '_inline_editor_initial_text', None)
+                    if init_text is not None:
+                        text_obj.text = init_text
         self._hide_inline_editor()
         if hasattr(self, '_invalidate_spatial_index'):
             self._invalidate_spatial_index(self.current_page_index)
@@ -13086,6 +13169,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.inline_editor_text_obj = None
             self._inline_editor_target_rect = None
             self._inline_editor_initial_text = None
+            self._inline_editor_initial_state = None
 
     def _commit_inline_edit(self):
         """Commit inline edit."""
@@ -13094,7 +13178,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
 
         text_obj_to_apply = self.inline_editor_text_obj
-        old_properties = snapshot_object_state(text_obj_to_apply)
+        old_properties = getattr(self, '_inline_editor_initial_state', None) or snapshot_object_state(text_obj_to_apply)
 
         buf = self.inline_editor_tv.get_buffer()
         new_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
@@ -13158,7 +13242,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if not getattr(text_obj_to_apply, 'original_bbox', None):
                 text_obj_to_apply.original_bbox = old_properties.get('original_bbox', old_properties.get('bbox'))
             new_properties['original_bbox'] = text_obj_to_apply.original_bbox
-            if old_properties['text'] != new_text:
+            format_changed = any(
+                old_properties.get(k) != new_properties.get(k)
+                for k in (
+                    'font_family_base',
+                    'font_size',
+                    'is_bold',
+                    'is_italic',
+                    'is_underline',
+                    'is_strikethrough',
+                    'color',
+                    'alignment',
+                )
+            )
+            if old_properties.get('text') != new_text or format_changed:
                 x1, y1 = new_properties['bbox'][0], new_properties['bbox'][1]
                 _surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
                 _cr = cairo.Context(_surf)
@@ -13178,6 +13275,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 else:
                     final_w = calc_w
                 new_properties['bbox'] = (x1, y1, x1 + final_w, y1 + ph / Pango.SCALE)
+                text_obj_to_apply.__dict__.update(old_properties)
                 command = EditObjectCommand(self, text_obj_to_apply, old_properties, new_properties)
                 command.execute()
                 self.undo_manager.add_command(command)
@@ -13198,14 +13296,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.pdf_view.queue_draw()
 
     def _on_inline_editor_focus_leave(self, controller):
-        """Commit active inline text edit when editor widget loses focus."""
+        """Commit active inline text edit when editor widget loses focus (unless interacting with format controls)."""
         if not getattr(self, 'inline_editor_widget', None):
             return
+        # Keep editor open when a modal/popover (e.g. Color Chooser, Font dropdown, or floating property palette) is active
+        try:
+            if hasattr(self, 'is_active') and not self.is_active():
+                return
+        except Exception:
+            pass
+        format_containers = tuple(
+            w for w in (
+                getattr(self, 'main_toolbar', None),
+                getattr(self, 'text_format_box', None),
+                getattr(self, 'property_bar', None),
+                getattr(self, 'format_toolbar', None),
+                getattr(self, 'header_bar', None),
+            )
+            if w is not None
+        )
         focus_widget = self.get_focus()
-        if focus_widget:
+        if focus_widget is not None:
             curr = focus_widget
-            while curr:
-                if curr == getattr(self, 'main_toolbar', None):
+            while curr is not None:
+                if curr in format_containers or isinstance(curr, Gtk.Popover):
                     return
                 curr = curr.get_parent()
 
@@ -13232,6 +13346,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     buf.redo()
                 elif hasattr(buf, 'redo'):
                     buf.redo()
+            return True
+
+        if ctrl and not shift and keyval in (Gdk.KEY_b, Gdk.KEY_B):
+            if getattr(self, 'bold_button', None) is not None:
+                self.bold_button.set_active(not self.bold_button.get_active())
+            return True
+
+        if ctrl and not shift and keyval in (Gdk.KEY_i, Gdk.KEY_I):
+            if getattr(self, 'italic_button', None) is not None:
+                self.italic_button.set_active(not self.italic_button.get_active())
+            return True
+
+        if ctrl and not shift and keyval in (Gdk.KEY_u, Gdk.KEY_U):
+            if getattr(self, 'underline_button', None) is not None:
+                self.underline_button.set_active(not self.underline_button.get_active())
             return True
 
         if keyval == Gdk.KEY_Escape:
@@ -16648,19 +16777,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         
         if hasattr(self, 'inline_editor_tv') and self.inline_editor_tv and self.inline_editor_text_obj:
             buf = self.inline_editor_tv.get_buffer()
-            has_sel, start_iter, end_iter = buf.get_selection_bounds()
-            if has_sel:
+            bounds = buf.get_selection_bounds()
+            if isinstance(bounds, tuple) and len(bounds) == 2:
+                has_sel, start_iter, end_iter = True, bounds[0], bounds[1]
+            elif isinstance(bounds, tuple) and len(bounds) == 3:
+                has_sel, start_iter, end_iter = bool(bounds[0]), bounds[1], bounds[2]
+            else:
+                has_sel, start_iter, end_iter = False, None, None
+            if has_sel and start_iter is not None and end_iter is not None:
                 start_char = start_iter.get_offset()
                 end_char = end_iter.get_offset()
                 current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
-                
-                self._hide_inline_editor()
-                
-                target_obj = self.inline_editor_text_obj
-                target_obj.text = current_text
-                spans = target_obj.split_at_range(start_char, end_char, compensate_rotation=False)
-                
-                if len(spans) > 1:
+                is_partial_sel = (0 <= start_char < end_char <= len(current_text)) and not (
+                    start_char == 0 and end_char == len(current_text)
+                )
+                if is_partial_sel:
+                    target_obj = self.inline_editor_text_obj
+                    self._hide_inline_editor()
+                    target_obj.text = current_text
+                    spans = target_obj.split_at_range(start_char, end_char, compensate_rotation=False)
+                else:
+                    target_obj = None
+                    spans = []
+
+                if target_obj is not None and len(spans) > 1:
                     mid_index = 0 if start_char == 0 else 1
                     mid_span = spans[mid_index]
                     mid_span.font_family_base = font_family_key
@@ -16994,7 +17134,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
             if changed:
                 obj = self.pending_format_change_obj
-                if self.inline_editor_widget is not None:
+                if (
+                    self.inline_editor_widget is not None
+                    and obj is getattr(self, 'inline_editor_text_obj', None)
+                    and getattr(self, 'inline_editor_tv', None) is not None
+                ):
+                    # Live WYSIWYG update while inline editing — keep editor open so user sees exact preview
+                    self._apply_inline_editor_style()
+                    self._on_inline_editor_text_changed(self.inline_editor_tv.get_buffer())
+                    if hasattr(self, 'pdf_view') and self.pdf_view:
+                        self.pdf_view.queue_draw()
+                elif self.inline_editor_widget is not None:
                     self._apply_and_hide_editor(force_apply=True)
                 else:
                     new_properties = snapshot_object_state(obj)

@@ -2073,6 +2073,101 @@ def test_infer_font_style_class_handles_serif_mono_and_sans():
     assert pdf_handler.infer_font_style_class("Liberation Sans") == "sans"
 
 
+def test_inline_editor_live_wysiwyg_format_preview_commit_and_cancel():
+    """Changing font, size, bold, italic, underline, strikethrough, color & alignment updates inline editor live."""
+    from gi.repository import Pango
+
+    doc = fitz.open()
+    page = doc.new_page(width=500, height=500)
+    page.insert_text((60, 120), "GLOBAL EDITION", fontsize=16)
+
+    app = Adw.Application(application_id="org.word_sys.test_inline_wysiwyg")
+    with patch("word_sys_pdf_editor.i18n._save_settings"):
+        win = PdfEditorWindow(application=app)
+        win.font_scan_in_progress = False
+
+    sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+    try:
+        win.set_active_session(sess)
+        win.view_mode = False
+        win._populate_font_combo()
+
+        t_obj = EditableText(
+            x=60.0,
+            y=104.0,
+            text="GLOBAL EDITION",
+            font_size=16.0,
+            font_family="Liberation Sans",
+            color=(0.0, 0.0, 0.0),
+            page_number=0,
+        )
+        t_obj.bbox = (60.0, 104.0, 210.0, 124.0)
+        t_obj.original_bbox = t_obj.bbox
+        sess.editable_texts = [t_obj]
+        win.selected_text = t_obj
+        win._update_text_format_controls(t_obj)
+
+        # Open inline editor
+        win._show_inline_editor(t_obj)
+        assert win.inline_editor_widget is not None
+        assert win.inline_editor_tv is not None
+
+        # Change formatting live via toolbar controls while inline editing
+        win.font_size_spin.set_value(22.0)
+        win.bold_button.set_active(True)
+        win.italic_button.set_active(True)
+        win.underline_button.set_active(True)
+        win.strikethrough_button.set_active(True)
+        win.align_center_button.set_active(True)
+        red = Gdk.RGBA()
+        red.red, red.green, red.blue, red.alpha = 0.85, 0.1, 0.1, 1.0
+        win.color_button.set_rgba(red)
+        win.on_text_format_changed()
+
+        # Inline editor MUST stay open with live WYSIWYG tag + justification applied
+        assert win.inline_editor_widget is not None
+        assert win.inline_editor_tv.get_justification() == Gtk.Justification.CENTER
+        buf = win.inline_editor_tv.get_buffer()
+        tag = buf.get_tag_table().lookup("inline_wysiwyg")
+        assert tag is not None
+        assert tag.get_property("underline") == Pango.Underline.SINGLE
+        assert tag.get_property("strikethrough") is True
+        fd = tag.get_property("font-desc")
+        assert fd.get_weight() == Pango.Weight.BOLD
+        assert fd.get_style() == Pango.Style.ITALIC
+
+        # Escape cancels BOTH live format tweaks and text edits cleanly
+        win._cancel_inline_editor()
+        assert win.inline_editor_widget is None
+        assert t_obj.font_size == 16.0
+        assert t_obj.is_bold is False
+        assert t_obj.is_underline is False
+
+        # Re-open, change style + text, commit, and verify single atomic Undo restores original state
+        win._show_inline_editor(t_obj)
+        win.bold_button.set_active(True)
+        win.underline_button.set_active(True)
+        win.on_text_format_changed()
+        win.inline_editor_tv.get_buffer().set_text("GLOBAL EDIT")
+        win._commit_inline_edit()
+
+        assert win.inline_editor_widget is None
+        assert t_obj.text == "GLOBAL EDIT"
+        assert t_obj.is_bold is True
+        assert t_obj.is_underline is True
+        assert win.undo_manager.can_undo()
+
+        win.undo_manager.undo()
+        assert t_obj.text == "GLOBAL EDITION"
+        assert t_obj.is_bold is False
+        assert t_obj.is_underline is False
+    finally:
+        win.doc = None
+        sess.close()
+        win.destroy()
+
+
+
 
 
 
