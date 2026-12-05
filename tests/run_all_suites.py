@@ -58,6 +58,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_object_manipulation_suite.py",
         "test_images_and_patches.py",
         "test_i18n_and_locales.py",
+        "test_page_crop_tool.py",
     ],
     "memory": [
         "test_rendering_and_cache.py",

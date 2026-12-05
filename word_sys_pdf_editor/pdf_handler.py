@@ -6958,6 +6958,305 @@ def get_page_rotation(doc, page_index: int) -> int:
     except Exception:
         return 0
 
+
+MIN_CROP_DIMENSION_PT: float = 36.0
+VALID_CROP_SCOPES: Tuple[str, ...] = ("current", "odd", "even", "all", "custom")
+
+
+def parse_page_range_spec(spec: str, page_count: int) -> List[int]:
+    """Parse a 1-based page range specification (e.g. '1-3, 5, 8-end') into sorted 0-based indices."""
+    total = int(page_count)
+    if total <= 0 or not isinstance(spec, str):
+        return []
+    text = spec.strip()
+    if not text:
+        return []
+
+    pages = set()
+    for raw_part in text.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            pieces = part.split("-", 1)
+            left_str = pieces[0].strip().lower()
+            right_str = pieces[1].strip().lower()
+            if not left_str and not right_str:
+                continue
+            try:
+                start_1 = 1 if left_str in ("", "start") else int(left_str)
+                end_1 = total if right_str in ("", "end", "last") else int(right_str)
+            except ValueError:
+                continue
+            if start_1 > end_1:
+                start_1, end_1 = end_1, start_1
+            start_idx = max(0, start_1 - 1)
+            end_idx = min(total - 1, end_1 - 1)
+            if start_idx <= end_idx:
+                pages.update(range(start_idx, end_idx + 1))
+        else:
+            low = part.lower()
+            if low in ("end", "last"):
+                pages.add(total - 1)
+                continue
+            try:
+                idx = int(part) - 1
+            except ValueError:
+                continue
+            if 0 <= idx < total:
+                pages.add(idx)
+    return sorted(pages)
+
+
+def resolve_crop_target_pages(
+    page_count: int,
+    current_page: int,
+    scope: str = "current",
+    custom_range: str = "",
+) -> List[int]:
+    """Resolve 0-based target page indices for a crop scope ('current', 'odd', 'even', 'all', 'custom')."""
+    total = int(page_count)
+    if total <= 0:
+        return []
+    cur = max(0, min(total - 1, int(current_page)))
+    norm_scope = scope.strip().lower() if isinstance(scope, str) else "current"
+    if norm_scope == "all":
+        return list(range(total))
+    if norm_scope == "odd":
+        # 1-based odd pages: 1, 3, 5, ... -> 0-based 0, 2, 4, ...
+        return [i for i in range(total) if (i % 2) == 0]
+    if norm_scope == "even":
+        # 1-based even pages: 2, 4, 6, ... -> 0-based 1, 3, 5, ...
+        return [i for i in range(total) if (i % 2) == 1]
+    if norm_scope == "custom":
+        return parse_page_range_spec(custom_range, total)
+    return [cur]
+
+
+def get_page_cropbox_tuple(doc, page_index: int) -> Tuple[float, float, float, float]:
+    """Return unrotated PDF /CropBox (x0, y0, x1, y1) for `page_index`."""
+    page = doc.load_page(page_index)
+    cb = page.cropbox
+    return (float(cb.x0), float(cb.y0), float(cb.x1), float(cb.y1))
+
+
+def get_page_mediabox_tuple(doc, page_index: int) -> Tuple[float, float, float, float]:
+    """Return unrotated PDF /MediaBox (x0, y0, x1, y1) for `page_index`."""
+    page = doc.load_page(page_index)
+    mb = page.mediabox
+    return (float(mb.x0), float(mb.y0), float(mb.x1), float(mb.y1))
+
+
+def _clamp_cropbox_to_mediabox(
+    rect_tuple: Tuple[float, float, float, float],
+    mediabox: fitz.Rect,
+) -> fitz.Rect:
+    """Clamp candidate cropbox tuple cleanly inside `mediabox` with minimum safe dimensions."""
+    x0, y0, x1, y1 = [float(v) for v in rect_tuple]
+    if x0 > x1:
+        x0, x1 = x1, x0
+    if y0 > y1:
+        y0, y1 = y1, y0
+
+    mx0, my0, mx1, my1 = float(mediabox.x0), float(mediabox.y0), float(mediabox.x1), float(mediabox.y1)
+    min_w = min(MIN_CROP_DIMENSION_PT, max(1.0, mx1 - mx0))
+    min_h = min(MIN_CROP_DIMENSION_PT, max(1.0, my1 - my0))
+
+    x0 = max(mx0, min(mx1 - min_w, x0))
+    x1 = max(x0 + min_w, min(mx1, x1))
+    y0 = max(my0, min(my1 - min_h, y0))
+    y1 = max(y0 + min_h, min(my1, y1))
+    return fitz.Rect(x0, y0, x1, y1)
+
+
+def visual_rect_to_cropbox(
+    page,
+    visual_rect: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, float]:
+    """Convert visual rect `(vx0, vy0, vx1, vy1)` in `page.rect` coordinates to unrotated `/CropBox`."""
+    vx0, vy0, vx1, vy1 = [float(v) for v in visual_rect]
+    if vx0 > vx1:
+        vx0, vx1 = vx1, vx0
+    if vy0 > vy1:
+        vy0, vy1 = vy1, vy0
+
+    pr = page.rect
+    vx0 = max(float(pr.x0), min(float(pr.x1), vx0))
+    vx1 = max(float(pr.x0), min(float(pr.x1), vx1))
+    vy0 = max(float(pr.y0), min(float(pr.y1), vy0))
+    vy1 = max(float(pr.y0), min(float(pr.y1), vy1))
+
+    v_rect = fitz.Rect(vx0, vy0, vx1, vy1)
+    u_rect = (v_rect * page.derotation_matrix).normalize()
+    cb = page.cropbox
+    shifted = (
+        float(cb.x0 + u_rect.x0),
+        float(cb.y0 + u_rect.y0),
+        float(cb.x0 + u_rect.x1),
+        float(cb.y0 + u_rect.y1),
+    )
+    clamped = _clamp_cropbox_to_mediabox(shifted, page.mediabox)
+    return (float(clamped.x0), float(clamped.y0), float(clamped.x1), float(clamped.y1))
+
+
+def visual_margins_to_cropbox(
+    page,
+    margins: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, float]:
+    """Apply visual margin insets `(left, top, right, bottom)` in points to `page` and return new `/CropBox`."""
+    m_left, m_top, m_right, m_bottom = [max(0.0, float(v)) for v in margins]
+    pr = page.rect
+    pw = float(pr.width)
+    ph = float(pr.height)
+    min_w = min(MIN_CROP_DIMENSION_PT, max(1.0, pw))
+    min_h = min(MIN_CROP_DIMENSION_PT, max(1.0, ph))
+
+    if m_left + m_right > pw - min_w:
+        scale = max(0.0, (pw - min_w) / max(m_left + m_right, 1e-6))
+        m_left *= scale
+        m_right *= scale
+    if m_top + m_bottom > ph - min_h:
+        scale = max(0.0, (ph - min_h) / max(m_top + m_bottom, 1e-6))
+        m_top *= scale
+        m_bottom *= scale
+
+    return visual_rect_to_cropbox(page, (m_left, m_top, pw - m_right, ph - m_bottom))
+
+
+def set_page_cropboxes(
+    doc,
+    cropbox_map: Dict[int, Tuple[float, float, float, float]],
+) -> Tuple[bool, int, str]:
+    """Apply non-destructive PDF `/CropBox` rectangles to pages in `cropbox_map` and invalidate caches."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, 0, "No active document."
+    if not cropbox_map:
+        return True, 0, ""
+
+    applied = 0
+    try:
+        for p_idx, rect_tuple in cropbox_map.items():
+            if not (0 <= p_idx < doc.page_count):
+                continue
+            page = doc.load_page(p_idx)
+            clamped = _clamp_cropbox_to_mediabox(rect_tuple, page.mediabox)
+            page.set_cropbox(clamped)
+            invalidate_page_cache(doc, p_idx)
+            applied += 1
+        return True, applied, ""
+    except Exception as exc:
+        return False, applied, str(exc)
+
+
+def auto_detect_content_margins(
+    doc,
+    page_index: int,
+    padding: float = 12.0,
+) -> Tuple[float, float, float, float]:
+    """Detect tight visual content bounding box `(vx0, vy0, vx1, vy1)` in `page.rect` coordinates.
+
+    Combines vector text, image, and drawing bounding boxes, and automatically falls back
+    to fast NumPy raster content analysis on full-bleed scanned pages (ignoring white margins
+    and thin dark scanner borders).
+    """
+    page = doc.load_page(page_index)
+    pr = page.rect
+    pw = float(pr.width)
+    ph = float(pr.height)
+    pad = max(0.0, float(padding))
+    if pw <= 1.0 or ph <= 1.0:
+        return (0.0, 0.0, max(1.0, pw), max(1.0, ph))
+
+    page_area = pw * ph
+    boxes: List[Tuple[float, float, float, float]] = []
+    has_full_bleed_image = False
+
+    # 1. Text blocks (visual coordinates)
+    try:
+        for blk in page.get_text("blocks") or []:
+            if len(blk) >= 5 and str(blk[4]).strip():
+                bx0, by0, bx1, by1 = float(blk[0]), float(blk[1]), float(blk[2]), float(blk[3])
+                if bx1 > bx0 and by1 > by0:
+                    boxes.append((bx0, by0, bx1, by1))
+    except Exception:
+        pass
+
+    # 2. Embedded image bounding boxes
+    try:
+        for info in page.get_image_info(xrefs=False) or []:
+            bbox = info.get("bbox")
+            if bbox and len(bbox) == 4:
+                ix0, iy0, ix1, iy1 = [float(v) for v in bbox]
+                area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+                if area >= page_area * 0.85:
+                    has_full_bleed_image = True
+                elif ix1 > ix0 and iy1 > iy0:
+                    boxes.append((ix0, iy0, ix1, iy1))
+    except Exception:
+        pass
+
+    # 3. Vector drawings (skip full-page background fills)
+    try:
+        for drw in page.get_drawings() or []:
+            r = drw.get("rect")
+            if r is not None:
+                rx0, ry0, rx1, ry1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
+                area = max(0.0, rx1 - rx0) * max(0.0, ry1 - ry0)
+                if rx1 > rx0 and ry1 > ry0 and area < page_area * 0.92:
+                    boxes.append((rx0, ry0, rx1, ry1))
+    except Exception:
+        pass
+
+    # 4. Scanned full-bleed page raster fallback (trims outer white margins & dark scanner borders)
+    if has_full_bleed_image or not boxes:
+        try:
+            scale = min(1.0, 600.0 / max(pw, ph, 1.0))
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width))
+            h_px, w_px = arr.shape
+            # Mask out thin outer scanner border strip (up to 4% on each edge) when dark border pixels touch the edge
+            work = arr.copy()
+            bx_strip = max(2, int(round(w_px * 0.04)))
+            by_strip = max(2, int(round(h_px * 0.04)))
+            for edge_sl, strip_sl in (
+                ((0, slice(None)), (slice(0, by_strip), slice(None))),
+                ((h_px - 1, slice(None)), (slice(h_px - by_strip, h_px), slice(None))),
+                ((slice(None), 0), (slice(None), slice(0, bx_strip))),
+                ((slice(None), w_px - 1), (slice(None), slice(w_px - bx_strip, w_px))),
+            ):
+                if float(np.mean(work[edge_sl])) < 200.0:
+                    work[strip_sl] = 255
+                else:
+                    strip = work[strip_sl]
+                    strip[strip < 80] = 255
+
+            ink_mask = work < 238
+            ys, xs = np.where(ink_mask)
+            if xs.size > 0 and ys.size > 0:
+                rx0 = float(xs.min()) / scale
+                ry0 = float(ys.min()) / scale
+                rx1 = float(xs.max() + 1) / scale
+                ry1 = float(ys.max() + 1) / scale
+                boxes.append((rx0, ry0, rx1, ry1))
+        except Exception:
+            pass
+
+    if not boxes:
+        return (0.0, 0.0, pw, ph)
+
+    min_x = min(b[0] for b in boxes) - pad
+    min_y = min(b[1] for b in boxes) - pad
+    max_x = max(b[2] for b in boxes) + pad
+    max_y = max(b[3] for b in boxes) + pad
+
+    min_w = min(MIN_CROP_DIMENSION_PT, max(1.0, pw))
+    min_h = min(MIN_CROP_DIMENSION_PT, max(1.0, ph))
+    vx0 = max(0.0, min(pw - min_w, min_x))
+    vy0 = max(0.0, min(ph - min_h, min_y))
+    vx1 = max(vx0 + min_w, min(pw, max_x))
+    vy1 = max(vy0 + min_h, min(ph, max_y))
+    return (vx0, vy0, vx1, vy1)
+
 def add_highlight_annotation(doc, page_index, rect_unzoomed, color=(1, 0.93, 0), is_visual=False, rotation=0.0):
     """Add highlight annotation."""
     if not doc or not (0 <= page_index < doc.page_count):

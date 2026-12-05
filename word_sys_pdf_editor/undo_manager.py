@@ -2532,6 +2532,126 @@ class EditTocCommand(Command):
         return self.execute()
 
 
+class CropPagesCommand(Command):
+    """Undoable command that applies non-destructive PDF /CropBox rectangles across one or more pages."""
+
+    def __init__(
+        self,
+        window,
+        old_cropboxes: Dict[int, Tuple[float, float, float, float]],
+        new_cropboxes: Dict[int, Tuple[float, float, float, float]],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.old_cropboxes: Dict[int, Tuple[float, float, float, float]] = {
+            int(k): tuple(float(x) for x in v) for k, v in (old_cropboxes or {}).items()
+        }
+        self.new_cropboxes: Dict[int, Tuple[float, float, float, float]] = {
+            int(k): tuple(float(x) for x in v) for k, v in (new_cropboxes or {}).items()
+        }
+        self.description: str = description or "Crop Pages"
+        self.affected_count: int = 0
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _refresh_after_crop(self, page_indices: List[int], doc_modified: bool) -> None:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+
+        if not self._is_session_active():
+            return
+
+        if hasattr(self.window, "document_modified"):
+            self.window.document_modified = bool(doc_modified)
+
+        # Invalidate cached page dimensions, continuous/spread layout, spatial index & split view
+        if hasattr(self.window, "_invalidate_continuous_layout"):
+            try:
+                self.window._invalidate_continuous_layout()
+            except Exception:
+                pass
+
+        if doc is not None and not getattr(doc, "is_closed", False):
+            cur_idx = getattr(self.window, "current_page_index", 0)
+            if 0 <= cur_idx < len(doc):
+                try:
+                    page = doc.load_page(cur_idx)
+                    zoom = float(getattr(self.window, "zoom_level", 1.0))
+                    self.window.current_pdf_page_width = max(1, int(page.rect.width * zoom))
+                    self.window.current_pdf_page_height = max(1, int(page.rect.height * zoom))
+                except Exception:
+                    pass
+            if hasattr(self.window, "_update_canvas_content_size"):
+                try:
+                    self.window._update_canvas_content_size()
+                except Exception:
+                    pass
+
+        if hasattr(self.window, "_refresh_thumbnail"):
+            # Refresh affected thumbnails (capped sensibly for huge docs; visible ones refresh lazily)
+            for p_idx in page_indices[:24]:
+                try:
+                    self.window._refresh_thumbnail(p_idx)
+                except Exception:
+                    pass
+
+        if hasattr(self.window, "pdf_view") and self.window.pdf_view is not None:
+            try:
+                self.window.pdf_view.queue_draw()
+            except Exception:
+                pass
+        if hasattr(self.window, "_update_ui_state"):
+            try:
+                self.window._update_ui_state()
+            except Exception:
+                pass
+
+    def execute(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.new_cropboxes:
+            return False
+        ok, count, _err = pdf_handler.set_page_cropboxes(doc, self.new_cropboxes)
+        self.affected_count = int(count)
+        if not ok or count <= 0:
+            return False
+        self._refresh_after_crop(sorted(self.new_cropboxes.keys()), doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.old_cropboxes:
+            return False
+        ok, count, _err = pdf_handler.set_page_cropboxes(doc, self.old_cropboxes)
+        if not ok or count <= 0:
+            return False
+        self._refresh_after_crop(sorted(self.old_cropboxes.keys()), doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
+        return self.execute()
+
+
 class LinkInPageTocCommand(Command):
     """Undoable command that embeds PDF LINK_GOTO annotations over visual in-page TOC rows."""
 

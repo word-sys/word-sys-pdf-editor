@@ -1006,6 +1006,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.split_view_sync_scroll = False
         self._split_sync_guard = False
         self._syncing_split_view_btn = False
+        self.crop_mode_active = False
+        self.crop_page_index = 0
+        self.crop_box_visual = None
+        self._crop_drag_mode = None
+        self._crop_drag_start_rect = None
+        self._crop_drag_start_page_pt = None
+        self._syncing_crop_btn = False
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -1457,6 +1464,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 finally:
                     self._syncing_thumb = False
 
+        if getattr(self, 'crop_mode_active', False):
+            self.exit_crop_mode()
         if session.doc is not None:
             self.set_title(f"{constants.APP_NAME} - {session.display_title}")
             if hasattr(self, 'stack') and self.stack:
@@ -3087,10 +3096,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.add_page_button = Gtk.Button.new_from_icon_name("document-new-symbolic")
         self.add_page_button.set_tooltip_text(_("add_page_tip"))
         self.add_page_button.connect("clicked", self.on_add_page)
+
+        self.crop_page_button = Gtk.ToggleButton()
+        self.crop_page_button.set_icon_name("image-crop-symbolic")
+        self.crop_page_button.set_tooltip_text(_("crop_page_tip"))
+        self.crop_page_button.set_active(False)
+        self.crop_page_button.connect("toggled", self._on_crop_page_button_toggled)
+
         self.toolbar_row1.append(self.prev_button)
         self.toolbar_row1.append(self.page_label)
         self.toolbar_row1.append(self.next_button)
         self.toolbar_row1.append(self.add_page_button)
+        self.toolbar_row1.append(self.crop_page_button)
 
         self.toolbar_row1.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6))
 
@@ -3543,6 +3560,61 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         self.toolbar_row2.append(self.redaction_toolbar_box)
         self.redaction_toolbar_box.set_visible(False)
+
+        # Visual Page Crop / Margin Trim Contextual Toolbar
+        self.crop_toolbar_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_crop = Gtk.Label(label=_("crop_toolbar_label"))
+        lbl_crop.add_css_class("heading")
+        self.crop_toolbar_box.append(lbl_crop)
+
+        self.crop_auto_detect_btn = Gtk.Button(label=_("crop_auto_detect"))
+        self.crop_auto_detect_btn.set_tooltip_text(_("crop_auto_detect_tip"))
+        self.crop_auto_detect_btn.connect("clicked", lambda _b: self.auto_detect_crop_margins())
+        self.crop_toolbar_box.append(self.crop_auto_detect_btn)
+
+        lbl_pad = Gtk.Label(label=_("crop_padding_label"))
+        self.crop_toolbar_box.append(lbl_pad)
+        self.crop_padding_spin = Gtk.SpinButton.new_with_range(0.0, 72.0, 2.0)
+        self.crop_padding_spin.set_value(12.0)
+        self.crop_padding_spin.set_digits(0)
+        self.crop_padding_spin.set_width_chars(3)
+        self.crop_toolbar_box.append(self.crop_padding_spin)
+
+        self._crop_scope_ids = ("current", "odd", "even", "all", "custom")
+        self.crop_scope_dropdown = Gtk.DropDown.new_from_strings([
+            _("crop_scope_current"),
+            _("crop_scope_odd"),
+            _("crop_scope_even"),
+            _("crop_scope_all"),
+            _("crop_scope_custom"),
+        ])
+        self.crop_scope_dropdown.set_selected(0)
+        self.crop_scope_dropdown.connect("notify::selected", self._on_crop_scope_changed)
+        self.crop_toolbar_box.append(self.crop_scope_dropdown)
+
+        self.crop_range_entry = Gtk.Entry()
+        self.crop_range_entry.set_placeholder_text(_("crop_range_placeholder"))
+        self.crop_range_entry.set_width_chars(8)
+        self.crop_range_entry.set_visible(False)
+        self.crop_toolbar_box.append(self.crop_range_entry)
+
+        self.crop_apply_btn = Gtk.Button(label=_("crop_apply_btn"))
+        self.crop_apply_btn.add_css_class("suggested-action")
+        self.crop_apply_btn.connect("clicked", lambda _b: self.apply_crop())
+        self.crop_toolbar_box.append(self.crop_apply_btn)
+
+        self.crop_reset_btn = Gtk.Button(label=_("crop_reset_btn"))
+        self.crop_reset_btn.connect("clicked", lambda _b: self.reset_crop_to_mediabox())
+        self.crop_toolbar_box.append(self.crop_reset_btn)
+
+        self.crop_cancel_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.crop_cancel_btn.add_css_class("flat")
+        self.crop_cancel_btn.set_tooltip_text(_("btn_cancel"))
+        self.crop_cancel_btn.connect("clicked", lambda _b: self.exit_crop_mode())
+        self.crop_toolbar_box.append(self.crop_cancel_btn)
+
+        self.toolbar_row2.append(self.crop_toolbar_box)
+        self.crop_toolbar_box.set_visible(False)
 
         self.view_toolbar_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6)
         self.toolbar_row1.append(self.view_toolbar_sep)
@@ -4007,6 +4079,356 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         finally:
             self._split_sync_guard = False
 
+    # ------------------------------------------------------------------
+    # Visual Page Crop / Margin Trim Mode (/CropBox)
+    # ------------------------------------------------------------------
+
+    def _on_crop_page_button_toggled(self, btn: Gtk.ToggleButton):
+        if getattr(self, "_syncing_crop_btn", False):
+            return
+        if btn.get_active():
+            self.enter_crop_mode()
+        else:
+            self.exit_crop_mode()
+
+    def _on_crop_scope_changed(self, dropdown, _pspec):
+        scope = self._get_selected_crop_scope()
+        if getattr(self, "crop_range_entry", None) is not None:
+            self.crop_range_entry.set_visible(scope == "custom")
+
+    def _get_selected_crop_scope(self) -> str:
+        dd = getattr(self, "crop_scope_dropdown", None)
+        ids = getattr(self, "_crop_scope_ids", ("current", "odd", "even", "all", "custom"))
+        if dd is None:
+            return "current"
+        idx = int(dd.get_selected())
+        if 0 <= idx < len(ids):
+            return ids[idx]
+        return "current"
+
+    def enter_crop_mode(self, page_index: Optional[int] = None) -> bool:
+        """Enter interactive Visual Page Crop mode with a draggable crop box overlay."""
+        if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) == 0:
+            self.exit_crop_mode()
+            return False
+        if getattr(self, "is_saving", False) is True:
+            return False
+
+        target_page = self.current_page_index if page_index is None else int(page_index)
+        target_page = max(0, min(len(self.doc) - 1, target_page))
+        if target_page != self.current_page_index:
+            self.scroll_to_page(target_page, smooth=False)
+
+        page = self.doc.load_page(target_page)
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        inset = min(24.0, pw * 0.08, ph * 0.08)
+        self.crop_page_index = target_page
+        self.crop_box_visual = (inset, inset, max(inset + 1.0, pw - inset), max(inset + 1.0, ph - inset))
+        self.crop_mode_active = True
+        self._crop_drag_mode = None
+        self._crop_drag_start_rect = None
+        self._crop_drag_start_page_pt = None
+
+        btn = getattr(self, "crop_page_button", None)
+        if btn is not None:
+            self._syncing_crop_btn = True
+            try:
+                if not btn.get_active():
+                    btn.set_active(True)
+                btn.add_css_class("accent")
+            finally:
+                self._syncing_crop_btn = False
+
+        self._update_ui_state()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return True
+
+    def exit_crop_mode(self) -> None:
+        """Exit interactive Visual Page Crop mode without modifying the document."""
+        self.crop_mode_active = False
+        self.crop_box_visual = None
+        self._crop_drag_mode = None
+        self._crop_drag_start_rect = None
+        self._crop_drag_start_page_pt = None
+
+        btn = getattr(self, "crop_page_button", None)
+        if btn is not None:
+            self._syncing_crop_btn = True
+            try:
+                if btn.get_active():
+                    btn.set_active(False)
+                btn.remove_css_class("accent")
+            finally:
+                self._syncing_crop_btn = False
+
+        if hasattr(self, "_update_ui_state"):
+            self._update_ui_state()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+
+    def auto_detect_crop_margins(self, padding: Optional[float] = None) -> Optional[Tuple[float, float, float, float]]:
+        """Auto-detect tight content margins on the active crop page and snap the visual crop overlay."""
+        if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) == 0:
+            return None
+        if not getattr(self, "crop_mode_active", False):
+            self.enter_crop_mode()
+        if padding is None:
+            spin = getattr(self, "crop_padding_spin", None)
+            pad = float(spin.get_value()) if spin is not None else 12.0
+        else:
+            pad = max(0.0, float(padding))
+
+        rect = pdf_handler.auto_detect_content_margins(self.doc, self.crop_page_index, padding=pad)
+        self.crop_box_visual = rect
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return rect
+
+    def apply_crop(self, scope: Optional[str] = None, custom_range: Optional[str] = None) -> bool:
+        """Commit the current visual crop box as non-destructive PDF /CropBox entries with Undo/Redo."""
+        if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) == 0:
+            return False
+        if not getattr(self, "crop_mode_active", False) or self.crop_box_visual is None:
+            return False
+
+        eff_scope = self._get_selected_crop_scope() if scope is None else str(scope)
+        if custom_range is None:
+            entry = getattr(self, "crop_range_entry", None)
+            eff_range = entry.get_text() if entry is not None else ""
+        else:
+            eff_range = str(custom_range)
+
+        targets = pdf_handler.resolve_crop_target_pages(
+            len(self.doc),
+            self.crop_page_index,
+            scope=eff_scope,
+            custom_range=eff_range,
+        )
+        if not targets:
+            if hasattr(self, "status_label") and self.status_label is not None:
+                self.status_label.set_text(_("crop_invalid_range"))
+            return False
+
+        src_page = self.doc.load_page(self.crop_page_index)
+        src_pw = float(src_page.rect.width)
+        src_ph = float(src_page.rect.height)
+        vx0, vy0, vx1, vy1 = self.crop_box_visual
+        margins = (max(0.0, vx0), max(0.0, vy0), max(0.0, src_pw - vx1), max(0.0, src_ph - vy1))
+
+        old_cropboxes: Dict[int, Tuple[float, float, float, float]] = {}
+        new_cropboxes: Dict[int, Tuple[float, float, float, float]] = {}
+        for p_idx in targets:
+            old_cropboxes[p_idx] = pdf_handler.get_page_cropbox_tuple(self.doc, p_idx)
+            page = self.doc.load_page(p_idx)
+            if p_idx == self.crop_page_index:
+                new_cropboxes[p_idx] = pdf_handler.visual_rect_to_cropbox(page, self.crop_box_visual)
+            else:
+                new_cropboxes[p_idx] = pdf_handler.visual_margins_to_cropbox(page, margins)
+
+        from .undo_manager import CropPagesCommand
+        cmd = CropPagesCommand(self, old_cropboxes, new_cropboxes)
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            self.exit_crop_mode()
+            if hasattr(self, "status_label") and self.status_label is not None:
+                self.status_label.set_text(_("crop_applied_status").format(cmd.affected_count))
+            return True
+        return False
+
+    def reset_crop_to_mediabox(self, scope: Optional[str] = None, custom_range: Optional[str] = None) -> bool:
+        """Reset PDF /CropBox back to full /MediaBox for target scope pages with Undo/Redo."""
+        if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) == 0:
+            return False
+
+        eff_scope = self._get_selected_crop_scope() if scope is None else str(scope)
+        if custom_range is None:
+            entry = getattr(self, "crop_range_entry", None)
+            eff_range = entry.get_text() if entry is not None else ""
+        else:
+            eff_range = str(custom_range)
+
+        anchor_page = self.crop_page_index if getattr(self, "crop_mode_active", False) else self.current_page_index
+        targets = pdf_handler.resolve_crop_target_pages(
+            len(self.doc),
+            anchor_page,
+            scope=eff_scope,
+            custom_range=eff_range,
+        )
+        if not targets:
+            if hasattr(self, "status_label") and self.status_label is not None:
+                self.status_label.set_text(_("crop_invalid_range"))
+            return False
+
+        old_cropboxes: Dict[int, Tuple[float, float, float, float]] = {}
+        new_cropboxes: Dict[int, Tuple[float, float, float, float]] = {}
+        for p_idx in targets:
+            old_cropboxes[p_idx] = pdf_handler.get_page_cropbox_tuple(self.doc, p_idx)
+            new_cropboxes[p_idx] = pdf_handler.get_page_mediabox_tuple(self.doc, p_idx)
+
+        from .undo_manager import CropPagesCommand
+        cmd = CropPagesCommand(self, old_cropboxes, new_cropboxes, description="Reset Crop to MediaBox")
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            if getattr(self, "crop_mode_active", False):
+                self.exit_crop_mode()
+            if hasattr(self, "status_label") and self.status_label is not None:
+                self.status_label.set_text(_("crop_reset_status").format(cmd.affected_count))
+            return True
+        return False
+
+    def _hit_test_crop_handle(self, canvas_x: float, canvas_y: float) -> Optional[str]:
+        """Hit-test the 8 crop handles, box interior ('move'), or page area ('draw')."""
+        if not getattr(self, "crop_mode_active", False) or self.crop_box_visual is None:
+            return None
+        px, py, pw, ph = self.get_page_canvas_rect(self.crop_page_index)
+        z = max(float(getattr(self, "zoom_level", 1.0)), 0.001)
+        vx0, vy0, vx1, vy1 = self.crop_box_visual
+        cx0 = px + vx0 * z
+        cy0 = py + vy0 * z
+        cx1 = px + vx1 * z
+        cy1 = py + vy1 * z
+        mid_x = (cx0 + cx1) / 2.0
+        mid_y = (cy0 + cy1) / 2.0
+
+        handles = (
+            ("nw", cx0, cy0),
+            ("ne", cx1, cy0),
+            ("sw", cx0, cy1),
+            ("se", cx1, cy1),
+            ("n", mid_x, cy0),
+            ("s", mid_x, cy1),
+            ("w", cx0, mid_y),
+            ("e", cx1, mid_y),
+        )
+        hit_r = 11.0
+        for name, hx, hy in handles:
+            if abs(canvas_x - hx) <= hit_r and abs(canvas_y - hy) <= hit_r:
+                return name
+        if cx0 <= canvas_x <= cx1 and cy0 <= canvas_y <= cy1:
+            return "move"
+        if px <= canvas_x <= px + pw and py <= canvas_y <= py + ph:
+            return "draw"
+        return None
+
+    def _apply_crop_drag_delta(self, mode: str, start_rect: Tuple[float, float, float, float], dx_pt: float, dy_pt: float, start_pt: Tuple[float, float]) -> Tuple[float, float, float, float]:
+        """Compute clamped visual crop rect after dragging a handle, moving, or redrawing."""
+        page = self.doc.load_page(self.crop_page_index)
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        min_w = min(pdf_handler.MIN_CROP_DIMENSION_PT, max(1.0, pw))
+        min_h = min(pdf_handler.MIN_CROP_DIMENSION_PT, max(1.0, ph))
+
+        x0, y0, x1, y1 = [float(v) for v in start_rect]
+        if mode == "move":
+            rw = x1 - x0
+            rh = y1 - y0
+            nx0 = max(0.0, min(pw - rw, x0 + dx_pt))
+            ny0 = max(0.0, min(ph - rh, y0 + dy_pt))
+            return (nx0, ny0, nx0 + rw, ny0 + rh)
+        if mode == "draw":
+            sx, sy = start_pt
+            ex = max(0.0, min(pw, sx + dx_pt))
+            ey = max(0.0, min(ph, sy + dy_pt))
+            nx0, nx1 = (sx, ex) if sx <= ex else (ex, sx)
+            ny0, ny1 = (sy, ey) if sy <= ey else (ey, sy)
+            if nx1 - nx0 < min_w:
+                nx1 = min(pw, nx0 + min_w)
+                nx0 = max(0.0, nx1 - min_w)
+            if ny1 - ny0 < min_h:
+                ny1 = min(ph, ny0 + min_h)
+                ny0 = max(0.0, ny1 - min_h)
+            return (nx0, ny0, nx1, ny1)
+
+        if "w" in mode:
+            x0 = max(0.0, min(x1 - min_w, x0 + dx_pt))
+        if "e" in mode:
+            x1 = min(pw, max(x0 + min_w, x1 + dx_pt))
+        if "n" in mode:
+            y0 = max(0.0, min(y1 - min_h, y0 + dy_pt))
+        if "s" in mode:
+            y1 = min(ph, max(y0 + min_h, y1 + dy_pt))
+        return (x0, y0, x1, y1)
+
+    def _draw_crop_overlay(self, cr, page_offset_x: float, page_offset_y: float, page_w: float, page_h: float) -> None:
+        """Render darkened margin scrim, crop border, rule-of-thirds guides, 8 handles, and size badge."""
+        rect = getattr(self, "crop_box_visual", None)
+        if rect is None:
+            return
+        z = max(float(getattr(self, "zoom_level", 1.0)), 0.001)
+        vx0, vy0, vx1, vy1 = rect
+        cx0 = page_offset_x + vx0 * z
+        cy0 = page_offset_y + vy0 * z
+        cw = max(1.0, (vx1 - vx0) * z)
+        ch = max(1.0, (vy1 - vy0) * z)
+
+        # 1. Semi-transparent dark scrim outside crop rectangle
+        cr.save()
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.45)
+        cr.rectangle(page_offset_x, page_offset_y, page_w, page_h)
+        cr.rectangle(cx0, cy0, cw, ch)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.fill()
+        cr.restore()
+
+        # 2. Subtle rule-of-thirds guides inside crop box
+        cr.save()
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35)
+        cr.set_line_width(1.0)
+        for frac in (1.0 / 3.0, 2.0 / 3.0):
+            cr.move_to(cx0 + cw * frac, cy0)
+            cr.line_to(cx0 + cw * frac, cy0 + ch)
+            cr.move_to(cx0, cy0 + ch * frac)
+            cr.line_to(cx0 + cw, cy0 + ch * frac)
+        cr.stroke()
+
+        # 3. Crisp accent border
+        cr.set_source_rgba(0.21, 0.52, 0.89, 0.98)
+        cr.set_line_width(2.0)
+        cr.rectangle(cx0, cy0, cw, ch)
+        cr.stroke()
+
+        # 4. 8 draggable handles (4 corners + 4 edge midpoints)
+        hs = 8.0
+        half = hs / 2.0
+        cx1 = cx0 + cw
+        cy1 = cy0 + ch
+        mid_x = (cx0 + cx1) / 2.0
+        mid_y = (cy0 + cy1) / 2.0
+        for hx, hy in (
+            (cx0, cy0), (cx1, cy0), (cx0, cy1), (cx1, cy1),
+            (mid_x, cy0), (mid_x, cy1), (cx0, mid_y), (cx1, mid_y),
+        ):
+            cr.rectangle(hx - half, hy - half, hs, hs)
+            cr.set_source_rgb(1.0, 1.0, 1.0)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.21, 0.52, 0.89, 1.0)
+            cr.set_line_width(1.5)
+            cr.stroke()
+
+        # 5. Live cropped dimension badge (pt & mm)
+        w_pt = vx1 - vx0
+        h_pt = vy1 - vy0
+        w_mm = w_pt * 25.4 / 72.0
+        h_mm = h_pt * 25.4 / 72.0
+        badge = f"{w_pt:.0f} x {h_pt:.0f} pt ({w_mm:.0f} x {h_mm:.0f} mm)"
+        cr.set_font_size(11.0)
+        ext = cr.text_extents(badge)
+        bw = ext.width + 12.0
+        bh = ext.height + 8.0
+        bx = cx0 + (cw - bw) / 2.0
+        by = cy0 - bh - 6.0 if cy0 - bh - 6.0 >= page_offset_y else cy0 + 6.0
+        cr.set_source_rgba(0.10, 0.12, 0.16, 0.88)
+        cr.rectangle(bx, by, bw, bh)
+        cr.fill()
+        cr.set_source_rgb(1.0, 1.0, 1.0)
+        cr.move_to(bx + 6.0 - ext.x_bearing, by + 4.0 - ext.y_bearing)
+        cr.show_text(badge)
+        cr.restore()
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -4466,6 +4888,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self.add_action(action_toggle_split_view)
 
+        action_crop_pages = Gio.SimpleAction.new('crop_pages', None)
+        action_crop_pages.connect(
+            'activate',
+            lambda a, p: self.exit_crop_mode() if getattr(self, 'crop_mode_active', False) else self.enter_crop_mode(),
+        )
+        self.add_action(action_crop_pages)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -4684,6 +5113,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             
         if hasattr(self, 'add_page_button'):
             self.add_page_button.set_sensitive(in_edit and has_doc)
+        if hasattr(self, 'crop_page_button'):
+            self.crop_page_button.set_sensitive(has_doc)
 
         if hasattr(self, 'rotate_page_cw_button'):
             self.rotate_page_cw_button.set_sensitive(has_doc and has_pages)
@@ -4727,8 +5158,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'toolbar_row2'):
             self.toolbar_row2.set_visible(has_doc)
 
+        crop_active = bool(getattr(self, 'crop_mode_active', False) is True and has_doc)
         if hasattr(self, 'view_mode_secondary_toolbar') and self.view_mode_secondary_toolbar:
-            self.view_mode_secondary_toolbar.set_visible(self.view_mode and has_doc)
+            self.view_mode_secondary_toolbar.set_visible(self.view_mode and has_doc and not crop_active)
         if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn:
             can_sticky_note = bool(has_doc and self.view_mode)
             if not can_sticky_note:
@@ -4773,12 +5205,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         redact_active = in_edit and (getattr(self, 'tool_mode', None) == "redact" or getattr(self, 'selected_redaction_mark', None) is not None)
         if hasattr(self, 'redaction_toolbar_box') and self.redaction_toolbar_box:
-            self.redaction_toolbar_box.set_visible(redact_active)
-            if redact_active:
+            self.redaction_toolbar_box.set_visible(redact_active and not crop_active)
+            if redact_active and not crop_active:
                 self._update_redaction_controls()
 
+        if hasattr(self, 'crop_toolbar_box') and self.crop_toolbar_box:
+            self.crop_toolbar_box.set_visible(crop_active)
+
         if hasattr(self, 'text_format_box'):
-            self.text_format_box.set_visible(in_edit and not shape_controls_active and not stroke_controls_active and not form_builder_active and not calibrate_active and not measure_active and not stamp_active and not redact_active and self.selected_image is None)
+            self.text_format_box.set_visible(in_edit and not crop_active and not shape_controls_active and not stroke_controls_active and not form_builder_active and not calibrate_active and not measure_active and not stamp_active and not redact_active and self.selected_image is None)
             self.text_format_sep.set_visible(False)
 
         self.font_combo.set_sensitive(format_enabled_base and not self.font_scan_in_progress)
@@ -7246,6 +7681,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         pdf_handler.set_thumbnail_pipeline_paused(False)
         if getattr(self, 'secondary_pdf_viewport', None) is not None:
             self.set_split_view_enabled(False)
+        if getattr(self, 'crop_mode_active', False):
+            self.exit_crop_mode()
         self.pdf_view.set_content_width(1)
         self.pdf_view.set_content_height(1)
         self.pdf_view.queue_draw()
@@ -9294,6 +9731,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         # OCR / Searchable text layer inspection overlay
         if self.show_ocr_overlay and self.doc and 0 <= page_index < len(self.doc):
             PdfEditorWindow._draw_ocr_overlay(cr, self.doc[page_index], self.zoom_level, page_offset_x, page_offset_y)
+
+        # Visual Page Crop / Margin Trim overlay with 8 draggable handles
+        if (
+            getattr(self, 'crop_mode_active', False) is True
+            and isinstance(getattr(self, 'crop_box_visual', None), (tuple, list))
+            and page_index == getattr(self, 'crop_page_index', -1)
+        ):
+            PdfEditorWindow._draw_crop_overlay(self, cr, page_offset_x, page_offset_y, page_w, page_h)
 
     class OcrWordBox(tuple):
         """Word box tuple (x0, y0, x1, y1, word) preserving 5-element unpacking with confidence attribute."""
@@ -14681,6 +15126,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         popover_box.append(btn_ccw)
         menu_buttons["rotate_ccw"] = btn_ccw
 
+        btn_crop = Gtk.Button(label=_("crop_page_menu"))
+        btn_crop.add_css_class("flat")
+        def on_crop_thumb(_b):
+            popover.popdown()
+            self.enter_crop_mode(page_index=page_index)
+        btn_crop.connect("clicked", on_crop_thumb)
+        popover_box.append(btn_crop)
+        menu_buttons["crop_pages"] = btn_crop
+
         popover_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
         btn_copy_page = Gtk.Button(label=_("copy_page"))
@@ -16496,6 +16950,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return True
 
         if keyval == Gdk.KEY_Escape:
+            if getattr(self, 'crop_mode_active', False) is True:
+                self.exit_crop_mode()
+                return True
             if getattr(self, 'temp_polygon_vertices', None):
                 self.temp_polygon_vertices = []
                 self.last_mouse_page_pos = None
@@ -17242,6 +17699,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         target_page, page_x, page_y = self.canvas_to_page_coords(start_x, start_y)
         self.drag_start_page_index = target_page
+
+        if getattr(self, 'crop_mode_active', False) is True and isinstance(getattr(self, 'crop_box_visual', None), (tuple, list)):
+            handle = self._hit_test_crop_handle(start_x, start_y)
+            if handle is not None:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                self._crop_drag_mode = handle
+                self._crop_drag_start_rect = tuple(self.crop_box_visual)
+                self._crop_drag_start_page_pt = (page_x, page_y)
+                return
+
         if not self.view_mode and self.is_canvas_point_on_page(start_x, start_y, target_page):
             if target_page != self.current_page_index:
                 self._switch_active_page(target_page)
@@ -17600,6 +18067,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_drag_update(self, gesture, offset_x, offset_y):
         """Update canvas interaction during drag (move/resize objects, text select, or draw strokes)."""
+        if getattr(self, 'crop_mode_active', False) is True and isinstance(getattr(self, '_crop_drag_mode', None), str):
+            z = max(float(getattr(self, 'zoom_level', 1.0)), 0.001)
+            self.crop_box_visual = self._apply_crop_drag_delta(
+                self._crop_drag_mode,
+                self._crop_drag_start_rect,
+                offset_x / z,
+                offset_y / z,
+                self._crop_drag_start_page_pt or (0.0, 0.0),
+            )
+            self.pdf_view.queue_draw()
+            return
+
         if self.view_mode:
             if getattr(self, 'dragged_sticky_note', None) and getattr(self, 'sticky_note_start_coords', None):
                 dx, dy = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
@@ -18021,6 +18500,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def on_drag_end(self, gesture, offset_x, offset_y):
         """Finalize canvas drag interaction, committing created or modified objects to undo history."""
         self._can_drag_object = None
+        if getattr(self, 'crop_mode_active', False) is True and isinstance(getattr(self, '_crop_drag_mode', None), str):
+            self._crop_drag_mode = None
+            self._crop_drag_start_rect = None
+            self._crop_drag_start_page_pt = None
+            self.pdf_view.queue_draw()
+            return
+
         if self.view_mode:
             if getattr(self, 'dragged_sticky_note', None):
                 note = self.dragged_sticky_note
@@ -18783,6 +19269,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
             view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
+            view_section.append(_("crop_page_menu"), "win.crop_pages")
             view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             menu.append_section(None, view_section)
 
