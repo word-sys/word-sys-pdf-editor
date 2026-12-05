@@ -4511,6 +4511,27 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             dlg.present()
         return dlg
 
+    def on_watermark_headers(self, action=None, param=None, present: bool = True):
+        """Open the Batch Watermarks, Headers/Footers, Page Numbers & Bates Numbering window."""
+        if not self.doc or getattr(self.doc, "is_closed", False):
+            return None
+        from .watermark_header_dialog import WatermarkHeaderDialog
+        prev = getattr(self, "_watermark_header_dialog", None)
+        if prev is not None:
+            try:
+                prev.close()
+            except Exception:
+                pass
+        dlg = WatermarkHeaderDialog(
+            editor_window=self,
+            doc=self.doc,
+            file_path=getattr(self, "current_pdf_path", None),
+        )
+        self._watermark_header_dialog = dlg
+        if present:
+            dlg.present()
+        return dlg
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -4989,6 +5010,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_split_impose.connect('activate', lambda a, p: self.on_split_impose_pdf())
         self.add_action(action_split_impose)
 
+        action_watermark_headers = Gio.SimpleAction.new('watermark_headers', None)
+        action_watermark_headers.connect('activate', lambda a, p: self.on_watermark_headers())
+        self.add_action(action_watermark_headers)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -5215,6 +5240,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("document_properties").set_enabled(has_doc)
         if self.lookup_action("split_impose_pdf"):
             self.lookup_action("split_impose_pdf").set_enabled(has_doc)
+        if self.lookup_action("watermark_headers"):
+            self.lookup_action("watermark_headers").set_enabled(has_doc)
 
         if hasattr(self, 'rotate_page_cw_button'):
             self.rotate_page_cw_button.set_sensitive(has_doc and has_pages)
@@ -19387,6 +19414,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
             view_section.append(_("crop_page_menu"), "win.crop_pages")
             view_section.append(_("split_impose_menu"), "win.split_impose_pdf")
+            view_section.append(_("wm_menu_item"), "win.watermark_headers")
             view_section.append(_("props_menu_item"), "win.document_properties")
             view_section.append(_("palette_menu_item"), "win.command_palette")
             view_section.append(_("palette_dock_all"), "win.dock_all_palettes")

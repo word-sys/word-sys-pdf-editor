@@ -8198,6 +8198,513 @@ def impose_booklet_to_pdf(
     finally:
         out_doc.close()
 
+
+# ============================================================================
+# Batch Watermarks, Headers/Footers, Page Numbers & Bates Numbering
+# ============================================================================
+
+HEADER_FOOTER_ZONES: Tuple[str, ...] = (
+    "top_left",
+    "top_center",
+    "top_right",
+    "bottom_left",
+    "bottom_center",
+    "bottom_right",
+)
+
+STAMP_FONT_FAMILIES: Tuple[str, ...] = ("Helvetica", "Times", "Courier")
+
+
+def resolve_batch_target_pages(
+    page_count: int,
+    current_page: int = 0,
+    scope: str = "all",
+    custom_range: str = "",
+) -> List[int]:
+    """Resolve 0-based target pages for batch overlay scopes ('all', 'current', 'odd', 'even', 'custom')."""
+    return resolve_crop_target_pages(
+        page_count=page_count,
+        current_page=current_page,
+        scope=scope,
+        custom_range=custom_range,
+    )
+
+
+def _resolve_stamp_font_spec(
+    font_family: str = "Helvetica",
+    text: str = "",
+    bold: bool = False,
+) -> Tuple[Dict[str, Any], fitz.Font]:
+    """Resolve PyMuPDF font arguments and `fitz.Font` metric helper with Unicode TTF fallback."""
+    fam = str(font_family or "Helvetica").strip()
+    fam_low = fam.lower()
+    if fam_low in ("times", "times new roman", "serif", "tiro"):
+        base14 = "tibo" if bold else "tiro"
+        ttf_hint = "Liberation Serif"
+    elif fam_low in ("courier", "courier new", "monospace", "cour"):
+        base14 = "cobo" if bold else "cour"
+        ttf_hint = "Liberation Mono"
+    else:
+        base14 = "hebo" if bold else "helv"
+        ttf_hint = "DejaVu Sans"
+
+    needs_unicode = any(ord(ch) > 127 for ch in str(text or ""))
+    if needs_unicode:
+        ttf_path = None
+        for candidate in (fam, ttf_hint, "DejaVu Sans"):
+            try:
+                p = find_specific_font_variant(candidate, bold, False)
+                if p and os.path.isfile(p):
+                    f_test = fitz.Font(fontfile=p)
+                    if all(f_test.has_glyph(ord(c)) for c in text if 127 < ord(c) < 0x10000):
+                        ttf_path = p
+                        break
+            except Exception:
+                continue
+        if not ttf_path:
+            try:
+                ttf_path = get_default_unicode_font_path()
+            except Exception:
+                ttf_path = None
+        if ttf_path and os.path.isfile(ttf_path):
+            safe_id = re.sub(r"\W+", "", fam or "Unicode")[:24] or "Unicode"
+            internal_name = f"wsStamp_{safe_id}_{'B' if bold else 'R'}"
+            try:
+                return {"fontfile": ttf_path, "fontname": internal_name}, fitz.Font(fontfile=ttf_path)
+            except Exception:
+                pass
+
+    return {"fontname": base14}, fitz.Font(fontname=base14)
+
+
+def format_bates_number(
+    prefix: str = "EXHIBIT-",
+    number: int = 1,
+    digits: int = 4,
+    suffix: str = "",
+) -> str:
+    """Format a zero-padded Bates stamp string (e.g. 'EXHIBIT-0001')."""
+    pad_digits = max(1, min(12, int(digits)))
+    num_val = max(0, int(number))
+    return f"{str(prefix or '')}{num_val:0{pad_digits}d}{str(suffix or '')}"
+
+
+def expand_header_footer_tokens(
+    template: str,
+    page_index: int,
+    total_pages: int,
+    *,
+    filename: str = "",
+    date_str: Optional[str] = None,
+    bates_prefix: str = "EXHIBIT-",
+    bates_start: int = 1,
+    bates_digits: int = 4,
+    bates_sequence_index: Optional[int] = None,
+) -> str:
+    """Expand dynamic header/footer/Bates tokens (`{page}`, `{total}`, `{date}`, `{filename}`, `{bates}`)."""
+    raw = str(template or "")
+    if not raw:
+        return ""
+    import datetime as _dt
+
+    eff_date = str(date_str) if date_str else _dt.date.today().isoformat()
+    eff_file = os.path.basename(filename) if filename else "document.pdf"
+    seq_idx = int(page_index) if bates_sequence_index is None else int(bates_sequence_index)
+    bates_val = format_bates_number(
+        prefix=bates_prefix,
+        number=int(bates_start) + max(0, seq_idx),
+        digits=int(bates_digits),
+    )
+
+    replacements = {
+        "page": str(int(page_index) + 1),
+        "total": str(max(1, int(total_pages))),
+        "date": eff_date,
+        "filename": eff_file,
+        "bates": bates_val,
+    }
+
+    def _sub(match):
+        key = match.group(1).strip().lower()
+        return replacements.get(key, match.group(0))
+
+    return re.sub(r"\{(page|total|date|filename|bates)\}", _sub, raw, flags=re.IGNORECASE)
+
+
+def snapshot_pdf_pages(doc, page_indices: List[int]) -> Optional[bytes]:
+    """Serialize only the specified 0-based `page_indices` into a compact in-memory PDF snapshot."""
+    if not doc or getattr(doc, "is_closed", False):
+        return None
+    valid = [int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count]
+    if not valid:
+        return None
+    snap = fitz.open()
+    try:
+        for p_idx in valid:
+            snap.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+        return snap.tobytes(deflate=True)
+    except Exception as exc:
+        print(f"Warning: failed to snapshot PDF pages: {exc}")
+        return None
+    finally:
+        snap.close()
+
+
+def restore_pdf_pages(doc, page_indices: List[int], snapshot_bytes: Optional[bytes]) -> bool:
+    """Restore exact pre-mutation content for `page_indices` from `snapshot_bytes` while preserving TOC."""
+    if not doc or getattr(doc, "is_closed", False) or not snapshot_bytes:
+        return False
+    valid = [int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count]
+    if not valid:
+        return False
+
+    saved_toc = []
+    try:
+        saved_toc = doc.get_toc(simple=False) or []
+    except Exception:
+        saved_toc = []
+
+    snap_doc = fitz.open(stream=snapshot_bytes, filetype="pdf")
+    try:
+        if snap_doc.page_count < len(valid):
+            return False
+        for slot_idx, p_idx in enumerate(valid):
+            doc.insert_pdf(snap_doc, from_page=slot_idx, to_page=slot_idx, start_at=p_idx)
+            doc.delete_page(p_idx + 1)
+        if saved_toc:
+            try:
+                doc.set_toc(saved_toc)
+            except Exception:
+                pass
+        invalidate_page_cache(doc)
+        return True
+    except Exception as exc:
+        print(f"Warning: failed to restore PDF pages from snapshot: {exc}")
+        return False
+    finally:
+        snap_doc.close()
+
+
+def apply_text_watermark(
+    doc,
+    page_indices: List[int],
+    text: str,
+    *,
+    font_size: float = 48.0,
+    color: Tuple[float, float, float] = (0.5, 0.5, 0.5),
+    opacity: float = 0.25,
+    angle: float = 45.0,
+    tiled: bool = False,
+    overlay: bool = True,
+    font_family: str = "Helvetica",
+    bold: bool = True,
+) -> Tuple[bool, int, str]:
+    """Stamp an angled centered or tiled text watermark across `page_indices`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, 0, "No active document."
+    wm_text = str(text or "").strip()
+    if not wm_text:
+        return False, 0, "Watermark text cannot be empty."
+    valid = sorted(set(int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count))
+    if not valid:
+        return False, 0, "No valid pages selected."
+
+    fs = max(6.0, min(240.0, float(font_size)))
+    op = max(0.05, min(1.0, float(opacity)))
+    ang = float(angle)
+    rgb = tuple(max(0.0, min(1.0, float(c))) for c in (color or (0.5, 0.5, 0.5))[:3])
+    if len(rgb) != 3:
+        rgb = (0.5, 0.5, 0.5)
+
+    font_arg, font_obj = _resolve_stamp_font_spec(font_family=font_family, text=wm_text, bold=bool(bold))
+    try:
+        text_w = float(font_obj.text_length(wm_text, fontsize=fs))
+    except Exception:
+        text_w = fs * 0.55 * len(wm_text)
+    text_h = fs * 0.72
+    rot_mat = fitz.Matrix(ang)
+
+    try:
+        for p_idx in valid:
+            page = doc.load_page(p_idx)
+            rect = page.rect
+            if not tiled:
+                cx = rect.x0 + rect.width / 2.0
+                cy = rect.y0 + rect.height / 2.0
+                origin = fitz.Point(cx - text_w / 2.0, cy + text_h / 2.0)
+                page.insert_text(
+                    origin,
+                    wm_text,
+                    fontsize=fs,
+                    color=rgb,
+                    fill_opacity=op,
+                    overlay=bool(overlay),
+                    morph=(fitz.Point(cx, cy), rot_mat),
+                    **font_arg,
+                )
+            else:
+                step_x = max(text_w * 1.4, rect.width * 0.38, 110.0)
+                step_y = max(fs * 2.8, rect.height * 0.24, 90.0)
+                row_idx = 0
+                y = rect.y0 + step_y * 0.45
+                while y < rect.y1 + step_y * 0.25:
+                    x_offset = (step_x * 0.5) if (row_idx % 2 == 1) else 0.0
+                    x = rect.x0 + x_offset + step_x * 0.2
+                    while x < rect.x1 + step_x * 0.25:
+                        origin = fitz.Point(x - text_w / 2.0, y + text_h / 2.0)
+                        page.insert_text(
+                            origin,
+                            wm_text,
+                            fontsize=fs,
+                            color=rgb,
+                            fill_opacity=op,
+                            overlay=bool(overlay),
+                            morph=(fitz.Point(x, y), rot_mat),
+                            **font_arg,
+                        )
+                        x += step_x
+                    y += step_y
+                    row_idx += 1
+
+        try:
+            doc._is_modified = True
+        except Exception:
+            pass
+        invalidate_page_cache(doc)
+        return True, len(valid), ""
+    except Exception as exc:
+        return False, 0, str(exc)
+
+
+def _prepare_image_watermark_png(
+    image_path: str,
+    opacity: float = 0.3,
+    angle: float = 0.0,
+) -> Tuple[Optional[bytes], int, int, str]:
+    """Load an image via PyMuPDF, apply RGBA alpha opacity & arbitrary Cairo rotation, return PNG bytes."""
+    if not image_path or not os.path.isfile(image_path):
+        return None, 0, 0, "Watermark image file not found."
+    op = max(0.05, min(1.0, float(opacity)))
+    ang = float(angle) % 360.0
+
+    try:
+        raw_pix = fitz.Pixmap(image_path)
+        if raw_pix.n != 4 or raw_pix.colorspace != fitz.csRGB:
+            rgb_pix = fitz.Pixmap(fitz.csRGB, raw_pix) if raw_pix.colorspace != fitz.csRGB else raw_pix
+            rgba_pix = fitz.Pixmap(rgb_pix, 1) if not rgb_pix.alpha else rgb_pix
+        else:
+            rgba_pix = raw_pix
+
+        w, h = int(rgba_pix.width), int(rgba_pix.height)
+        if w <= 0 or h <= 0:
+            return None, 0, 0, "Invalid watermark image dimensions."
+
+        rgba = np.frombuffer(rgba_pix.samples, dtype=np.uint8).reshape((h, w, 4)).copy()
+        alpha_f = (rgba[..., 3].astype(np.float32) * op) / 255.0
+        rgba[..., 3] = np.clip(np.round(alpha_f * 255.0), 0, 255).astype(np.uint8)
+
+        if abs(ang) <= 0.01 or abs(ang - 360.0) <= 0.01:
+            out_pix = fitz.Pixmap(fitz.csRGB, w, h, rgba.tobytes(), True)
+            return out_pix.tobytes("png"), w, h, ""
+
+        # Premultiply RGBA -> Cairo ARGB32 (little-endian BGRA) and rotate cleanly with bilinear filter
+        import sys as _sys
+
+        a_norm = rgba[..., 3:4].astype(np.float32) / 255.0
+        rgb_pre = np.clip(np.round(rgba[..., :3].astype(np.float32) * a_norm), 0, 255).astype(np.uint8)
+        argb = np.empty((h, w, 4), dtype=np.uint8)
+        if _sys.byteorder == "little":
+            argb[..., 0] = rgb_pre[..., 2]
+            argb[..., 1] = rgb_pre[..., 1]
+            argb[..., 2] = rgb_pre[..., 0]
+            argb[..., 3] = rgba[..., 3]
+        else:
+            argb[..., 0] = rgba[..., 3]
+            argb[..., 1] = rgb_pre[..., 0]
+            argb[..., 2] = rgb_pre[..., 1]
+            argb[..., 3] = rgb_pre[..., 2]
+
+        src_surf = cairo.ImageSurface.create_for_data(
+            memoryview(argb), cairo.FORMAT_ARGB32, w, h, w * 4
+        )
+
+        rad = math.radians(ang)
+        cos_a = abs(math.cos(rad))
+        sin_a = abs(math.sin(rad))
+        out_w = max(1, int(math.ceil(w * cos_a + h * sin_a)))
+        out_h = max(1, int(math.ceil(w * sin_a + h * cos_a)))
+
+        dst_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, out_w, out_h)
+        ctx = cairo.Context(dst_surf)
+        ctx.translate(out_w / 2.0, out_h / 2.0)
+        ctx.rotate(-rad)
+        ctx.translate(-w / 2.0, -h / 2.0)
+        ctx.set_source_surface(src_surf, 0.0, 0.0)
+        ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+        ctx.paint()
+
+        buf = io.BytesIO()
+        dst_surf.write_to_png(buf)
+        return buf.getvalue(), out_w, out_h, ""
+    except Exception as exc:
+        return None, 0, 0, str(exc)
+
+
+def apply_image_watermark(
+    doc,
+    page_indices: List[int],
+    image_path: str,
+    *,
+    scale: float = 0.4,
+    opacity: float = 0.3,
+    angle: float = 0.0,
+    overlay: bool = True,
+) -> Tuple[bool, int, str]:
+    """Stamp a scaled, rotated, semi-transparent image watermark across `page_indices`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, 0, "No active document."
+    valid = sorted(set(int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count))
+    if not valid:
+        return False, 0, "No valid pages selected."
+
+    png_bytes, img_w, img_h, prep_err = _prepare_image_watermark_png(
+        image_path=image_path,
+        opacity=opacity,
+        angle=angle,
+    )
+    if not png_bytes or img_w <= 0 or img_h <= 0:
+        return False, 0, prep_err or "Failed to prepare watermark image."
+
+    scl = max(0.05, min(1.0, float(scale)))
+    aspect = float(img_w) / float(max(1, img_h))
+
+    try:
+        for p_idx in valid:
+            page = doc.load_page(p_idx)
+            rect = page.rect
+            max_w = rect.width * scl
+            max_h = rect.height * scl
+            if max_w / max(aspect, 1e-6) <= max_h:
+                box_w = max_w
+                box_h = max_w / max(aspect, 1e-6)
+            else:
+                box_h = max_h
+                box_w = max_h * aspect
+            cx = rect.x0 + rect.width / 2.0
+            cy = rect.y0 + rect.height / 2.0
+            target = fitz.Rect(cx - box_w / 2.0, cy - box_h / 2.0, cx + box_w / 2.0, cy + box_h / 2.0)
+            page.insert_image(target, stream=png_bytes, keep_proportion=True, overlay=bool(overlay))
+
+        try:
+            doc._is_modified = True
+        except Exception:
+            pass
+        invalidate_page_cache(doc)
+        return True, len(valid), ""
+    except Exception as exc:
+        return False, 0, str(exc)
+
+
+def apply_headers_footers(
+    doc,
+    page_indices: List[int],
+    zones: Dict[str, str],
+    *,
+    font_family: str = "Helvetica",
+    font_size: float = 10.0,
+    color: Tuple[float, float, float] = (0.2, 0.2, 0.2),
+    opacity: float = 1.0,
+    margin_top: float = 28.0,
+    margin_bottom: float = 28.0,
+    margin_side: float = 36.0,
+    filename: str = "",
+    date_str: Optional[str] = None,
+    bates_prefix: str = "EXHIBIT-",
+    bates_start: int = 1,
+    bates_digits: int = 4,
+) -> Tuple[bool, int, str]:
+    """Apply 6-zone headers, footers, page numbers, and Bates numbers across `page_indices`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, 0, "No active document."
+    valid = sorted(set(int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count))
+    if not valid:
+        return False, 0, "No valid pages selected."
+
+    cleaned_zones: Dict[str, str] = {}
+    for z in HEADER_FOOTER_ZONES:
+        val = str((zones or {}).get(z, "") or "").strip()
+        if val:
+            cleaned_zones[z] = val
+    if not cleaned_zones:
+        return False, 0, "At least one header or footer zone must be filled."
+
+    fs = max(5.0, min(72.0, float(font_size)))
+    op = max(0.05, min(1.0, float(opacity)))
+    m_top = max(4.0, float(margin_top))
+    m_bot = max(4.0, float(margin_bottom))
+    m_side = max(4.0, float(margin_side))
+    rgb = tuple(max(0.0, min(1.0, float(c))) for c in (color or (0.2, 0.2, 0.2))[:3])
+    if len(rgb) != 3:
+        rgb = (0.2, 0.2, 0.2)
+
+    total_pages = doc.page_count
+    sample_concat = " ".join(cleaned_zones.values()) + " " + str(bates_prefix or "") + " " + str(filename or "")
+    font_arg, font_obj = _resolve_stamp_font_spec(font_family=font_family, text=sample_concat, bold=False)
+
+    try:
+        for seq_idx, p_idx in enumerate(valid):
+            page = doc.load_page(p_idx)
+            rect = page.rect
+            for zone_key, tpl in cleaned_zones.items():
+                rendered = expand_header_footer_tokens(
+                    tpl,
+                    page_index=p_idx,
+                    total_pages=total_pages,
+                    filename=filename,
+                    date_str=date_str,
+                    bates_prefix=bates_prefix,
+                    bates_start=bates_start,
+                    bates_digits=bates_digits,
+                    bates_sequence_index=seq_idx,
+                )
+                if not rendered:
+                    continue
+                try:
+                    text_w = float(font_obj.text_length(rendered, fontsize=fs))
+                except Exception:
+                    text_w = fs * 0.55 * len(rendered)
+
+                if zone_key.endswith("_left"):
+                    x = rect.x0 + min(m_side, rect.width * 0.4)
+                elif zone_key.endswith("_right"):
+                    x = max(rect.x0 + 4.0, rect.x1 - min(m_side, rect.width * 0.4) - text_w)
+                else:
+                    x = rect.x0 + max(4.0, (rect.width - text_w) / 2.0)
+
+                if zone_key.startswith("top_"):
+                    y = rect.y0 + min(m_top, rect.height * 0.4) + fs * 0.78
+                else:
+                    y = max(rect.y0 + fs, rect.y1 - min(m_bot, rect.height * 0.4))
+
+                page.insert_text(
+                    fitz.Point(x, y),
+                    rendered,
+                    fontsize=fs,
+                    color=rgb,
+                    fill_opacity=op,
+                    overlay=True,
+                    **font_arg,
+                )
+
+        try:
+            doc._is_modified = True
+        except Exception:
+            pass
+        invalidate_page_cache(doc)
+        return True, len(valid), ""
+    except Exception as exc:
+        return False, 0, str(exc)
+
 def add_highlight_annotation(doc, page_index, rect_unzoomed, color=(1, 0.93, 0), is_visual=False, rotation=0.0):
     """Add highlight annotation."""
     if not doc or not (0 <= page_index < doc.page_count):

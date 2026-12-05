@@ -2885,3 +2885,191 @@ class EditAttachmentsCommand(Command):
         return self.execute()
 
 
+class BatchStampOverlayCommand(Command):
+    """Undoable command for batch watermarks, headers/footers, page numbers, and Bates numbering.
+
+    Snapshots only the affected pages before mutation so large documents stay memory-efficient.
+    """
+
+    def __init__(
+        self,
+        window,
+        operation: str,
+        page_indices: List[int],
+        params: Dict[str, Any],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.operation: str = str(operation or "").strip().lower()
+        doc = self._get_doc()
+        max_pages = len(doc) if (doc is not None and not getattr(doc, "is_closed", False)) else 0
+        self.page_indices: List[int] = sorted(
+            set(int(p) for p in (page_indices or []) if 0 <= int(p) < max_pages)
+        )
+        self.params: Dict[str, Any] = copy.deepcopy(params or {})
+        if self.operation == "headers_footers" and not self.params.get("date_str"):
+            import datetime as _dt
+            self.params["date_str"] = _dt.date.today().isoformat()
+
+        self.description: str = description or "Apply Batch Overlay"
+        self.affected_count: int = 0
+        self.last_error: str = ""
+        self.pre_pages_bytes: Optional[bytes] = (
+            pdf_handler.snapshot_pdf_pages(doc, self.page_indices)
+            if (doc is not None and self.page_indices)
+            else None
+        )
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _refresh_after_stamp(self, doc_modified: bool) -> None:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+            pdf_handler.invalidate_page_cache(doc)
+
+        for target in (sess, self.window):
+            if target is None:
+                continue
+            cache = getattr(target, "_page_objects_cache", None)
+            if isinstance(cache, dict):
+                for p_idx in self.page_indices:
+                    cache.pop(p_idx, None)
+
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+
+        if not self._is_session_active():
+            return
+
+        if hasattr(self.window, "document_modified"):
+            self.window.document_modified = bool(doc_modified)
+
+        cur_idx = getattr(self.window, "current_page_index", None)
+        if (
+            cur_idx in self.page_indices
+            and getattr(self.window, "app_mode", "view") == "edit"
+            and hasattr(self.window, "load_page")
+        ):
+            try:
+                self.window.load_page(cur_idx, reload_objects=True)
+            except Exception:
+                pass
+
+        if hasattr(self.window, "_refresh_thumbnail"):
+            for p_idx in self.page_indices[:24]:
+                try:
+                    self.window._refresh_thumbnail(p_idx)
+                except Exception:
+                    pass
+
+        split_panel = getattr(self.window, "split_view_panel", None)
+        if split_panel is not None and getattr(split_panel, "is_active", False):
+            try:
+                split_panel.queue_draw()
+            except Exception:
+                pass
+
+        if hasattr(self.window, "pdf_view") and self.window.pdf_view is not None:
+            try:
+                self.window.pdf_view.queue_draw()
+            except Exception:
+                pass
+        if hasattr(self.window, "_update_ui_state"):
+            try:
+                self.window._update_ui_state()
+            except Exception:
+                pass
+
+    def execute(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.page_indices:
+            self.last_error = "No active document or pages selected."
+            return False
+
+        if self.operation == "text_watermark":
+            ok, count, err = pdf_handler.apply_text_watermark(
+                doc,
+                self.page_indices,
+                text=self.params.get("text", ""),
+                font_size=float(self.params.get("font_size", 48.0)),
+                color=tuple(self.params.get("color", (0.5, 0.5, 0.5))),
+                opacity=float(self.params.get("opacity", 0.25)),
+                angle=float(self.params.get("angle", 45.0)),
+                tiled=bool(self.params.get("tiled", False)),
+                overlay=bool(self.params.get("overlay", True)),
+                font_family=str(self.params.get("font_family", "Helvetica")),
+                bold=bool(self.params.get("bold", True)),
+            )
+        elif self.operation == "image_watermark":
+            ok, count, err = pdf_handler.apply_image_watermark(
+                doc,
+                self.page_indices,
+                image_path=str(self.params.get("image_path", "")),
+                scale=float(self.params.get("scale", 0.4)),
+                opacity=float(self.params.get("opacity", 0.3)),
+                angle=float(self.params.get("angle", 0.0)),
+                overlay=bool(self.params.get("overlay", True)),
+            )
+        elif self.operation == "headers_footers":
+            ok, count, err = pdf_handler.apply_headers_footers(
+                doc,
+                self.page_indices,
+                zones=dict(self.params.get("zones", {})),
+                font_family=str(self.params.get("font_family", "Helvetica")),
+                font_size=float(self.params.get("font_size", 10.0)),
+                color=tuple(self.params.get("color", (0.2, 0.2, 0.2))),
+                opacity=float(self.params.get("opacity", 1.0)),
+                margin_top=float(self.params.get("margin_top", 28.0)),
+                margin_bottom=float(self.params.get("margin_bottom", 28.0)),
+                margin_side=float(self.params.get("margin_side", 36.0)),
+                filename=str(self.params.get("filename", "")),
+                date_str=self.params.get("date_str"),
+                bates_prefix=str(self.params.get("bates_prefix", "EXHIBIT-")),
+                bates_start=int(self.params.get("bates_start", 1)),
+                bates_digits=int(self.params.get("bates_digits", 4)),
+            )
+        else:
+            self.last_error = f"Unsupported batch overlay operation: {self.operation}"
+            return False
+
+        self.affected_count = int(count)
+        self.last_error = str(err or "")
+        if not ok:
+            return False
+        self._refresh_after_stamp(doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.pre_pages_bytes:
+            return False
+        ok = pdf_handler.restore_pdf_pages(doc, self.page_indices, self.pre_pages_bytes)
+        if not ok:
+            return False
+        self._refresh_after_stamp(doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
+        return self.execute()
+
+
+
