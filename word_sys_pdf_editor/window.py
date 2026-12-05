@@ -963,6 +963,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.search_match_label = None
         self.search_case_btn = None
         self.search_whole_word_btn = None
+        self.search_regex_btn = None
         self.search_redact_btn = None
         self.search_redact_box = None
         self._search_pii_key = None
@@ -2601,6 +2602,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.search_whole_word_btn.set_tooltip_text(_("search_whole_word_tip"))
         self.search_whole_word_btn.connect("toggled", self._on_search_whole_word_toggled)
         search_box.append(self.search_whole_word_btn)
+
+        self.search_regex_btn = Gtk.ToggleButton(label=".*")
+        self.search_regex_btn.set_tooltip_text(_("search_regex_tip"))
+        self.search_regex_btn.connect("toggled", self._on_search_regex_toggled)
+        search_box.append(self.search_regex_btn)
 
         self.search_results_list_btn = Gtk.ToggleButton(icon_name="view-list-symbolic")
         self.search_results_list_btn.set_tooltip_text(_("search_results_list_tip"))
@@ -4451,6 +4457,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             dlg.present()
         return dlg
 
+    def on_command_palette(self, action=None, param=None, present: bool = True):
+        """Open the keyboard-first Quick Command Palette modal (Ctrl+K / Ctrl+Shift+P)."""
+        from .command_palette import QuickCommandPalette
+        prev = getattr(self, "_command_palette_dialog", None)
+        if prev is not None:
+            try:
+                prev.close()
+            except Exception:
+                pass
+        dlg = QuickCommandPalette(editor_window=self)
+        self._command_palette_dialog = dlg
+        if present:
+            dlg.present()
+        return dlg
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -4921,6 +4942,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_doc_props.connect('activate', lambda a, p: self.on_document_properties())
         self.add_action(action_doc_props)
 
+        action_command_palette = Gio.SimpleAction.new('command_palette', None)
+        action_command_palette.connect('activate', lambda a, p: self.on_command_palette())
+        self.add_action(action_command_palette)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -4962,6 +4987,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
             app.set_accels_for_action("win.toggle_night_reading", ["<Control><Alt>i"])
             app.set_accels_for_action("win.document_properties", ["<Control>i"])
+            app.set_accels_for_action("win.command_palette", ["<Control>k", "<Control><Shift>p"])
             app.set_accels_for_action("win.go_to_page", ["<Control>g"])
             app.set_accels_for_action("win.nav_back", ["<Alt>Left"])
             app.set_accels_for_action("win.nav_forward", ["<Alt>Right"])
@@ -13874,7 +13900,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, 'search_bar') and self.search_bar is not None:
                 self._active_session.search_bar_open = bool(self.search_bar.get_search_mode())
         case_sensitive = self.search_case_btn.get_active() if hasattr(self, 'search_case_btn') and self.search_case_btn else False
-        whole_word = self.search_whole_word_btn.get_active() if hasattr(self, 'search_case_btn') and self.search_whole_word_btn else False
+        whole_word = self.search_whole_word_btn.get_active() if hasattr(self, 'search_whole_word_btn') and self.search_whole_word_btn else False
+        use_regex = self.search_regex_btn.get_active() if hasattr(self, 'search_regex_btn') and self.search_regex_btn else False
+        if entry is not None and hasattr(entry, 'remove_css_class'):
+            entry.remove_css_class("error")
         if not self.doc or not query.strip():
             if hasattr(self, 'search_engine') and self.search_engine:
                 self.search_engine.cancel_async_search()
@@ -13938,8 +13967,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
                     self.btn_search_redact_all.set_sensitive(True)
             else:
+                regex_err = getattr(self.search_engine, 'last_regex_error', None)
                 if hasattr(self, 'search_match_label') and self.search_match_label:
-                    self.search_match_label.set_text(_("search_no_results"))
+                    if regex_err:
+                        self.search_match_label.set_text(_("search_invalid_regex"))
+                        if entry is not None and hasattr(entry, 'add_css_class'):
+                            entry.add_css_class("error")
+                    else:
+                        self.search_match_label.set_text(_("search_no_results"))
                 if hasattr(self, 'btn_search_redact_current') and self.btn_search_redact_current:
                     self.btn_search_redact_current.set_sensitive(False)
                 if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
@@ -13962,6 +13997,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_chunk=on_chunk,
             on_complete=on_complete,
             sync=sync_mode,
+            use_regex=use_regex,
         )
 
     def _on_search_entry_activate(self):
@@ -13979,6 +14015,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _on_search_whole_word_toggled(self, btn):
         """Re-run search immediately when whole word toggle button changes."""
+        self._on_search_query_changed(self.search_entry, immediate=True)
+
+    def _on_search_regex_toggled(self, btn):
+        """Re-run search immediately when Regular Expression (.*) toggle changes."""
         self._on_search_query_changed(self.search_entry, immediate=True)
 
     def _search_navigate_next(self):
@@ -19300,6 +19340,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
             view_section.append(_("crop_page_menu"), "win.crop_pages")
             view_section.append(_("props_menu_item"), "win.document_properties")
+            view_section.append(_("palette_menu_item"), "win.command_palette")
             view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             menu.append_section(None, view_section)
 

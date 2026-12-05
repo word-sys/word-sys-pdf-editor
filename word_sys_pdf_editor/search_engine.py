@@ -327,6 +327,8 @@ class DocumentSearchEngine:
         self.query: str = ""
         self.case_sensitive: bool = False
         self.whole_word: bool = False
+        self.use_regex: bool = False
+        self.last_regex_error: Optional[str] = None
         self.matches: List[SearchMatch] = []
         self._matches_by_page: Dict[int, List[SearchMatch]] = {}
         self._grouped_matches_cache: Optional[List[Tuple[int, List[SearchMatch]]]] = None
@@ -617,6 +619,7 @@ class DocumentSearchEngine:
         on_chunk: Optional[Callable[[List[SearchMatch], int, int], None]] = None,
         on_complete: Optional[Callable[[List[SearchMatch]], None]] = None,
         sync: bool = False,
+        use_regex: bool = False,
     ) -> int:
         """Start async progressive search scanning pages in chunks on a background worker thread."""
         with self._async_lock:
@@ -628,6 +631,8 @@ class DocumentSearchEngine:
         self.query = query.strip() if query else ""
         self.case_sensitive = case_sensitive
         self.whole_word = whole_word
+        self.use_regex = bool(use_regex)
+        self.last_regex_error = None
         self._reset_match_index()
         self.current_match_index = -1
         self.last_wrapped = False
@@ -648,6 +653,18 @@ class DocumentSearchEngine:
             if preset:
                 compiled_regex = re.compile(preset["regex"], re.IGNORECASE)
                 self.query = preset["regex"]
+        elif use_regex:
+            actual_pattern = rf"\b(?:{self.query})\b" if whole_word else self.query
+            flags = 0 if case_sensitive else re.IGNORECASE
+            try:
+                compiled_regex = re.compile(actual_pattern, flags)
+            except re.error as err:
+                self.last_regex_error = str(err)
+                with self._async_lock:
+                    self._is_searching = False
+                if on_complete:
+                    on_complete([])
+                return search_id
 
         def _execute_worker():
             for i in range(0, total_pages, chunk_size):
