@@ -7257,6 +7257,426 @@ def auto_detect_content_margins(
     vy1 = max(vy0 + min_h, min(ph, max_y))
     return (vx0, vy0, vx1, vy1)
 
+
+# ============================================================================
+# Document Properties, Metadata, Geometry/Fonts, Attachments & Xref Inspector
+# ============================================================================
+
+EDITABLE_METADATA_KEYS: Tuple[str, ...] = (
+    "title",
+    "author",
+    "subject",
+    "keywords",
+    "creator",
+    "producer",
+)
+
+STANDARD_PAPER_SIZES_MM: Tuple[Tuple[str, float, float], ...] = (
+    ("A3", 297.0, 420.0),
+    ("A4", 210.0, 297.0),
+    ("A5", 148.0, 210.0),
+    ("Letter", 215.9, 279.4),
+    ("Legal", 215.9, 355.6),
+    ("Tabloid", 279.4, 431.8),
+)
+
+
+def format_pdf_date(raw_date: Optional[str]) -> str:
+    """Format a PDF date string (e.g. \"D:20261205133137+03'00'\") into a readable timestamp."""
+    if not raw_date:
+        return ""
+    s = str(raw_date).strip()
+    if s.startswith("D:"):
+        body = s[2:]
+        if len(body) >= 8 and body[:8].isdigit():
+            yr, mo, dy = body[0:4], body[4:6], body[6:8]
+            if len(body) >= 14 and body[8:14].isdigit():
+                hr, mn, sc = body[8:10], body[10:12], body[12:14]
+                return f"{yr}-{mo}-{dy} {hr}:{mn}:{sc}"
+            return f"{yr}-{mo}-{dy}"
+    return s
+
+
+def get_document_metadata(doc) -> Dict[str, str]:
+    """Return normalized metadata dictionary for `doc`."""
+    keys = (
+        "title",
+        "author",
+        "subject",
+        "keywords",
+        "creator",
+        "producer",
+        "creationDate",
+        "modDate",
+        "format",
+        "encryption",
+    )
+    out = {k: "" for k in keys}
+    if not doc or getattr(doc, "is_closed", False):
+        return out
+    raw = doc.metadata or {}
+    for k in keys:
+        val = raw.get(k)
+        out[k] = "" if val is None else str(val)
+    return out
+
+
+def set_document_metadata(doc, metadata: Dict[str, Any]) -> Tuple[bool, str]:
+    """Apply updated metadata fields to `doc` safely, preserving unmodified entries."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No active document."
+    try:
+        merged = dict(doc.metadata or {})
+        for k, v in (metadata or {}).items():
+            if k in EDITABLE_METADATA_KEYS or k in ("creationDate", "modDate"):
+                merged[k] = "" if v is None else str(v)
+        doc.set_metadata(merged)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def classify_paper_size(width_pt: float, height_pt: float) -> str:
+    """Return human-readable paper size label (e.g. 'A4 (210 x 297 mm)') for point dimensions."""
+    w_mm = float(width_pt) * 25.4 / 72.0
+    h_mm = float(height_pt) * 25.4 / 72.0
+    tol = 2.5
+    matched_name = None
+    for name, sw, sh in STANDARD_PAPER_SIZES_MM:
+        if (abs(w_mm - sw) <= tol and abs(h_mm - sh) <= tol) or (
+            abs(w_mm - sh) <= tol and abs(h_mm - sw) <= tol
+        ):
+            matched_name = name
+            break
+    dim_str = f"{w_mm:.0f} x {h_mm:.0f} mm"
+    if matched_name:
+        return f"{matched_name} ({dim_str})"
+    return dim_str
+
+
+def get_document_page_geometry_summary(doc) -> Dict[str, Any]:
+    """Return fast cropbox-based page size summary without parsing content streams."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return {"page_count": 0, "uniform": True, "primary_label": "-", "sizes": []}
+
+    counts: Dict[str, int] = {}
+    for idx in range(doc.page_count):
+        try:
+            box = doc.page_cropbox(idx)
+            rot = 0
+            try:
+                t_str, v_str = doc.xref_get_key(doc.page_xref(idx), "Rotate")
+                if t_str == "int":
+                    rot = int(v_str)
+            except Exception:
+                pass
+            if (rot % 360) in (90, 270):
+                pw, ph = float(box.height), float(box.width)
+            else:
+                pw, ph = float(box.width), float(box.height)
+        except Exception:
+            page = doc.load_page(idx)
+            pw, ph = float(page.rect.width), float(page.rect.height)
+        label = classify_paper_size(pw, ph)
+        counts[label] = counts.get(label, 0) + 1
+
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return {
+        "page_count": doc.page_count,
+        "uniform": len(ordered) == 1,
+        "primary_label": ordered[0][0] if ordered else "-",
+        "sizes": [{"label": lbl, "count": cnt} for lbl, cnt in ordered],
+    }
+
+
+def get_document_fonts_summary(doc, max_pages: int = 200) -> List[Dict[str, Any]]:
+    """Return deduplicated list of fonts used in `doc` with type and embedded status."""
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+    seen: Dict[Tuple[str, str, bool], Dict[str, Any]] = {}
+    limit = min(doc.page_count, max(1, int(max_pages)))
+    for idx in range(limit):
+        try:
+            fonts = doc.get_page_fonts(idx, full=True) or []
+        except Exception:
+            continue
+        for entry in fonts:
+            if len(entry) < 4:
+                continue
+            ext = str(entry[1] or "n/a")
+            ftype = str(entry[2] or "Unknown")
+            basefont = str(entry[3] or "Unnamed")
+            # Strip 6-letter subset prefix (e.g. 'ABCDEF+LiberationSans') for cleaner display
+            display_name = basefont.split("+", 1)[1] if ("+" in basefont and len(basefont.split("+", 1)[0]) == 6) else basefont
+            embedded = ext.lower() not in ("", "n/a")
+            key = (display_name, ftype, embedded)
+            if key not in seen:
+                seen[key] = {
+                    "name": display_name,
+                    "raw_name": basefont,
+                    "type": ftype,
+                    "embedded": embedded,
+                }
+    return sorted(seen.values(), key=lambda f: (f["name"].lower(), f["type"]))
+
+
+def get_document_size_breakdown(doc, file_path: Optional[str] = None) -> Dict[str, int]:
+    """Compute lightweight xref stream size breakdown (images, fonts, content, attachments, other)."""
+    result = {
+        "images": 0,
+        "fonts": 0,
+        "content_streams": 0,
+        "attachments": 0,
+        "other": 0,
+        "total_streams": 0,
+        "file_size_bytes": 0,
+    }
+    if file_path and os.path.isfile(file_path):
+        try:
+            result["file_size_bytes"] = int(os.path.getsize(file_path))
+        except Exception:
+            pass
+    if not doc or getattr(doc, "is_closed", False):
+        return result
+
+    try:
+        xref_len = int(doc.xref_length())
+    except Exception:
+        return result
+
+    page_content_xrefs = set()
+    try:
+        for i in range(doc.page_count):
+            for cx in doc.page_get_contents(i) if hasattr(doc, "page_get_contents") else []:
+                page_content_xrefs.add(int(cx))
+    except Exception:
+        pass
+    if not page_content_xrefs:
+        try:
+            for i in range(doc.page_count):
+                p_xref = doc.page_xref(i)
+                t_c, v_c = doc.xref_get_key(p_xref, "Contents")
+                if t_c == "xref":
+                    page_content_xrefs.add(int(v_c.split()[0]))
+                elif t_c == "array":
+                    for tok in v_c.replace("[", " ").replace("]", " ").split():
+                        if tok.isdigit():
+                            page_content_xrefs.add(int(tok))
+        except Exception:
+            pass
+
+    for xref in range(1, xref_len):
+        try:
+            if not doc.xref_is_stream(xref):
+                continue
+            t_len, v_len = doc.xref_get_key(xref, "Length")
+            stream_len = 0
+            if t_len == "int":
+                stream_len = max(0, int(v_len))
+            else:
+                raw = doc.xref_stream_raw(xref)
+                stream_len = len(raw) if raw else 0
+            if stream_len <= 0:
+                continue
+
+            t_sub, v_sub = doc.xref_get_key(xref, "Subtype")
+            t_type, v_type = doc.xref_get_key(xref, "Type")
+            sub = v_sub if t_sub == "name" else ""
+            typ = v_type if t_type == "name" else ""
+
+            if sub == "/Image":
+                result["images"] += stream_len
+            elif typ == "/EmbeddedFile" or sub in ("/XML",):
+                result["attachments"] += stream_len
+            elif sub in ("/Type1C", "/CIDFontType0C", "/OpenType") or doc.xref_get_key(xref, "Length1")[0] == "int":
+                result["fonts"] += stream_len
+            elif xref in page_content_xrefs or sub == "/Form":
+                result["content_streams"] += stream_len
+            else:
+                result["other"] += stream_len
+            result["total_streams"] += stream_len
+        except Exception:
+            continue
+
+    if result["file_size_bytes"] > result["total_streams"]:
+        result["other"] += result["file_size_bytes"] - result["total_streams"]
+    elif result["file_size_bytes"] == 0:
+        result["file_size_bytes"] = result["total_streams"]
+
+    return result
+
+
+def list_embedded_files(doc) -> List[Dict[str, Any]]:
+    """Return metadata list for all embedded file attachments in `doc`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+    items: List[Dict[str, Any]] = []
+    try:
+        names = list(doc.embfile_names())
+    except Exception:
+        return items
+    for name in names:
+        try:
+            info = doc.embfile_info(name) or {}
+            items.append({
+                "name": str(name),
+                "filename": str(info.get("filename") or info.get("ufilename") or name),
+                "description": str(info.get("description") or ""),
+                "size": int(info.get("size") or info.get("length") or 0),
+                "creationDate": str(info.get("creationDate") or ""),
+                "modDate": str(info.get("modDate") or ""),
+            })
+        except Exception:
+            items.append({
+                "name": str(name),
+                "filename": str(name),
+                "description": "",
+                "size": 0,
+                "creationDate": "",
+                "modDate": "",
+            })
+    return items
+
+
+def snapshot_embedded_files(doc) -> List[Dict[str, Any]]:
+    """Create a complete snapshot (including binary payloads) of embedded attachments for Undo/Redo."""
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+    snap: List[Dict[str, Any]] = []
+    for item in list_embedded_files(doc):
+        try:
+            payload = bytes(doc.embfile_get(item["name"]))
+        except Exception:
+            payload = b""
+        entry = dict(item)
+        entry["data"] = payload
+        snap.append(entry)
+    return snap
+
+
+def restore_embedded_files(doc, snapshot: List[Dict[str, Any]]) -> Tuple[bool, str]:
+    """Replace embedded file attachments in `doc` with `snapshot`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No active document."
+    try:
+        for existing in list(doc.embfile_names()):
+            doc.embfile_del(existing)
+        for entry in snapshot or []:
+            name = str(entry.get("name") or entry.get("filename") or "attachment")
+            fname = str(entry.get("filename") or name)
+            desc = str(entry.get("description") or "")
+            data = entry.get("data", b"")
+            doc.embfile_add(name, data, filename=fname, ufilename=fname, desc=desc)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def add_embedded_file(
+    doc,
+    name: str,
+    data: bytes,
+    filename: Optional[str] = None,
+    desc: str = "",
+) -> Tuple[bool, str, str]:
+    """Attach a binary payload to `doc`, auto-deduplicating attachment names cleanly."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "", "No active document."
+    base_name = (name or filename or "attachment").strip() or "attachment"
+    fname = (filename or base_name).strip() or base_name
+    try:
+        existing = set(doc.embfile_names())
+        final_name = base_name
+        if final_name in existing:
+            stem, ext = os.path.splitext(base_name)
+            counter = 2
+            while f"{stem}_{counter}{ext}" in existing:
+                counter += 1
+            final_name = f"{stem}_{counter}{ext}"
+        doc.embfile_add(final_name, bytes(data), filename=fname, ufilename=fname, desc=str(desc or ""))
+        return True, final_name, ""
+    except Exception as exc:
+        return False, "", str(exc)
+
+
+def extract_embedded_file(doc, name: str) -> Tuple[bool, bytes, str]:
+    """Extract raw bytes of embedded attachment `name` from `doc`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, b"", "No active document."
+    try:
+        return True, bytes(doc.embfile_get(name)), ""
+    except Exception as exc:
+        return False, b"", str(exc)
+
+
+def remove_embedded_file(doc, name: str) -> Tuple[bool, str]:
+    """Remove embedded attachment `name` from `doc`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No active document."
+    try:
+        doc.embfile_del(name)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def get_pdf_structure_overview(doc) -> Dict[str, Any]:
+    """Return PDF catalog xref, xref table length, and page xrefs for raw object inspection."""
+    if not doc or getattr(doc, "is_closed", False):
+        return {"catalog_xref": 0, "xref_length": 0, "page_xrefs": []}
+    try:
+        cat = int(doc.pdf_catalog())
+    except Exception:
+        cat = 0
+    try:
+        xlen = int(doc.xref_length())
+    except Exception:
+        xlen = 0
+    page_xrefs = []
+    for i in range(min(doc.page_count, 500)):
+        try:
+            page_xrefs.append(int(doc.page_xref(i)))
+        except Exception:
+            break
+    return {
+        "catalog_xref": cat,
+        "xref_length": xlen,
+        "page_xrefs": page_xrefs,
+    }
+
+
+def inspect_pdf_xref(doc, xref: int) -> Dict[str, Any]:
+    """Return raw PDF dictionary text and stream metadata for `xref` (0 = trailer)."""
+    if not doc or getattr(doc, "is_closed", False):
+        return {"xref": int(xref), "object_text": "", "is_stream": False, "stream_size": 0, "error": "No active document."}
+    try:
+        xlen = int(doc.xref_length())
+        idx = int(xref)
+        if idx < 0 or idx >= xlen:
+            return {"xref": idx, "object_text": "", "is_stream": False, "stream_size": 0, "error": f"Xref out of range (0..{max(0, xlen - 1)})."}
+        if idx == 0:
+            obj_text = doc.xref_object(0, compressed=False)
+            return {"xref": 0, "object_text": obj_text or "", "is_stream": False, "stream_size": 0, "error": ""}
+        obj_text = doc.xref_object(idx, compressed=False)
+        is_stream = bool(doc.xref_is_stream(idx))
+        stream_size = 0
+        if is_stream:
+            t_l, v_l = doc.xref_get_key(idx, "Length")
+            if t_l == "int":
+                stream_size = max(0, int(v_l))
+            else:
+                raw = doc.xref_stream_raw(idx)
+                stream_size = len(raw) if raw else 0
+        return {
+            "xref": idx,
+            "object_text": obj_text or "",
+            "is_stream": is_stream,
+            "stream_size": stream_size,
+            "error": "",
+        }
+    except Exception as exc:
+        return {"xref": int(xref), "object_text": "", "is_stream": False, "stream_size": 0, "error": str(exc)}
+
 def add_highlight_annotation(doc, page_index, rect_unzoomed, color=(1, 0.93, 0), is_visual=False, rotation=0.0):
     """Add highlight annotation."""
     if not doc or not (0 <= page_index < doc.page_count):

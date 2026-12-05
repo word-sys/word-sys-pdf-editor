@@ -2737,3 +2737,151 @@ class LinkInPageTocCommand(Command):
         return self.execute()
 
 
+class EditMetadataCommand(Command):
+    """Undoable command snapshotting before/after PDF document metadata dictionaries."""
+
+    def __init__(
+        self,
+        window,
+        old_metadata: Dict[str, Any],
+        new_metadata: Dict[str, Any],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.old_metadata: Dict[str, str] = {k: str(v or "") for k, v in (old_metadata or {}).items()}
+        self.new_metadata: Dict[str, str] = {k: str(v or "") for k, v in (new_metadata or {}).items()}
+        self.description: str = description or "Edit Document Metadata"
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _refresh_after_metadata(self, doc_modified: bool) -> None:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+        if self._is_session_active():
+            if hasattr(self.window, "document_modified"):
+                self.window.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_ui_state"):
+                try:
+                    self.window._update_ui_state()
+                except Exception:
+                    pass
+
+    def execute(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        ok, _err = pdf_handler.set_document_metadata(doc, self.new_metadata)
+        if not ok:
+            return False
+        self._refresh_after_metadata(doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        ok, _err = pdf_handler.set_document_metadata(doc, self.old_metadata)
+        if not ok:
+            return False
+        self._refresh_after_metadata(doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
+        return self.execute()
+
+
+class EditAttachmentsCommand(Command):
+    """Undoable command snapshotting before/after embedded file attachments in a PDF document."""
+
+    def __init__(
+        self,
+        window,
+        old_snapshot: List[Dict[str, Any]],
+        new_snapshot: List[Dict[str, Any]],
+        description: Optional[str] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        self.old_snapshot: List[Dict[str, Any]] = [dict(e) for e in (old_snapshot or [])]
+        self.new_snapshot: List[Dict[str, Any]] = [dict(e) for e in (new_snapshot or [])]
+        self.description: str = description or "Edit Embedded Attachments"
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def _refresh_after_attachments(self, doc_modified: bool) -> None:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+        if self._is_session_active():
+            if hasattr(self.window, "document_modified"):
+                self.window.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_ui_state"):
+                try:
+                    self.window._update_ui_state()
+                except Exception:
+                    pass
+
+    def execute(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        ok, _err = pdf_handler.restore_embedded_files(doc, self.new_snapshot)
+        if not ok:
+            return False
+        self._refresh_after_attachments(doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        ok, _err = pdf_handler.restore_embedded_files(doc, self.old_snapshot)
+        if not ok:
+            return False
+        self._refresh_after_attachments(doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
+        return self.execute()
+
+

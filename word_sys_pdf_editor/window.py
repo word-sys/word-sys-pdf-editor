@@ -151,12 +151,12 @@ def build_spread_rows(num_pages: int, layout_mode: str = "single") -> List[List[
     return rows
 
 
-def get_spread_row_for_page(page_index: int, num_pages: int, layout_mode: str = "single") -> List[int]:
+def get_spread_row_for_page(page_index: Optional[int], num_pages: int, layout_mode: str = "single") -> List[int]:
     """Return the 1- or 2-page spread row containing `page_index` in O(1) time."""
     n = int(num_pages)
     if n <= 0:
         return []
-    idx = max(0, min(n - 1, int(page_index)))
+    idx = max(0, min(n - 1, int(page_index or 0)))
     mode = normalize_page_layout_mode(layout_mode)
     if mode == "single":
         return [idx]
@@ -4429,6 +4429,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         cr.show_text(badge)
         cr.restore()
 
+    def on_document_properties(self, action=None, param=None, present: bool = True):
+        """Open the Libadwaita Document Properties, Metadata, Attachments & Xref Inspector window (Ctrl+I)."""
+        if not self.doc or getattr(self.doc, "is_closed", False):
+            return None
+        from .properties_dialog import DocumentPropertiesDialog
+        prev = getattr(self, "_properties_dialog", None)
+        if prev is not None:
+            try:
+                prev.close()
+            except Exception:
+                pass
+        dlg = DocumentPropertiesDialog(
+            editor_window=self,
+            doc=self.doc,
+            file_path=getattr(self, "current_pdf_path", None),
+            on_open_compress=lambda: self.on_compress_document(None, None) if hasattr(self, "on_compress_document") else None,
+        )
+        self._properties_dialog = dlg
+        if present:
+            dlg.present()
+        return dlg
+
     def _register_floating_palettes(self):
         """Register detachable compact floating palettes with PaletteDockManager."""
         mgr = getattr(self, "palette_dock_manager", None)
@@ -4895,6 +4917,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self.add_action(action_crop_pages)
 
+        action_doc_props = Gio.SimpleAction.new('document_properties', None)
+        action_doc_props.connect('activate', lambda a, p: self.on_document_properties())
+        self.add_action(action_doc_props)
+
         action_go_to_page = Gio.SimpleAction.new('go_to_page', None)
         action_go_to_page.connect('activate', lambda a, p: self.show_go_to_page_dialog())
         self.add_action(action_go_to_page)
@@ -4935,6 +4961,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
             app.set_accels_for_action("win.toggle_night_reading", ["<Control><Alt>i"])
+            app.set_accels_for_action("win.document_properties", ["<Control>i"])
             app.set_accels_for_action("win.go_to_page", ["<Control>g"])
             app.set_accels_for_action("win.nav_back", ["<Alt>Left"])
             app.set_accels_for_action("win.nav_forward", ["<Alt>Right"])
@@ -5115,6 +5142,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.add_page_button.set_sensitive(in_edit and has_doc)
         if hasattr(self, 'crop_page_button'):
             self.crop_page_button.set_sensitive(has_doc)
+        if self.lookup_action("document_properties"):
+            self.lookup_action("document_properties").set_enabled(has_doc)
 
         if hasattr(self, 'rotate_page_cw_button'):
             self.rotate_page_cw_button.set_sensitive(has_doc and has_pages)
@@ -19270,6 +19299,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
             view_section.append(_("crop_page_menu"), "win.crop_pages")
+            view_section.append(_("props_menu_item"), "win.document_properties")
             view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
             menu.append_section(None, view_section)
 
