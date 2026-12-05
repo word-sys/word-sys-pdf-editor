@@ -52,11 +52,20 @@ def _escape_markup(text: Optional[str]) -> str:
 def _create_compact_dropdown(
     items: List[str],
     max_width_chars: int = DEFAULT_DROPDOWN_MAX_WIDTH_CHARS,
+    enable_search: bool = False,
 ) -> Gtk.DropDown:
     """Create a Gtk.DropDown whose button ellipsizes cleanly while its popup shows full labels."""
     dropdown = Gtk.DropDown.new_from_strings(items)
     dropdown.set_valign(Gtk.Align.CENTER)
     dropdown.set_hexpand(False)
+    if enable_search:
+        try:
+            dropdown.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+            dropdown.set_enable_search(True)
+            if hasattr(dropdown, "set_search_match_mode") and hasattr(Gtk, "StringFilterMatchMode"):
+                dropdown.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
+        except Exception:
+            pass
 
     button_factory = Gtk.SignalListItemFactory()
 
@@ -352,7 +361,7 @@ class PreferencesWindow(Adw.PreferencesWindow):
             subtitle=_escape_markup(_("prefs_default_font_family_subtitle")),
         )
         self._font_families: List[str] = self._collect_available_font_families()
-        self.default_font_dropdown = _create_compact_dropdown(self._font_families)
+        self.default_font_dropdown = _create_compact_dropdown(self._font_families, enable_search=True)
         saved_font = str(self.settings.get("default_font_family", "Liberation Sans") or "Liberation Sans")
         if saved_font in self._font_families:
             self.default_font_dropdown.set_selected(self._font_families.index(saved_font))
@@ -753,25 +762,8 @@ class PreferencesWindow(Adw.PreferencesWindow):
 
     @staticmethod
     def _collect_available_font_families() -> List[str]:
-        base_families = [
-            "Liberation Sans",
-            "Liberation Serif",
-            "Liberation Mono",
-            "DejaVu Sans",
-            "DejaVu Serif",
-            "DejaVu Sans Mono",
-            "Helvetica",
-            "Times-Roman",
-            "Courier",
-        ]
-        discovered = list(getattr(utils, "FONT_FAMILY_LIST_SORTED", []) or [])
-        combined: List[str] = []
-        seen = set()
-        for fam in base_families + discovered:
-            if fam and fam not in seen:
-                combined.append(fam)
-                seen.add(fam)
-        return combined
+        from . import pdf_handler
+        return pdf_handler.get_available_system_font_families()
 
     def _on_language_dropdown_changed(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
         if self._syncing_ui:

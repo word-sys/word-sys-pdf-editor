@@ -8212,7 +8212,40 @@ HEADER_FOOTER_ZONES: Tuple[str, ...] = (
     "bottom_right",
 )
 
-STAMP_FONT_FAMILIES: Tuple[str, ...] = ("Helvetica", "Times", "Courier")
+def get_available_system_font_families() -> List[str]:
+    """Return all installed system font families discovered on the host (no hardcoded synthetic entries)."""
+    from . import utils as _utils
+
+    discovered = list(getattr(_utils, "FONT_FAMILY_LIST_SORTED", []) or [])
+    if not discovered:
+        try:
+            _utils.load_persistent_font_cache()
+            discovered = list(getattr(_utils, "FONT_FAMILY_LIST_SORTED", []) or [])
+        except Exception:
+            discovered = []
+    if not discovered:
+        sys_map = getattr(_utils, "SYSTEM_FONTS", None) or {}
+        if sys_map:
+            discovered = sorted(sys_map.keys())
+    if not discovered:
+        try:
+            scanned = _utils._scan_system_fonts_direct(_utils._get_font_dirs())
+            if scanned:
+                _utils.SYSTEM_FONTS = scanned
+                _utils.FONT_FAMILY_LIST_SORTED = sorted(scanned.keys())
+                _utils.FONT_SCAN_COMPLETED.set()
+                discovered = list(_utils.FONT_FAMILY_LIST_SORTED)
+        except Exception:
+            discovered = []
+
+    combined: List[str] = []
+    seen = set()
+    for fam in discovered:
+        clean = str(fam or "").strip()
+        if clean and clean not in seen:
+            combined.append(clean)
+            seen.add(clean)
+    return combined
 
 
 def resolve_batch_target_pages(
@@ -8235,10 +8268,12 @@ def _resolve_stamp_font_spec(
     text: str = "",
     bold: bool = False,
 ) -> Tuple[Dict[str, Any], fitz.Font]:
-    """Resolve PyMuPDF font arguments and `fitz.Font` metric helper with Unicode TTF fallback."""
+    """Resolve PyMuPDF font arguments and `fitz.Font` metrics for any installed system or Base-14 font."""
     fam = str(font_family or "Helvetica").strip()
     fam_low = fam.lower()
-    if fam_low in ("times", "times new roman", "serif", "tiro"):
+    is_base14_alias = fam_low in ("helvetica", "helv", "times", "times-roman", "tiro", "courier", "cour")
+
+    if fam_low in ("times", "times-roman", "times new roman", "serif", "tiro"):
         base14 = "tibo" if bold else "tiro"
         ttf_hint = "Liberation Serif"
     elif fam_low in ("courier", "courier new", "monospace", "cour"):
@@ -8248,31 +8283,67 @@ def _resolve_stamp_font_spec(
         base14 = "hebo" if bold else "helv"
         ttf_hint = "DejaVu Sans"
 
-    needs_unicode = any(ord(ch) > 127 for ch in str(text or ""))
-    if needs_unicode:
-        ttf_path = None
-        for candidate in (fam, ttf_hint, "DejaVu Sans"):
+    non_ascii = [ord(ch) for ch in str(text or "") if 127 < ord(ch) < 0x10000]
+    needs_unicode = bool(non_ascii)
+
+    if (not is_base14_alias) or needs_unicode:
+        candidates: List[Tuple[str, bool]] = []
+        if not is_base14_alias:
+            candidates.append((fam, bool(bold)))
+            if bold:
+                candidates.append((fam, False))
+        else:
+            candidates.append((fam, bool(bold)))
+        candidates.extend([
+            (ttf_hint, bool(bold)),
+            ("DejaVu Sans", bool(bold)),
+            ("DejaVu Sans", False),
+        ])
+
+        chosen_path = None
+        chosen_font = None
+        fallback_path = None
+        fallback_font = None
+        seen_paths = set()
+
+        for cand_fam, cand_bold in candidates:
             try:
-                p = find_specific_font_variant(candidate, bold, False)
-                if p and os.path.isfile(p):
-                    f_test = fitz.Font(fontfile=p)
-                    if all(f_test.has_glyph(ord(c)) for c in text if 127 < ord(c) < 0x10000):
-                        ttf_path = p
-                        break
+                p = find_specific_font_variant(cand_fam, cand_bold, False)
+            except Exception:
+                p = None
+            if not p or not os.path.isfile(p) or p in seen_paths:
+                continue
+            seen_paths.add(p)
+            try:
+                f_test = fitz.Font(fontfile=p)
             except Exception:
                 continue
-        if not ttf_path:
+            if fallback_path is None:
+                fallback_path = p
+                fallback_font = f_test
+            if not needs_unicode or all(f_test.has_glyph(cp) for cp in non_ascii):
+                chosen_path = p
+                chosen_font = f_test
+                break
+
+        if chosen_path is None and needs_unicode:
             try:
-                ttf_path = get_default_unicode_font_path()
-            except Exception:
-                ttf_path = None
-        if ttf_path and os.path.isfile(ttf_path):
-            safe_id = re.sub(r"\W+", "", fam or "Unicode")[:24] or "Unicode"
-            internal_name = f"wsStamp_{safe_id}_{'B' if bold else 'R'}"
-            try:
-                return {"fontfile": ttf_path, "fontname": internal_name}, fitz.Font(fontfile=ttf_path)
+                def_path = get_default_unicode_font_path()
+                if def_path and os.path.isfile(def_path):
+                    chosen_path = def_path
+                    chosen_font = fitz.Font(fontfile=def_path)
             except Exception:
                 pass
+
+        if chosen_path is None and fallback_path is not None:
+            chosen_path = fallback_path
+            chosen_font = fallback_font
+
+        if chosen_path and chosen_font is not None:
+            safe_id = re.sub(r"\W+", "", fam or "SystemFont")[:20] or "SystemFont"
+            h6 = hashlib.md5(chosen_path.encode("utf-8", errors="ignore")).hexdigest()[:6]
+            internal_name = f"wsStamp_{safe_id}_{h6}_{'B' if bold else 'R'}"
+            return {"fontfile": chosen_path, "fontname": internal_name}, chosen_font
 
     return {"fontname": base14}, fitz.Font(fontname=base14)
 

@@ -61,7 +61,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
 
         self.editor_window = editor_window
         self.doc = doc
-        self.file_path = file_path
+        eff_path = file_path or (getattr(doc, "name", None) if doc is not None else None)
+        self.file_path = str(eff_path) if eff_path else None
         self._on_open_compress = on_open_compress
 
         self.metadata_entries: Dict[str, Gtk.Entry] = {}

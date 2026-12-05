@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from . import pdf_handler
 from .i18n import _
@@ -33,6 +33,63 @@ def _make_rgba(r: float, g: float, b: float, a: float = 1.0) -> Gdk.RGBA:
     return rgba
 
 
+def _create_searchable_font_dropdown(font_families: List[str], max_width_chars: int = 22) -> Gtk.DropDown:
+    """Create a compact, ellipsizing, searchable Gtk.DropDown for system font selection."""
+    dropdown = Gtk.DropDown.new_from_strings(list(font_families))
+    dropdown.set_valign(Gtk.Align.CENTER)
+    dropdown.set_hexpand(False)
+    try:
+        dropdown.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        dropdown.set_enable_search(True)
+        if hasattr(dropdown, "set_search_match_mode") and hasattr(Gtk, "StringFilterMatchMode"):
+            dropdown.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
+    except Exception:
+        pass
+
+    button_factory = Gtk.SignalListItemFactory()
+
+    def _on_btn_setup(_factory, list_item):
+        lbl = Gtk.Label()
+        lbl.set_xalign(0.0)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl.set_single_line_mode(True)
+        lbl.set_max_width_chars(max_width_chars)
+        lbl.set_width_chars(min(14, max_width_chars))
+        list_item.set_child(lbl)
+
+    def _on_btn_bind(_factory, list_item):
+        lbl = list_item.get_child()
+        item = list_item.get_item()
+        if isinstance(lbl, Gtk.Label) and item is not None:
+            txt = item.get_string() if hasattr(item, "get_string") else str(item)
+            lbl.set_label(txt)
+            lbl.set_tooltip_text(txt)
+
+    button_factory.connect("setup", _on_btn_setup)
+    button_factory.connect("bind", _on_btn_bind)
+
+    popup_factory = Gtk.SignalListItemFactory()
+
+    def _on_pop_setup(_factory, list_item):
+        lbl = Gtk.Label()
+        lbl.set_xalign(0.0)
+        list_item.set_child(lbl)
+
+    def _on_pop_bind(_factory, list_item):
+        lbl = list_item.get_child()
+        item = list_item.get_item()
+        if isinstance(lbl, Gtk.Label) and item is not None:
+            txt = item.get_string() if hasattr(item, "get_string") else str(item)
+            lbl.set_label(txt)
+
+    popup_factory.connect("setup", _on_pop_setup)
+    popup_factory.connect("bind", _on_pop_bind)
+
+    dropdown.set_factory(button_factory)
+    dropdown.set_list_factory(popup_factory)
+    return dropdown
+
+
 class WatermarkHeaderDialog(Adw.PreferencesWindow):
     """Libadwaita 1.1 dialog with 2 tabs:
 
@@ -41,7 +98,6 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
     """
 
     SCOPE_IDS: Tuple[str, ...] = ("all", "current", "odd", "even", "custom")
-    FONT_FAMILIES: Tuple[str, ...] = pdf_handler.STAMP_FONT_FAMILIES
 
     def __init__(self, editor_window, doc, file_path: Optional[str] = None):
         super().__init__(
@@ -55,13 +111,58 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
 
         self.editor_window = editor_window
         self.doc = doc
-        self.file_path = file_path
+        eff_path = file_path or (getattr(doc, "name", None) if doc is not None else None)
+        self.file_path = str(eff_path) if eff_path else None
         self._page_count = len(doc) if (doc and not getattr(doc, "is_closed", False)) else 0
         self._image_watermark_path: str = ""
         self._active_chooser = None
+        self.font_families: List[str] = pdf_handler.get_available_system_font_families()
+        self._default_font_index: int = self._resolve_default_font_index()
 
         self._build_watermark_page()
         self._build_header_footer_page()
+
+    def _resolve_default_font_index(self) -> int:
+        if not self.font_families:
+            return 0
+        default_fam = ""
+        settings_mgr = getattr(self.editor_window, "settings_manager", None)
+        if settings_mgr is not None and hasattr(settings_mgr, "get"):
+            try:
+                default_fam = str(settings_mgr.get("default_font_family") or "").strip()
+            except Exception:
+                default_fam = ""
+        for candidate in (default_fam, "Liberation Sans", "DejaVu Sans"):
+            if candidate and candidate in self.font_families:
+                return self.font_families.index(candidate)
+        return 0
+
+    def get_selected_font_family(self, dropdown: Gtk.DropDown) -> str:
+        """Return currently selected installed system font family string from `dropdown`."""
+        item = dropdown.get_selected_item()
+        if item is not None and hasattr(item, "get_string"):
+            val = item.get_string()
+            if val:
+                return str(val)
+        idx = int(dropdown.get_selected())
+        if 0 <= idx < len(self.font_families):
+            return self.font_families[idx]
+        return self.font_families[0] if self.font_families else ""
+
+    def select_font_family(self, dropdown: Gtk.DropDown, family_name: str) -> bool:
+        """Select `family_name` in `dropdown` if present (case-insensitive fallback)."""
+        target = str(family_name or "").strip()
+        if not target:
+            return False
+        if target in self.font_families:
+            dropdown.set_selected(self.font_families.index(target))
+            return True
+        low = target.lower()
+        for idx, fam in enumerate(self.font_families):
+            if fam.lower() == low:
+                dropdown.set_selected(idx)
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Shared scope helpers
@@ -153,9 +254,8 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
 
         self.wm_font_row = Adw.ActionRow()
         self.wm_font_row.set_title(_escape_markup(_("wm_font_family_label")))
-        self.wm_font_dropdown = Gtk.DropDown.new_from_strings(list(self.FONT_FAMILIES))
-        self.wm_font_dropdown.set_selected(0)
-        self.wm_font_dropdown.set_valign(Gtk.Align.CENTER)
+        self.wm_font_dropdown = _create_searchable_font_dropdown(self.font_families)
+        self.wm_font_dropdown.set_selected(self._default_font_index)
         self.wm_font_row.add_suffix(self.wm_font_dropdown)
         wm_group.add(self.wm_font_row)
 
@@ -335,8 +435,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
                 self._notify(_("wm_err_empty_text"))
                 return False
             rgba = self.wm_color_btn.get_rgba()
-            fam_idx = int(self.wm_font_dropdown.get_selected())
-            font_fam = self.FONT_FAMILIES[fam_idx] if 0 <= fam_idx < len(self.FONT_FAMILIES) else "Helvetica"
+            font_fam = self.get_selected_font_family(self.wm_font_dropdown)
             params = {
                 "text": text,
                 "font_family": font_fam,
@@ -492,9 +591,8 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
 
         hf_font_row = Adw.ActionRow()
         hf_font_row.set_title(_escape_markup(_("wm_font_family_label")))
-        self.hf_font_dropdown = Gtk.DropDown.new_from_strings(list(self.FONT_FAMILIES))
-        self.hf_font_dropdown.set_selected(0)
-        self.hf_font_dropdown.set_valign(Gtk.Align.CENTER)
+        self.hf_font_dropdown = _create_searchable_font_dropdown(self.font_families)
+        self.hf_font_dropdown.set_selected(self._default_font_index)
         hf_font_row.add_suffix(self.hf_font_dropdown)
         style_group.add(hf_font_row)
 
@@ -597,8 +695,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             return False
 
         rgba = self.hf_color_btn.get_rgba()
-        fam_idx = int(self.hf_font_dropdown.get_selected())
-        font_fam = self.FONT_FAMILIES[fam_idx] if 0 <= fam_idx < len(self.FONT_FAMILIES) else "Helvetica"
+        font_fam = self.get_selected_font_family(self.hf_font_dropdown)
         margin_tb = float(self.hf_margin_tb_spin.get_value())
 
         params = {

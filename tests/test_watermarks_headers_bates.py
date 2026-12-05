@@ -221,7 +221,33 @@ class TestWatermarkHeaderDialogAndUndoIntegration(unittest.TestCase):
             dlg = win.on_watermark_headers(present=False)
             self.assertIsInstance(dlg, WatermarkHeaderDialog)
 
-            # 1. Apply Text Watermark to custom range "1-2"
+            # Active document path is resolved cleanly (never falls back to "document.pdf")
+            self.assertEqual(dlg.file_path, "/tmp/exhibit_bundle.pdf")
+            self.assertEqual(win._get_active_file_path(), "/tmp/exhibit_bundle.pdf")
+
+            # System font picker lists ONLY installed system fonts and supports search
+            from word_sys_pdf_editor import utils as _utils
+            expected_sys_fonts = set(getattr(_utils, "FONT_FAMILY_LIST_SORTED", []) or [])
+            self.assertGreater(len(dlg.font_families), 3)
+            if expected_sys_fonts:
+                self.assertEqual(set(dlg.font_families), expected_sys_fonts)
+                for synthetic in ("Helvetica", "Times", "Times-Roman", "Courier"):
+                    if synthetic not in expected_sys_fonts:
+                        self.assertNotIn(synthetic, dlg.font_families)
+            self.assertTrue(dlg.wm_font_dropdown.get_enable_search())
+            self.assertTrue(dlg.hf_font_dropdown.get_enable_search())
+
+            # Selecting an installed system font embeds its real TTF file even for ASCII text
+            chosen_sys_font = next(
+                (f for f in ("DejaVu Serif", "Liberation Serif", "DejaVu Sans", "Liberation Sans") if f in dlg.font_families),
+                dlg.font_families[0],
+            )
+            self.assertTrue(dlg.select_font_family(dlg.wm_font_dropdown, chosen_sys_font))
+            self.assertEqual(dlg.get_selected_font_family(dlg.wm_font_dropdown), chosen_sys_font)
+            spec_arg, _fobj = pdf_handler._resolve_stamp_font_spec(chosen_sys_font, "INTERNAL", bold=True)
+            self.assertIn("fontfile", spec_arg)
+
+            # 1. Apply Text Watermark to custom range "1-2" using the chosen system font
             dlg.wm_type_dropdown.set_selected(0)
             dlg.wm_text_entry.set_text("INTERNAL")
             dlg.wm_scope_dropdown.set_selected(4)  # custom
@@ -256,24 +282,29 @@ class TestWatermarkHeaderDialogAndUndoIntegration(unittest.TestCase):
                 win.undo_manager.undo()
                 self.assertEqual(len(doc[3].get_images(full=True)), 0)
 
-            # 3. Apply Bates Exhibit Headers & Footers across all pages + Undo/Redo
+            # 3. Apply Bates Exhibit Headers & Footers across all pages + verify real {filename} + Undo/Redo
             dlg._apply_zone_preset("bates")
+            dlg.select_font_family(dlg.hf_font_dropdown, chosen_sys_font)
             dlg.bates_prefix_entry.set_text("DOC-")
             dlg.bates_start_spin.set_value(100)
             dlg.bates_digits_spin.set_value(4)
             dlg.hf_scope_dropdown.set_selected(0)  # all
             self.assertTrue(dlg.apply_headers_footers())
 
-            self.assertIn("DOC-0100", doc[0].get_text())
-            self.assertIn("DOC-0103", doc[3].get_text())
+            p0_text = doc[0].get_text().replace("\xad", "-")
+            p3_text = doc[3].get_text().replace("\xad", "-")
+            self.assertIn("exhibit_bundle.pdf", p0_text)
+            self.assertNotIn("document.pdf", p0_text)
+            self.assertIn("DOC-0100", p0_text)
+            self.assertIn("DOC-0103", p3_text)
 
             win.undo_manager.undo()
-            self.assertNotIn("DOC-0100", doc[0].get_text())
-            self.assertNotIn("DOC-0103", doc[3].get_text())
+            self.assertNotIn("DOC-0100", doc[0].get_text().replace("\xad", "-"))
+            self.assertNotIn("DOC-0103", doc[3].get_text().replace("\xad", "-"))
 
             win.undo_manager.redo()
-            self.assertIn("DOC-0100", doc[0].get_text())
-            self.assertIn("DOC-0103", doc[3].get_text())
+            self.assertIn("DOC-0100", doc[0].get_text().replace("\xad", "-"))
+            self.assertIn("DOC-0103", doc[3].get_text().replace("\xad", "-"))
 
             dlg.close()
         finally:

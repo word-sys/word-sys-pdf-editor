@@ -44,11 +44,12 @@ class SplitImposeDialog(Adw.PreferencesWindow):
 
         self.editor_window = editor_window
         self.doc = doc
-        self.file_path = file_path
+        eff_path = file_path or (getattr(doc, "name", None) if doc is not None else None)
+        self.file_path = str(eff_path) if eff_path else None
         self._page_count = len(doc) if (doc and not getattr(doc, "is_closed", False)) else 0
         self._base_stem = (
-            os.path.splitext(os.path.basename(file_path))[0]
-            if file_path
+            os.path.splitext(os.path.basename(self.file_path))[0]
+            if self.file_path
             else "document"
         )
         self._active_chooser = None
