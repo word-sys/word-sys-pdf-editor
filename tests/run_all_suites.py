@@ -30,6 +30,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_compression_suite.py",
         "test_merge_and_export_suite.py",
         "test_document_properties.py",
+        "test_split_and_imposition.py",
     ],
     "signatures": [
         "test_signatures_and_security.py",

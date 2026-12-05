@@ -7845,6 +7845,359 @@ def reset_document_ocg_layers(doc) -> bool:
         print(f"Warning: failed to reset OCG layers: {exc}")
         return False
 
+
+# ============================================================================
+# Split PDF, Page Extractor & Page Resize / N-Up / Booklet Imposition
+# ============================================================================
+
+STANDARD_PAPER_SIZES_PT: Dict[str, Tuple[float, float]] = {
+    "A4": (595.28, 841.89),
+    "Letter": (612.0, 792.0),
+    "A3": (841.89, 1190.55),
+    "Legal": (612.0, 1008.0),
+    "A5": (419.53, 595.28),
+}
+
+
+def _sanitize_output_stem(name: str, fallback: str = "part") -> str:
+    """Sanitize a filename stem cleanly for cross-platform PDF output names."""
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(name or "").strip())
+    cleaned = re.sub(r"\s+", "_", cleaned).strip("._")
+    return (cleaned[:60] or fallback)
+
+
+def parse_split_range_groups(spec: str, page_count: int) -> List[List[int]]:
+    """Parse comma/semicolon-separated 1-based range groups (e.g. '1-5, 6-12, 13-end') into separate 0-based page lists."""
+    total = int(page_count)
+    if total <= 0 or not isinstance(spec, str):
+        return []
+    groups: List[List[int]] = []
+    for raw_group in re.split(r"[,;]+", spec):
+        part = raw_group.strip()
+        if not part:
+            continue
+        indices = parse_page_range_spec(part, total)
+        if indices:
+            groups.append(indices)
+    return groups
+
+
+def compute_chunk_split_groups(page_count: int, chunk_size: int) -> List[List[int]]:
+    """Partition `0..page_count-1` into consecutive fixed-size chunks."""
+    total = int(page_count)
+    step = max(1, int(chunk_size))
+    if total <= 0:
+        return []
+    return [list(range(start, min(total, start + step))) for start in range(0, total, step)]
+
+
+def compute_toc_chapter_split_groups(doc) -> List[Tuple[str, List[int]]]:
+    """Split document pages by top-level TOC/Bookmark entries into `(chapter_stem, page_indices)` tuples."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return []
+    total = doc.page_count
+    try:
+        raw_toc = doc.get_toc(simple=True) or []
+    except Exception:
+        raw_toc = []
+    if not raw_toc:
+        return []
+
+    min_level = min(int(row[0]) for row in raw_toc if len(row) >= 3)
+    starts: List[Tuple[int, str]] = []
+    seen_pages = set()
+    for row in raw_toc:
+        if len(row) < 3:
+            continue
+        lvl, title, p1 = int(row[0]), str(row[1] or "").strip(), int(row[2] or 1)
+        if lvl != min_level:
+            continue
+        p0 = max(0, min(total - 1, p1 - 1))
+        if p0 in seen_pages:
+            continue
+        seen_pages.add(p0)
+        starts.append((p0, title or f"Chapter_{len(starts) + 1}"))
+
+    if not starts:
+        return []
+    starts.sort(key=lambda item: item[0])
+
+    groups: List[Tuple[str, List[int]]] = []
+    if starts[0][0] > 0:
+        groups.append(("00_Cover", list(range(0, starts[0][0]))))
+
+    for i, (start_p, title) in enumerate(starts):
+        end_p = starts[i + 1][0] if i + 1 < len(starts) else total
+        if end_p > start_p:
+            prefix = f"{i + 1:02d}_{_sanitize_output_stem(title, fallback=f'Chapter_{i + 1}')}"
+            groups.append((prefix, list(range(start_p, end_p))))
+    return groups
+
+
+def split_pdf_to_directory(
+    doc,
+    groups: List[Tuple[str, List[int]]],
+    output_dir: str,
+    base_name: str = "split",
+) -> Tuple[bool, List[str], str]:
+    """Write each `(label, page_indices)` group in `groups` as a separate PDF file inside `output_dir`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, [], "No active document."
+    if not groups:
+        return False, [], "No valid page groups to split."
+
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+        written: List[str] = []
+        used_names = set()
+        safe_base = _sanitize_output_stem(base_name, fallback="split")
+
+        for idx, (label, page_indices) in enumerate(groups, start=1):
+            valid_pages = [int(p) for p in page_indices if 0 <= int(p) < doc.page_count]
+            if not valid_pages:
+                continue
+            stem = _sanitize_output_stem(label, fallback=f"{safe_base}_part_{idx:02d}")
+            fname = f"{stem}.pdf"
+            if fname.lower() in used_names:
+                fname = f"{stem}_{idx:02d}.pdf"
+            used_names.add(fname.lower())
+            out_path = os.path.join(output_dir, fname)
+
+            out_doc = fitz.open()
+            try:
+                for p_idx in valid_pages:
+                    out_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+                out_doc.save(out_path, garbage=3, deflate=True)
+            finally:
+                out_doc.close()
+            written.append(out_path)
+
+        return (len(written) > 0), written, ("" if written else "No output files created.")
+    except Exception as exc:
+        return False, [], str(exc)
+
+
+def extract_pages_to_pdf(
+    doc,
+    page_indices: List[int],
+    output_path: str,
+) -> Tuple[bool, str]:
+    """Extract specified 0-based `page_indices` into a single standalone PDF file at `output_path`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No active document."
+    valid_pages = [int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count]
+    if not valid_pages:
+        return False, "No valid pages selected for extraction."
+
+    out_doc = fitz.open()
+    try:
+        for p_idx in valid_pages:
+            out_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        out_doc.save(output_path, garbage=3, deflate=True)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        out_doc.close()
+
+
+def _resolve_paper_dimensions_pt(paper_size: str, orientation: str) -> Tuple[float, float]:
+    base_w, base_h = STANDARD_PAPER_SIZES_PT.get(paper_size, STANDARD_PAPER_SIZES_PT["A4"])
+    orient = (orientation or "portrait").strip().lower()
+    if orient == "landscape":
+        return (max(base_w, base_h), min(base_w, base_h))
+    return (min(base_w, base_h), max(base_w, base_h))
+
+
+def resize_pages_to_pdf(
+    doc,
+    output_path: str,
+    paper_size: str = "A4",
+    orientation: str = "auto",
+    page_indices: Optional[List[int]] = None,
+    margin_pt: float = 0.0,
+) -> Tuple[bool, int, str]:
+    """Fit source pages onto normalized standard paper size using vector-preserving `show_pdf_page()`."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return False, 0, "No active document."
+    targets = (
+        [int(p) for p in page_indices if 0 <= int(p) < doc.page_count]
+        if page_indices is not None
+        else list(range(doc.page_count))
+    )
+    if not targets:
+        return False, 0, "No valid pages selected."
+
+    pad = max(0.0, float(margin_pt))
+    orient_norm = (orientation or "auto").strip().lower()
+    out_doc = fitz.open()
+    try:
+        for p_idx in targets:
+            src_rect = doc.load_page(p_idx).rect
+            if orient_norm == "auto":
+                eff_orient = "landscape" if src_rect.width > src_rect.height else "portrait"
+            else:
+                eff_orient = orient_norm
+            pw, ph = _resolve_paper_dimensions_pt(paper_size, eff_orient)
+            out_page = out_doc.new_page(width=pw, height=ph)
+            inner = fitz.Rect(
+                min(pad, pw * 0.25),
+                min(pad, ph * 0.25),
+                max(pw - min(pad, pw * 0.25), pw * 0.5),
+                max(ph - min(pad, ph * 0.25), ph * 0.5),
+            )
+            out_page.show_pdf_page(inner, doc, p_idx, keep_proportion=True)
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        out_doc.save(output_path, garbage=3, deflate=True)
+        return True, len(targets), ""
+    except Exception as exc:
+        return False, 0, str(exc)
+    finally:
+        out_doc.close()
+
+
+def _nup_grid_dims(n_up: int, orientation: str) -> Tuple[int, int]:
+    """Return `(cols, rows)` grid layout for 2-up, 4-up, 6-up, or 9-up imposition."""
+    is_land = (orientation or "landscape").strip().lower() == "landscape"
+    if n_up == 2:
+        return (2, 1) if is_land else (1, 2)
+    if n_up == 4:
+        return (2, 2)
+    if n_up == 6:
+        return (3, 2) if is_land else (2, 3)
+    if n_up == 9:
+        return (3, 3)
+    return (2, 1)
+
+
+def impose_nup_to_pdf(
+    doc,
+    output_path: str,
+    n_up: int = 2,
+    paper_size: str = "A4",
+    orientation: str = "landscape",
+    margin_pt: float = 18.0,
+    gap_pt: float = 10.0,
+    draw_borders: bool = True,
+    page_indices: Optional[List[int]] = None,
+) -> Tuple[bool, int, str]:
+    """Arrange 2/4/6/9 source pages per output sheet while preserving vector sharpness."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return False, 0, "No active document."
+    targets = (
+        [int(p) for p in page_indices if 0 <= int(p) < doc.page_count]
+        if page_indices is not None
+        else list(range(doc.page_count))
+    )
+    if not targets:
+        return False, 0, "No valid pages selected."
+
+    n_val = int(n_up) if int(n_up) in (2, 4, 6, 9) else 2
+    cols, rows = _nup_grid_dims(n_val, orientation)
+    pw, ph = _resolve_paper_dimensions_pt(paper_size, orientation)
+    pad = max(0.0, min(float(margin_pt), min(pw, ph) * 0.2))
+    gap = max(0.0, min(float(gap_pt), min(pw, ph) * 0.1))
+
+    cell_w = max(10.0, (pw - 2.0 * pad - gap * (cols - 1)) / float(cols))
+    cell_h = max(10.0, (ph - 2.0 * pad - gap * (rows - 1)) / float(rows))
+    per_sheet = cols * rows
+
+    out_doc = fitz.open()
+    try:
+        sheet_count = 0
+        for start in range(0, len(targets), per_sheet):
+            batch = targets[start : start + per_sheet]
+            out_page = out_doc.new_page(width=pw, height=ph)
+            sheet_count += 1
+            for slot, src_idx in enumerate(batch):
+                r = slot // cols
+                c = slot % cols
+                x0 = pad + c * (cell_w + gap)
+                y0 = pad + r * (cell_h + gap)
+                cell_rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+                out_page.show_pdf_page(cell_rect, doc, src_idx, keep_proportion=True)
+                if draw_borders:
+                    out_page.draw_rect(cell_rect, color=(0.72, 0.72, 0.72), width=0.6)
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        out_doc.save(output_path, garbage=3, deflate=True)
+        return True, sheet_count, ""
+    except Exception as exc:
+        return False, 0, str(exc)
+    finally:
+        out_doc.close()
+
+
+def compute_booklet_page_pairs(page_count: int) -> List[Tuple[Optional[int], Optional[int]]]:
+    """Compute print-ready saddle-stitch booklet `(left_idx, right_idx)` pairs (padded to multiple of 4)."""
+    n = int(page_count)
+    if n <= 0:
+        return []
+    padded = ((n + 3) // 4) * 4
+
+    def _slot(idx: int) -> Optional[int]:
+        return idx if 0 <= idx < n else None
+
+    pairs: List[Tuple[Optional[int], Optional[int]]] = []
+    for sheet in range(padded // 4):
+        # Front side: [N - 2*sheet, 1 + 2*sheet]
+        front_left = _slot(padded - 1 - 2 * sheet)
+        front_right = _slot(2 * sheet)
+        pairs.append((front_left, front_right))
+        # Back side: [2 + 2*sheet, N - 1 - 2*sheet]
+        back_left = _slot(2 * sheet + 1)
+        back_right = _slot(padded - 2 - 2 * sheet)
+        pairs.append((back_left, back_right))
+    return pairs
+
+
+def impose_booklet_to_pdf(
+    doc,
+    output_path: str,
+    paper_size: str = "A4",
+    margin_pt: float = 12.0,
+    draw_borders: bool = False,
+) -> Tuple[bool, int, str]:
+    """Generate a print-ready saddle-stitch booklet PDF with automatic 4-page signature padding."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return False, 0, "No active document."
+
+    pairs = compute_booklet_page_pairs(doc.page_count)
+    pw, ph = _resolve_paper_dimensions_pt(paper_size, "landscape")
+    pad = max(0.0, min(float(margin_pt), min(pw, ph) * 0.15))
+    half_w = max(10.0, (pw - 2.0 * pad) / 2.0)
+    cell_h = max(10.0, ph - 2.0 * pad)
+
+    left_rect = fitz.Rect(pad, pad, pad + half_w, pad + cell_h)
+    right_rect = fitz.Rect(pad + half_w, pad, pad + 2.0 * half_w, pad + cell_h)
+
+    out_doc = fitz.open()
+    try:
+        for left_idx, right_idx in pairs:
+            out_page = out_doc.new_page(width=pw, height=ph)
+            if left_idx is not None:
+                out_page.show_pdf_page(left_rect, doc, left_idx, keep_proportion=True)
+            if right_idx is not None:
+                out_page.show_pdf_page(right_rect, doc, right_idx, keep_proportion=True)
+            if draw_borders:
+                out_page.draw_rect(left_rect, color=(0.72, 0.72, 0.72), width=0.5)
+                out_page.draw_rect(right_rect, color=(0.72, 0.72, 0.72), width=0.5)
+        parent_dir = os.path.dirname(os.path.abspath(output_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        out_doc.save(output_path, garbage=3, deflate=True)
+        return True, len(pairs), ""
+    except Exception as exc:
+        return False, 0, str(exc)
+    finally:
+        out_doc.close()
+
 def add_highlight_annotation(doc, page_index, rect_unzoomed, color=(1, 0.93, 0), is_visual=False, rotation=0.0):
     """Add highlight annotation."""
     if not doc or not (0 <= page_index < doc.page_count):
