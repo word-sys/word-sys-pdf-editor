@@ -914,6 +914,47 @@ class TestSidebarStickyNoteIntegration(unittest.TestCase):
         self.sidebar.custom_filter.changed(Gtk.FilterChange.DIFFERENT)
         self.assertEqual(self.sidebar.filter_model.get_n_items(), 0)
 
+    def test_sticky_note_button_blocked_in_edit_mode_and_enabled_in_view_mode(self):
+        """Toolbar Sticky Note toggle button is disabled and deactivated in Edit Mode, enabled in View Mode."""
+        from unittest.mock import patch
+        from gi.repository import Adw
+        from word_sys_pdf_editor.models import DocumentSession
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        app = Adw.Application(application_id="org.word_sys.test_sticky_note_edit_block")
+        with patch("word_sys_pdf_editor.i18n._save_settings"):
+            win = PdfEditorWindow(application=app)
+            win.font_scan_in_progress = False
+        doc = fitz.open()
+        doc.new_page(width=400, height=500)
+        sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+        try:
+            win.set_active_session(sess)
+
+            # In View Mode with an open doc, Sticky Note button is sensitive and can be toggled on
+            win.view_mode = True
+            win._update_ui_state()
+            self.assertTrue(win.view_sticky_note_btn.get_sensitive())
+            win.view_sticky_note_btn.set_active(True)
+            self.assertTrue(win.view_sticky_note_btn.get_active())
+            self.assertEqual(win.view_tool_mode, "add_sticky_note")
+
+            # Switching to Edit Mode blocks/disables Sticky Note button and resets any active toggle
+            win.view_mode = False
+            win._update_ui_state()
+            self.assertFalse(win.view_sticky_note_btn.get_sensitive())
+            self.assertFalse(win.view_sticky_note_btn.get_active())
+            self.assertIsNone(win.view_tool_mode)
+
+            # Attempting programmatic click/toggle in Edit Mode stays blocked
+            win.on_view_sticky_note_clicked()
+            self.assertFalse(win.view_sticky_note_btn.get_active())
+            self.assertIsNone(win.view_tool_mode)
+        finally:
+            win.doc = None
+            sess.close()
+            win.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

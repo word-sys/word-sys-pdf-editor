@@ -4729,8 +4729,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if hasattr(self, 'view_mode_secondary_toolbar') and self.view_mode_secondary_toolbar:
             self.view_mode_secondary_toolbar.set_visible(self.view_mode and has_doc)
-            if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn:
-                self.view_sticky_note_btn.set_sensitive(has_doc)
+        if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn:
+            can_sticky_note = bool(has_doc and self.view_mode)
+            if not can_sticky_note:
+                if self.view_sticky_note_btn.get_active():
+                    self.view_sticky_note_btn.set_active(False)
+                if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+                    self.view_tool_mode = None
+            self.view_sticky_note_btn.set_sensitive(can_sticky_note)
 
         if hasattr(self, 'form_builder_toolbar_box'):
             self.form_builder_toolbar_box.set_visible(form_builder_active)
@@ -19317,7 +19323,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._remove_highlight_at_region(target_rect, is_visual=is_visual)
 
     def on_view_sticky_note_toggled(self, button):
-        """Toggle sticky note placement mode in View Mode."""
+        """Toggle sticky note placement mode in View Mode (blocked in Edit Mode)."""
+        if not getattr(self, 'view_mode', False):
+            if button.get_active():
+                button.set_active(False)
+            if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+                self.view_tool_mode = None
+            return
         if button.get_active():
             self.view_tool_mode = "add_sticky_note"
             if hasattr(self, 'pdf_view'):
@@ -19329,7 +19341,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
 
     def on_view_sticky_note_clicked(self, button=None):
-        """Toggle sticky note placement mode when clicked."""
+        """Toggle sticky note placement mode when clicked (View Mode only)."""
+        if not getattr(self, 'view_mode', False):
+            if hasattr(self, 'view_sticky_note_btn') and isinstance(self.view_sticky_note_btn, Gtk.ToggleButton):
+                self.view_sticky_note_btn.set_active(False)
+            if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+                self.view_tool_mode = None
+            return
         if hasattr(self, 'view_sticky_note_btn') and isinstance(self.view_sticky_note_btn, Gtk.ToggleButton):
             self.view_sticky_note_btn.set_active(not self.view_sticky_note_btn.get_active())
         else:
