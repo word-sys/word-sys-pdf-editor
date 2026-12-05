@@ -250,7 +250,17 @@ def measure_text_width(
             import fitz
         from . import pdf_handler
         base_family = font_family or (text_obj.font_family_base if text_obj else "Liberation Sans")
-        font_to_embed = pdf_handler.find_specific_font_variant(base_family, is_bold, is_italic)
+        if pdf_handler.is_exact_system_font_installed(base_family):
+            font_to_embed = pdf_handler.find_specific_font_variant(base_family, is_bold, is_italic)
+        else:
+            font_to_embed = pdf_handler.find_style_matched_system_font(
+                base_family,
+                is_bold,
+                is_italic,
+                is_serif=bool(getattr(text_obj, 'is_serif', False)) if text_obj else False,
+                is_monospace=bool(getattr(text_obj, 'is_monospace', False)) if text_obj else False,
+                text=text_str,
+            ) or pdf_handler.find_specific_font_variant(base_family, is_bold, is_italic)
         if font_to_embed:
             try:
                 f = fitz.Font(fontfile=font_to_embed)

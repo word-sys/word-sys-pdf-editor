@@ -1143,20 +1143,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             pass
 
         try:
-            self.font_store.clear() 
-            if utils.FONT_FAMILY_LIST_SORTED:
-                for family_name in utils.FONT_FAMILY_LIST_SORTED:
-                    self.font_store.append([family_name, family_name])
-                if len(self.font_store) > 0:
-                    default_font = "Liberation Sans"
-                    if default_font in utils.FONT_FAMILY_LIST_SORTED:
-                        idx = utils.FONT_FAMILY_LIST_SORTED.index(default_font)
-                    else:
-                        idx = 0
-                    self.font_combo.set_active(idx)
+            self.font_store.clear()
+            embedded_families: List[str] = []
+            if self.doc is not None and not getattr(self.doc, "is_closed", False):
+                try:
+                    embedded_families = pdf_handler.get_reusable_embedded_font_families(
+                        self.doc,
+                        page_num=getattr(self, "current_page_index", 0),
+                    )
+                except Exception:
+                    embedded_families = []
+
+            sys_fonts = list(utils.FONT_FAMILY_LIST_SORTED or [])
+            sys_lower = {f.lower() for f in sys_fonts}
+            all_keys: List[str] = []
+
+            for emb_fam in embedded_families:
+                if emb_fam and emb_fam.lower() not in sys_lower:
+                    self.font_store.append([f"{emb_fam} (PDF)", emb_fam])
+                    all_keys.append(emb_fam)
+
+            for family_name in sys_fonts:
+                self.font_store.append([family_name, family_name])
+                all_keys.append(family_name)
+
+            if len(self.font_store) > 0:
+                default_font = "Liberation Sans"
+                if default_font in all_keys:
+                    idx = all_keys.index(default_font)
                 else:
-                    self.font_store.append([_("font_none_error"), ""])
-                    self.font_combo.set_active(0)
+                    idx = 0
+                self.font_combo.set_active(idx)
             else:
                 self.font_store.append([_("font_none"), ""])
                 self.font_combo.set_active(0)
@@ -1468,6 +1485,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if getattr(self, 'crop_mode_active', False):
             self.exit_crop_mode()
+        if getattr(self, '_font_combo_populated', False) is True and hasattr(self, '_populate_font_combo'):
+            self._populate_font_combo()
         if session.doc is not None:
             self.set_title(f"{constants.APP_NAME} - {session.display_title}")
             if hasattr(self, 'stack') and self.stack:
@@ -8705,7 +8724,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.rotate(math.radians(rot))
                 cr.translate(-cx, -cy)
             layout = PangoCairo.create_layout(cr)
-            font_family = f"{text_obj.font_family_base}, DejaVu Sans, FreeSans, sans-serif"
+            style_cls = pdf_handler.infer_font_style_class(
+                getattr(text_obj, 'font_family_base', ''),
+                is_serif=bool(getattr(text_obj, 'is_serif', False)),
+                is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
+            )
+            if style_cls == "serif":
+                font_family = f"{text_obj.font_family_base}, Liberation Serif, DejaVu Serif, serif"
+            elif style_cls == "monospace":
+                font_family = f"{text_obj.font_family_base}, Liberation Mono, DejaVu Sans Mono, monospace"
+            else:
+                font_family = f"{text_obj.font_family_base}, DejaVu Sans, FreeSans, sans-serif"
             font_desc = Pango.FontDescription.from_string(font_family)
             if text_obj.is_bold: font_desc.set_weight(Pango.Weight.BOLD)
             if text_obj.is_italic: font_desc.set_style(Pango.Style.ITALIC)

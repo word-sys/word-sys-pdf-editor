@@ -1231,14 +1231,407 @@ def get_tiled_page_renderer() -> TiledPageRenderer:
         _tiled_page_renderer = TiledPageRenderer()
     return _tiled_page_renderer
 
-def _get_font_args_for_pymupdf(text_obj):
-    """Get the font args for pymupdf."""
-    font_arg = {}
-    font_to_embed_path = find_specific_font_variant(
-        text_obj.font_family_base,
-        text_obj.is_bold,
-        text_obj.is_italic
+_embedded_pdf_fonts_cache: Dict[int, Dict[int, Dict[str, Any]]] = {}
+
+_SERIF_FAMILY_KEYWORDS: Tuple[str, ...] = (
+    "garamond",
+    "minion",
+    "palatino",
+    "baskerville",
+    "caslon",
+    "cambria",
+    "georgia",
+    "times",
+    "bookman",
+    "century",
+    "sabon",
+    "serif",
+    "roman",
+    "didot",
+    "bodoni",
+    "charter",
+    "bembo",
+    "janson",
+    "hoefler",
+    "goudy",
+    "antiqua",
+    "palladio",
+    "schoolbook",
+    "utopia",
+    "charis",
+    "gentium",
+    "crimson",
+    "merriweather",
+    "lora",
+    "playfair",
+    "pt serif",
+    "source serif",
+    "ibm plex serif",
+    "stix",
+    "cmr",
+    "cmbx",
+    "cmti",
+)
+
+_MONO_FAMILY_KEYWORDS: Tuple[str, ...] = (
+    "courier",
+    "consolas",
+    "monaco",
+    "menlo",
+    "inconsolata",
+    "mono",
+    "code",
+    "typewriter",
+    "fixed",
+    "cmtt",
+    "hack",
+    "jetbrains",
+)
+
+_REUSABLE_FONT_EXTS = frozenset({"ttf", "otf", "cff", "pfb", "pfa"})
+
+
+def infer_font_style_class(
+    family_name: str,
+    is_serif: bool = False,
+    is_monospace: bool = False,
+) -> str:
+    """Classify a font family into 'monospace', 'serif', or 'sans'."""
+    low = str(family_name or "").lower()
+    if is_monospace or any(kw in low for kw in _MONO_FAMILY_KEYWORDS):
+        return "monospace"
+    if "sans" in low:
+        return "sans"
+    if is_serif or any(kw in low for kw in _SERIF_FAMILY_KEYWORDS):
+        return "serif"
+    return "sans"
+
+
+def _normalize_embedded_font_key(name: str) -> str:
+    """Normalize a PDF or display font name by removing subset tags and style suffixes."""
+    s = str(name or "").strip()
+    if "+" in s and len(s.split("+", 1)[0]) == 6:
+        s = s.split("+", 1)[1]
+    s = re.sub(
+        r"[-,\s]*(BoldItalic|BoldOblique|Bold|Italic|Oblique|Regular|Roman|Book|Medium|Light|Semibold|Demi|MT|PS|Std|Pro)$",
+        "",
+        s,
+        flags=re.IGNORECASE,
     )
+    return re.sub(r"[^a-z0-9]+", "", s.lower())
+
+
+def embedded_font_covers_text(fitz_font, text: str) -> bool:
+    """Return True iff `fitz_font` has a valid non-zero glyph for every printable character in `text`."""
+    if fitz_font is None:
+        return False
+    chars = [ch for ch in str(text or "") if not ch.isspace() and ord(ch) >= 32]
+    if not chars:
+        return True
+    try:
+        for ch in chars:
+            if fitz_font.has_glyph(ord(ch)) <= 0:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _extract_embedded_font_entry(doc, xref: int, raw_name: str, ext: str) -> Optional[Dict[str, Any]]:
+    """Extract and validate a single embedded PDF font binary at `xref`, caching the result per `doc`."""
+    doc_id = id(doc)
+    doc_cache = _embedded_pdf_fonts_cache.setdefault(doc_id, {})
+    if xref in doc_cache:
+        return doc_cache[xref]
+
+    entry: Dict[str, Any] = {
+        "xref": int(xref),
+        "raw_name": str(raw_name or ""),
+        "clean_family": "",
+        "norm_key": "",
+        "is_bold": False,
+        "is_italic": False,
+        "ext": str(ext or "").lower(),
+        "buffer": None,
+        "fitz_font": None,
+        "reusable": False,
+    }
+
+    if int(xref) <= 0 or entry["ext"] not in _REUSABLE_FONT_EXTS:
+        doc_cache[xref] = entry
+        return entry
+
+    try:
+        extracted_name, extracted_ext, _ftype, content = doc.extract_font(int(xref))
+        eff_name = str(extracted_name or raw_name or "")
+        eff_ext = str(extracted_ext or ext or "").lower()
+        props = decompose_font_name(eff_name, 0)
+        entry["raw_name"] = eff_name
+        entry["clean_family"] = str(props.get("matched_family") or eff_name).strip()
+        entry["norm_key"] = _normalize_embedded_font_key(entry["clean_family"] or eff_name)
+        entry["is_bold"] = bool(props.get("is_bold", False))
+        entry["is_italic"] = bool(props.get("is_italic", False))
+        entry["ext"] = eff_ext
+
+        if content and len(content) >= 64 and eff_ext in _REUSABLE_FONT_EXTS:
+            f_obj = fitz.Font(fontbuffer=content)
+            # Strict cmap gate: subsetted PDF fonts without a valid cmap return 0 for all codepoints
+            probe_hits = sum(1 for c in "aeionrstAEIOU0123" if f_obj.has_glyph(ord(c)) > 0)
+            if probe_hits >= 3:
+                entry["buffer"] = bytes(content)
+                entry["fitz_font"] = f_obj
+                entry["reusable"] = True
+    except Exception:
+        pass
+
+    doc_cache[xref] = entry
+    return entry
+
+
+def release_embedded_fonts_cache(doc) -> None:
+    """Free cached embedded PDF font buffers associated with `doc`."""
+    if doc is not None:
+        _embedded_pdf_fonts_cache.pop(id(doc), None)
+
+
+def scan_reusable_embedded_fonts(
+    doc,
+    page_num: Optional[int] = None,
+    max_pages: int = 24,
+) -> List[Dict[str, Any]]:
+    """Discover reusable (valid-cmap) embedded fonts in `doc`, prioritizing `page_num`."""
+    if not doc or getattr(doc, "is_closed", False) or doc.page_count <= 0:
+        return []
+
+    pages_to_check: List[int] = []
+    if page_num is not None and 0 <= int(page_num) < doc.page_count:
+        pages_to_check.append(int(page_num))
+    limit = min(doc.page_count, max(1, int(max_pages)))
+    for p_idx in range(limit):
+        if p_idx not in pages_to_check:
+            pages_to_check.append(p_idx)
+
+    seen_xrefs = set()
+    reusable: List[Dict[str, Any]] = []
+    for p_idx in pages_to_check:
+        try:
+            page_fonts = doc.get_page_fonts(p_idx) or []
+        except Exception:
+            continue
+        for f_row in page_fonts:
+            if len(f_row) < 4:
+                continue
+            xref, ext, _ftype, raw_name = int(f_row[0]), str(f_row[1] or ""), str(f_row[2] or ""), str(f_row[3] or "")
+            if xref <= 0 or xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            entry = _extract_embedded_font_entry(doc, xref, raw_name, ext)
+            if entry and entry.get("reusable"):
+                reusable.append(entry)
+    return reusable
+
+
+def get_reusable_embedded_font_families(doc, page_num: Optional[int] = None) -> List[str]:
+    """Return sorted unique clean family names of reusable embedded fonts in `doc`."""
+    entries = scan_reusable_embedded_fonts(doc, page_num=page_num)
+    families: List[str] = []
+    seen = set()
+    for ent in entries:
+        fam = str(ent.get("clean_family") or "").strip()
+        key = fam.lower()
+        if fam and key not in seen:
+            families.append(fam)
+            seen.add(key)
+    families.sort(key=lambda s: s.lower())
+    return families
+
+
+def resolve_embedded_pdf_font_for_text(
+    doc,
+    family_name: str,
+    text: str,
+    *,
+    original_name: str = "",
+    is_bold: bool = False,
+    is_italic: bool = False,
+    page_num: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Find a reusable embedded font in `doc` matching the requested font AND covering every glyph of `text`."""
+    if not doc or getattr(doc, "is_closed", False):
+        return None
+    entries = scan_reusable_embedded_fonts(doc, page_num=page_num)
+    if not entries:
+        return None
+
+    target_fam_key = _normalize_embedded_font_key(family_name)
+    target_orig_raw = str(original_name or "").strip()
+    if "+" in target_orig_raw and len(target_orig_raw.split("+", 1)[0]) == 6:
+        target_orig_raw = target_orig_raw.split("+", 1)[1]
+    target_orig_low = target_orig_raw.lower()
+    target_orig_key = _normalize_embedded_font_key(target_orig_raw)
+
+    scored: List[Tuple[int, Dict[str, Any]]] = []
+    for ent in entries:
+        ent_raw = str(ent.get("raw_name") or "")
+        if "+" in ent_raw and len(ent_raw.split("+", 1)[0]) == 6:
+            ent_raw = ent_raw.split("+", 1)[1]
+        ent_key = ent.get("norm_key", "")
+        style_match = (bool(ent.get("is_bold")) == bool(is_bold)) and (bool(ent.get("is_italic")) == bool(is_italic))
+
+        score = 0
+        if target_orig_low and ent_raw.lower() == target_orig_low:
+            score = 100
+        elif target_fam_key and ent_key == target_fam_key:
+            score = 80 if style_match else 60
+        elif target_orig_key and ent_key == target_orig_key:
+            score = 70 if style_match else 50
+        elif target_fam_key and ent_key and (target_fam_key in ent_key or ent_key in target_fam_key):
+            score = 45 if style_match else 30
+
+        if score > 0:
+            scored.append((score, ent))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    for _sc, ent in scored:
+        f_obj = ent.get("fitz_font")
+        buf = ent.get("buffer")
+        if f_obj is not None and buf and embedded_font_covers_text(f_obj, text):
+            safe_id = re.sub(r"\W+", "", ent.get("clean_family") or "PdfFont")[:20] or "PdfFont"
+            internal_name = f"wsPdfEmb_{safe_id}_{ent['xref']}"
+            return {
+                "fontname": internal_name,
+                "fontbuffer": buf,
+                "fitz_font": f_obj,
+                "raw_name": ent.get("raw_name", ""),
+                "clean_family": ent.get("clean_family", ""),
+            }
+    return None
+
+
+def is_exact_system_font_installed(family_name: str) -> bool:
+    """Return True iff `family_name` (or standard Arial/Times/Courier alias) is actually installed in SYSTEM_FONTS."""
+    if not family_name:
+        return False
+    from . import utils as _utils
+
+    if not getattr(_utils, "SYSTEM_FONTS", None):
+        try:
+            _utils.load_persistent_font_cache()
+        except Exception:
+            pass
+    sys_fonts = getattr(_utils, "SYSTEM_FONTS", None) or {}
+    if not sys_fonts:
+        return False
+
+    norm = re.sub(r"\s+", "", str(family_name).strip()).lower()
+    if norm.startswith(("arial", "helvetica", "calibri", "times", "timesnewroman", "courier", "couriernew")):
+        return True
+    for k in sys_fonts:
+        if re.sub(r"\s+", "", str(k)).lower() == norm:
+            return True
+    return False
+
+
+def find_style_matched_system_font(
+    family_name: str,
+    is_bold: bool = False,
+    is_italic: bool = False,
+    *,
+    is_serif: bool = False,
+    is_monospace: bool = False,
+    text: str = "",
+) -> Optional[str]:
+    """Select an installed system font matching the serif/mono/sans class and Bold/Italic style of `family_name`."""
+    style_cls = infer_font_style_class(family_name, is_serif=is_serif, is_monospace=is_monospace)
+    low = str(family_name or "").lower()
+    candidates: List[str] = []
+
+    if "garamond" in low:
+        candidates.extend(["EB Garamond", "URW Bookman", "Nimbus Roman"])
+    elif "palatino" in low or "palladio" in low:
+        candidates.extend(["URW Palladio L", "P052", "TeX Gyre Pagella"])
+    elif "minion" in low or "baskerville" in low or "caslon" in low:
+        candidates.extend(["Liberation Serif", "Nimbus Roman"])
+
+    if style_cls == "serif":
+        candidates.extend(["Liberation Serif", "DejaVu Serif", "Noto Serif", "Nimbus Roman", "FreeSerif"])
+    elif style_cls == "monospace":
+        candidates.extend(["Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Nimbus Mono PS", "FreeMono"])
+    else:
+        candidates.extend(["Liberation Sans", "DejaVu Sans", "Noto Sans", "FreeSans"])
+
+    non_ascii = [ord(c) for c in str(text or "") if 127 < ord(c) < 0x10000]
+    fallback_path = None
+    seen = set()
+
+    for cand in candidates:
+        if not is_exact_system_font_installed(cand):
+            continue
+        p = find_specific_font_variant(cand, is_bold, is_italic)
+        if not p or not os.path.isfile(p) or p in seen:
+            continue
+        seen.add(p)
+        if fallback_path is None:
+            fallback_path = p
+        if not non_ascii:
+            return p
+        try:
+            f_test = fitz.Font(fontfile=p)
+            if all(f_test.has_glyph(cp) for cp in non_ascii):
+                return p
+        except Exception:
+            continue
+
+    return fallback_path
+
+
+def _get_font_args_for_pymupdf(text_obj, doc=None):
+    """Get the font args for PyMuPDF, preferring reusable embedded PDF fonts and style-matched system fallbacks."""
+    font_arg = {}
+
+    # 1. Reuse the exact embedded PDF font binary when valid & covering all glyphs in text_obj.text
+    if doc is not None and not getattr(doc, "is_closed", False):
+        emb = resolve_embedded_pdf_font_for_text(
+            doc,
+            family_name=getattr(text_obj, "font_family_base", ""),
+            text=getattr(text_obj, "text", ""),
+            original_name=getattr(text_obj, "font_family_original", ""),
+            is_bold=bool(getattr(text_obj, "is_bold", False)),
+            is_italic=bool(getattr(text_obj, "is_italic", False)),
+            page_num=getattr(text_obj, "page_number", None),
+        )
+        if emb is not None:
+            font_arg = {
+                "fontname": emb["fontname"],
+                "fontbuffer": emb["fontbuffer"],
+            }
+            print(f"DEBUG (FontHelper): Reusing embedded PDF font '{emb['raw_name']}' as '{emb['fontname']}'")
+            return font_arg, None
+
+    # 2. Exact installed system font, or style-matched serif/mono/sans substitute for uninstalled PDF fonts
+    font_to_embed_path = None
+    fam_base = getattr(text_obj, "font_family_base", "") or ""
+    if is_exact_system_font_installed(fam_base):
+        font_to_embed_path = find_specific_font_variant(
+            fam_base,
+            text_obj.is_bold,
+            text_obj.is_italic,
+        )
+    else:
+        font_to_embed_path = find_style_matched_system_font(
+            fam_base,
+            text_obj.is_bold,
+            text_obj.is_italic,
+            is_serif=bool(getattr(text_obj, "is_serif", False)),
+            is_monospace=bool(getattr(text_obj, "is_monospace", False)),
+            text=getattr(text_obj, "text", ""),
+        )
+        if not font_to_embed_path:
+            font_to_embed_path = find_specific_font_variant(
+                fam_base,
+                text_obj.is_bold,
+                text_obj.is_italic,
+            )
 
     if font_to_embed_path:
         try:
@@ -1246,12 +1639,24 @@ def _get_font_args_for_pymupdf(text_obj):
             non_ascii_chars = [c for c in text_obj.text if ord(c) > 127]
             missing = [c for c in non_ascii_chars if not test_f.has_glyph(ord(c))]
             if missing:
-                fb_path = find_specific_font_variant("DejaVu Sans", text_obj.is_bold, text_obj.is_italic)
-                if fb_path and fb_path != font_to_embed_path:
-                    fb_f = fitz.Font(fontfile=fb_path)
-                    if all(fb_f.has_glyph(ord(c)) for c in missing if ord(c) < 0x10000):
-                        font_to_embed_path = fb_path
-                        print(f"DEBUG (FontHelper): Fallback to DejaVu Sans for symbols: {missing}")
+                style_cls = infer_font_style_class(
+                    fam_base,
+                    is_serif=bool(getattr(text_obj, "is_serif", False)),
+                    is_monospace=bool(getattr(text_obj, "is_monospace", False)),
+                )
+                fb_family = (
+                    "DejaVu Serif"
+                    if style_cls == "serif"
+                    else ("DejaVu Sans Mono" if style_cls == "monospace" else "DejaVu Sans")
+                )
+                for cand_fb in (fb_family, "DejaVu Sans"):
+                    fb_path = find_specific_font_variant(cand_fb, text_obj.is_bold, text_obj.is_italic)
+                    if fb_path and fb_path != font_to_embed_path:
+                        fb_f = fitz.Font(fontfile=fb_path)
+                        if all(fb_f.has_glyph(ord(c)) for c in missing if ord(c) < 0x10000):
+                            font_to_embed_path = fb_path
+                            print(f"DEBUG (FontHelper): Fallback to {cand_fb} for symbols: {missing}")
+                            break
         except Exception as e:
             print(f"DEBUG (FontHelper): Glyph check warning: {e}")
 
@@ -5731,6 +6136,7 @@ def release_page_snapshots(doc):
     ocr_keys = [k for k in _page_pre_ocr_snapshots if k[0] == doc_id]
     for k in ocr_keys:
         _page_pre_ocr_snapshots.pop(k, None)
+    release_embedded_fonts_cache(doc)
     gc.collect(1)
 
 def _apply_single_object_to_page(doc, page, obj):
@@ -5739,7 +6145,7 @@ def _apply_single_object_to_page(doc, page, obj):
 
     if isinstance(obj, EditableText):
         if obj.text:
-            font_arg, error_msg = _get_font_args_for_pymupdf(obj)
+            font_arg, error_msg = _get_font_args_for_pymupdf(obj, doc=doc)
             if error_msg:
                 return False, error_msg
             lines = obj.text.split('\n')
@@ -5752,11 +6158,29 @@ def _apply_single_object_to_page(doc, page, obj):
             
             fontname = font_arg.get("fontname", "helv")
             fontfile = font_arg.get("fontfile", None)
+            fontbuffer = font_arg.get("fontbuffer", None)
             font_obj = None
-            try:
-                font_obj = fitz.Font(fontname=fontname, fontfile=fontfile)
-            except Exception:
-                pass
+            if fontbuffer is not None:
+                try:
+                    page.insert_font(fontname=fontname, fontbuffer=fontbuffer)
+                    font_obj = fitz.Font(fontbuffer=fontbuffer)
+                    font_arg = {"fontname": fontname}
+                except Exception as exc:
+                    print(f"Warning: embedded PDF font registration failed ({exc}); falling back to system font.")
+                    font_arg, error_msg = _get_font_args_for_pymupdf(obj, doc=None)
+                    if error_msg:
+                        return False, error_msg
+                    fontname = font_arg.get("fontname", "helv")
+                    fontfile = font_arg.get("fontfile", None)
+                    try:
+                        font_obj = fitz.Font(fontname=fontname, fontfile=fontfile)
+                    except Exception:
+                        pass
+            else:
+                try:
+                    font_obj = fitz.Font(fontname=fontname, fontfile=fontfile)
+                except Exception:
+                    pass
 
             cx = (obj.bbox[0] + obj.bbox[2]) / 2.0 if obj.bbox else obj.x
             cy = (obj.bbox[1] + obj.bbox[3]) / 2.0 if obj.bbox else obj.y

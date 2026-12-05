@@ -1981,6 +1981,99 @@ def test_multipage_rotate_page_change_undo_redo_and_save(tmp_path):
             win2.destroy()
 
 
+def test_embedded_pdf_font_reused_when_valid_cmap_covers_text():
+    """Reusable embedded PDF fonts with intact cmap are extracted and reused directly when baking text."""
+    ttf_path = pdf_handler.find_specific_font_variant("DejaVu Serif", False, False)
+    assert ttf_path and os.path.isfile(ttf_path)
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=500, height=500)
+        page.insert_text((50, 80), "Embedded Heading", fontsize=14, fontname="CustomBookSerif", fontfile=ttf_path)
+
+        families = pdf_handler.get_reusable_embedded_font_families(doc, page_num=0)
+        assert len(families) >= 1
+        emb_family = families[0]
+
+        new_txt = EditableText(
+            x=50.0,
+            y=130.0,
+            text="Running a C Application Using the Terminal",
+            font_size=12.0,
+            font_family=emb_family,
+            is_new=True,
+            page_number=0,
+        )
+        font_arg, err = pdf_handler._get_font_args_for_pymupdf(new_txt, doc=doc)
+        assert err is None
+        assert "fontbuffer" in font_arg
+        assert font_arg["fontname"].startswith("wsPdfEmb_")
+
+        ok, apply_err = pdf_handler._apply_single_object_to_page(doc, page, new_txt)
+        assert ok, apply_err
+        extracted = page.get_text()
+        assert "Running a C Application Using the Terminal" in extracted
+        assert "\x00" not in extracted
+    finally:
+        pdf_handler.release_embedded_fonts_cache(doc)
+        doc.close()
+
+
+def test_subsetted_cmap_stripped_embedded_font_uses_style_matched_serif_fallback():
+    """Subsetted PDF fonts without cmap never emit null/tofu glyphs and preserve serif typography."""
+    ttf_path = pdf_handler.find_specific_font_variant("DejaVu Serif", False, False)
+    assert ttf_path and os.path.isfile(ttf_path)
+
+    doc = fitz.open()
+    p0 = doc.new_page(width=500, height=500)
+    p0.insert_text((50, 80), "Hello Subset", fontsize=14, fontname="GaramondSubset", fontfile=ttf_path)
+    doc.subset_fonts()
+    subset_bytes = doc.tobytes()
+    doc.close()
+
+    sub_doc = fitz.open(stream=subset_bytes, filetype="pdf")
+    try:
+        # Cmap-stripped subset must be rejected as non-reusable so no \x00 tofu corruption occurs
+        assert pdf_handler.get_reusable_embedded_font_families(sub_doc, page_num=0) == []
+
+        edited = EditableText(
+            x=50.0,
+            y=140.0,
+            text="Running a C Application Using the Terminal on Mac OS X",
+            font_size=10.0,
+            font_family="A Garamond",
+            span_data={"font": "ABCDEF+AGaramond-Regular", "flags": 4, "bbox": (50, 130, 360, 145), "origin": (50, 142)},
+            page_number=0,
+        )
+        assert edited.is_serif is True
+        font_arg, err = pdf_handler._get_font_args_for_pymupdf(edited, doc=sub_doc)
+        assert err is None
+        assert "fontbuffer" not in font_arg
+        assert "fontfile" in font_arg
+        chosen_basename = os.path.basename(font_arg["fontfile"]).lower()
+        assert any(tok in chosen_basename for tok in ("serif", "garamond", "roman", "bookman", "palladio")), (
+            f"Expected style-matched serif fallback for 'A Garamond', got: {font_arg['fontfile']}"
+        )
+
+        ok, apply_err = pdf_handler._apply_single_object_to_page(sub_doc, sub_doc[0], edited)
+        assert ok, apply_err
+        out_txt = sub_doc[0].get_text()
+        assert "Terminal on Mac OS X" in out_txt
+        assert "\x00" not in out_txt
+    finally:
+        pdf_handler.release_embedded_fonts_cache(sub_doc)
+        sub_doc.close()
+
+
+def test_infer_font_style_class_handles_serif_mono_and_sans():
+    """Style inference accurately distinguishes serif, monospace, and sans-serif PDF font names."""
+    assert pdf_handler.infer_font_style_class("A Garamond") == "serif"
+    assert pdf_handler.infer_font_style_class("MinionPro-Regular") == "serif"
+    assert pdf_handler.infer_font_style_class("Consolas") == "monospace"
+    assert pdf_handler.infer_font_style_class("Liberation Sans") == "sans"
+
+
+
 
 
 
