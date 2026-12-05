@@ -253,7 +253,7 @@ def configure_memory_limits(is_eco_mode: bool):
 def invalidate_page_cache(doc=None, page_index=None):
     """Invalidate cached Cairo page surfaces and internal document page cache."""
     global _cairo_page_cache, _preview_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
-    if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False):
+    if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False) or getattr(doc, "_has_layer_overrides", False):
         invalidate_worker_doc_handles(doc=doc)
     if _page_rasterizer_pool is not None:
         if doc is None:
@@ -1587,7 +1587,7 @@ class WorkerDocHandlePool:
     def _resolve_eligible_filepath(doc, filepath: Optional[str] = None) -> Optional[Tuple[str, Tuple[int, int]]]:
         if doc is None or getattr(doc, "is_closed", False):
             return None
-        if getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False):
+        if getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False) or getattr(doc, "_has_layer_overrides", False):
             return None
         if getattr(doc, "_is_vault", False) or getattr(doc, "is_repaired", False):
             return None
@@ -7676,6 +7676,174 @@ def inspect_pdf_xref(doc, xref: int) -> Dict[str, Any]:
         }
     except Exception as exc:
         return {"xref": int(xref), "object_text": "", "is_stream": False, "stream_size": 0, "error": str(exc)}
+
+
+# ============================================================================
+# PDF Layers / Optional Content Groups (OCG)
+# ============================================================================
+
+def get_document_ocg_layers(doc) -> List[Dict[str, Any]]:
+    """Return ordered list of PDF Optional Content Groups (layers) with live visibility state.
+
+    Prefers MuPDF's `layer_ui_configs()` (which drives live rasterization and preserves layer
+    hierarchy depth and locked flags) and falls back to `get_ocgs()` for PDFs without `/Order`.
+    Snapshots initial default visibility on `doc._initial_ocg_states` for Reset to Default.
+    """
+    if not doc or getattr(doc, "is_closed", False):
+        return []
+
+    layers: List[Dict[str, Any]] = []
+    try:
+        ui_cfgs = doc.layer_ui_configs() or []
+    except Exception:
+        ui_cfgs = []
+
+    if ui_cfgs:
+        for cfg in ui_cfgs:
+            ltype = str(cfg.get("type") or "checkbox")
+            layers.append({
+                "id": int(cfg.get("number", 0)),
+                "mode": "ui",
+                "name": str(cfg.get("text") or f"Layer {int(cfg.get('number', 0)) + 1}"),
+                "depth": max(0, int(cfg.get("depth", 0))),
+                "type": ltype,
+                "on": bool(cfg.get("on", 1)),
+                "locked": bool(cfg.get("locked", 0)),
+            })
+    else:
+        try:
+            ocgs = doc.get_ocgs() or {}
+        except Exception:
+            ocgs = {}
+        for xref in sorted(ocgs.keys()):
+            info = ocgs[xref] or {}
+            layers.append({
+                "id": int(xref),
+                "mode": "ocg",
+                "name": str(info.get("name") or f"Layer {xref}"),
+                "depth": 0,
+                "type": "checkbox",
+                "on": bool(info.get("on", True)),
+                "locked": False,
+            })
+
+    if layers and not hasattr(doc, "_initial_ocg_states"):
+        try:
+            doc._initial_ocg_states = {
+                (item["mode"], item["id"]): bool(item["on"])
+                for item in layers
+                if item["type"] != "label"
+            }
+        except Exception:
+            pass
+
+    return layers
+
+
+def set_document_ocg_layer_visibility(
+    doc,
+    layer_id: int,
+    visible: bool,
+    mode: str = "ui",
+) -> bool:
+    """Toggle a single OCG layer's live visibility and invalidate render caches."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False
+    # Ensure initial snapshot exists before first mutation
+    if not hasattr(doc, "_initial_ocg_states"):
+        get_document_ocg_layers(doc)
+
+    try:
+        if mode == "ui":
+            # MuPDF action codes: 0 = ON, 1 = TOGGLE, 2 = OFF
+            doc.set_layer_ui_config(int(layer_id), action=(0 if visible else 2))
+        else:
+            ocgs = doc.get_ocgs() or {}
+            on_list = [int(x) for x, info in ocgs.items() if bool((info or {}).get("on", True))]
+            off_list = [int(x) for x, info in ocgs.items() if not bool((info or {}).get("on", True))]
+            lid = int(layer_id)
+            on_list = [x for x in on_list if x != lid]
+            off_list = [x for x in off_list if x != lid]
+            if visible:
+                on_list.append(lid)
+            else:
+                off_list.append(lid)
+            doc.set_layer(-1, on=on_list, off=off_list)
+        try:
+            doc._has_layer_overrides = True
+        except Exception:
+            pass
+        invalidate_page_cache(doc)
+        return True
+    except Exception as exc:
+        print(f"Warning: failed to update OCG layer {layer_id}: {exc}")
+        return False
+
+
+def set_all_document_ocg_layers(doc, visible: bool) -> int:
+    """Show or hide all unlocked OCG layers in `doc` and invalidate render caches."""
+    if not doc or getattr(doc, "is_closed", False):
+        return 0
+    layers = get_document_ocg_layers(doc)
+    if not layers:
+        return 0
+
+    toggled = 0
+    ui_items = [l for l in layers if l["mode"] == "ui" and l["type"] != "label" and not l["locked"]]
+    ocg_items = [l for l in layers if l["mode"] == "ocg" and not l["locked"]]
+
+    try:
+        for item in ui_items:
+            doc.set_layer_ui_config(item["id"], action=(0 if visible else 2))
+            toggled += 1
+        if ocg_items:
+            ids = [item["id"] for item in ocg_items]
+            if visible:
+                doc.set_layer(-1, on=ids, off=[])
+            else:
+                doc.set_layer(-1, on=[], off=ids)
+            toggled += len(ids)
+        if toggled > 0:
+            try:
+                doc._has_layer_overrides = True
+            except Exception:
+                pass
+            invalidate_page_cache(doc)
+    except Exception as exc:
+        print(f"Warning: failed batch OCG layer update: {exc}")
+    return toggled
+
+
+def reset_document_ocg_layers(doc) -> bool:
+    """Restore all OCG layers in `doc` back to their original default visibility."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False
+    initial = getattr(doc, "_initial_ocg_states", None)
+    if not isinstance(initial, dict) or not initial:
+        return False
+
+    try:
+        ocg_on: List[int] = []
+        ocg_off: List[int] = []
+        for (mode, lid), want_on in initial.items():
+            if mode == "ui":
+                doc.set_layer_ui_config(int(lid), action=(0 if want_on else 2))
+            else:
+                if want_on:
+                    ocg_on.append(int(lid))
+                else:
+                    ocg_off.append(int(lid))
+        if ocg_on or ocg_off:
+            doc.set_layer(-1, on=ocg_on, off=ocg_off)
+        try:
+            doc._has_layer_overrides = False
+        except Exception:
+            pass
+        invalidate_page_cache(doc)
+        return True
+    except Exception as exc:
+        print(f"Warning: failed to reset OCG layers: {exc}")
+        return False
 
 def add_highlight_annotation(doc, page_index, rect_unzoomed, color=(1, 0.93, 0), is_visual=False, rotation=0.0):
     """Add highlight annotation."""

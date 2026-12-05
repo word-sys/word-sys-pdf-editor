@@ -56,6 +56,7 @@ from .stamp_manager import (
 from .search_engine import DocumentSearchEngine, SearchMatch
 from .search_results_sidebar import SearchResultsSidebar
 from .toc_sidebar import TocSidebar
+from .layers_sidebar import LayersSidebar
 from .floating_palettes import PaletteDockManager
 from .split_view import SecondaryPdfViewport, normalize_split_orientation
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
@@ -735,7 +736,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     EDIT_OBJECTS_DEBOUNCE_MS = 150
     FAST_SCROLL_DPI_CAP = 72.0
     FAST_SCROLL_HUGE_PAGE_DPI_CAP = 50.0
-    LEFT_SIDEBAR_TABS = ("pages", "bookmarks", "search")
+    LEFT_SIDEBAR_TABS = ("pages", "bookmarks", "search", "layers")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -2919,6 +2920,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             ("pages", "view-grid-symbolic", _("sidebar_tab_pages")),
             ("bookmarks", "user-bookmarks-symbolic", _("sidebar_tab_bookmarks")),
             ("search", "system-search-symbolic", _("sidebar_tab_search")),
+            ("layers", "view-list-symbolic", _("sidebar_tab_layers")),
         )
         self._syncing_left_sidebar_tab = True
         try:
@@ -3021,6 +3023,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.left_sidebar_search_panel, "search", _("sidebar_tab_search")
         )
         search_stack_page.set_icon_name("system-search-symbolic")
+
+        # Panel 4: PDF Layers (Optional Content Groups / OCG)
+        self.left_sidebar_layers_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
+        self.layers_header_label = Gtk.Label(label=_("sidebar_tab_layers"), xalign=0.0)
+        self.layers_header_label.add_css_class('title-4')
+        self.left_sidebar_layers_panel.append(self.layers_header_label)
+
+        self.layers_panel_container = Adw.Bin(vexpand=True, hexpand=True)
+        self.left_sidebar_layers_panel.append(self.layers_panel_container)
+
+        self.set_layers_panel_widget(LayersSidebar(editor_window=self))
+
+        layers_stack_page = self.left_sidebar_stack.add_titled(
+            self.left_sidebar_layers_panel, "layers", _("sidebar_tab_layers")
+        )
+        layers_stack_page.set_icon_name("view-list-symbolic")
 
         self.left_sidebar_stack.set_visible_child_name("pages")
         self.left_sidebar_stack.connect("notify::visible-child-name", self._on_left_sidebar_stack_changed)
@@ -7738,6 +7756,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.set_split_view_enabled(False)
         if getattr(self, 'crop_mode_active', False):
             self.exit_crop_mode()
+        if getattr(self, 'layers_sidebar', None) is not None:
+            self.layers_sidebar.refresh(None)
         self.pdf_view.set_content_width(1)
         self.pdf_view.set_content_height(1)
         self.pdf_view.queue_draw()
@@ -23032,6 +23052,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hdr is not None:
             hdr.set_visible(widget is None)
 
+    def set_layers_panel_widget(self, widget):
+        """Mount a dedicated Layers (OCG) widget inside the unified left sidebar Layers tab."""
+        self.layers_sidebar = widget
+        container = getattr(self, "layers_panel_container", None)
+        if container is not None:
+            container.set_child(widget)
+        hdr = getattr(self, "layers_header_label", None)
+        if hdr is not None:
+            hdr.set_visible(widget is None)
+
     def _restore_session_search_state(self, session):
         """Restore per-session Finder bar visibility and query cleanly without leaking state across tabs."""
         if hasattr(self, "_search_debounce_source") and self._search_debounce_source:
@@ -23127,6 +23157,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             finder_btn = getattr(self, "sidebar_open_finder_btn", None)
             if finder_btn is not None:
                 finder_btn.set_sensitive(doc is not None)
+
+        # 3. PDF Layers (OCG) panel refresh
+        layers_widget = getattr(self, "layers_sidebar", None)
+        if layers_widget is not None and hasattr(layers_widget, "refresh"):
+            try:
+                layers_widget.refresh(sess)
+            except TypeError:
+                layers_widget.refresh()
 
     def apply_toc_edit(self, new_entries, description: Optional[str] = None, session=None) -> bool:
         """Apply a TOC edit through EditTocCommand for full Undo/Redo support and live sidebar refresh."""

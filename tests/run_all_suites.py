@@ -53,6 +53,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_floating_palettes.py",
         "test_reading_comfort_modes.py",
         "test_command_palette_and_regex.py",
+        "test_layers_ocg.py",
     ],
     "editing": [
         "test_text_editing_suite.py",
