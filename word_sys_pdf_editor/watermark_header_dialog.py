@@ -246,7 +246,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         self.wm_text_row = Adw.ActionRow()
         self.wm_text_row.set_title(_escape_markup(_("wm_text_label")))
         self.wm_text_entry = Gtk.Entry()
-        self.wm_text_entry.set_text("CONFIDENTIAL")
+        self.wm_text_entry.set_text(_("wm_default_text"))
         self.wm_text_entry.set_width_chars(24)
         self.wm_text_entry.set_valign(Gtk.Align.CENTER)
         self.wm_text_row.add_suffix(self.wm_text_entry)
@@ -541,7 +541,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             entry.set_width_chars(24)
             entry.set_valign(Gtk.Align.CENTER)
             if z_key == "bottom_center":
-                entry.set_text("Page {page} / {total}")
+                entry.set_text(_("hf_default_page_tpl"))
             row.add_suffix(entry)
             zones_group.add(row)
             self.zone_entries[z_key] = entry
@@ -676,7 +676,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         for e in self.zone_entries.values():
             e.set_text("")
         if preset == "page_numbers":
-            self.zone_entries["bottom_center"].set_text("Page {page} / {total}")
+            self.zone_entries["bottom_center"].set_text(_("hf_default_page_tpl"))
         elif preset == "bates":
             self.zone_entries["top_left"].set_text("{filename}")
             self.zone_entries["top_right"].set_text("{date}")

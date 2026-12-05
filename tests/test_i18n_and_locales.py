@@ -1135,4 +1135,94 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
             missing = sorted(used_keys - set(i18n._STRINGS[lang_code].keys()))
             self.assertEqual(missing, [], f"Code uses undefined keys in '{lang_code}': {missing}")
 
+    def test_exact_symmetry_placeholder_tokens_and_v1130_feature_coverage(self):
+        import re
+        from word_sys_pdf_editor import i18n
+
+        en = i18n._STRINGS["en"]
+        en_keys = set(en.keys())
+        ph_re = re.compile(r"\{[^{}]*\}")
+
+        required_v1130_keys = (
+            # Left Sidebar & Tabs
+            "menu_toggle_left_sidebar",
+            "sidebar_tab_pages",
+            "sidebar_tab_bookmarks",
+            "sidebar_tab_search",
+            "sidebar_tab_layers",
+            # Search Results & Regex
+            "search_regex_tip",
+            "search_invalid_regex",
+            # TOC / Bookmarks & Navigation History
+            "toc_auto_generate_btn",
+            "toc_link_inpage_btn",
+            "toc_delete_subtree",
+            "nav_back_tip",
+            "nav_forward_tip",
+            # Floating Palettes & Dock All
+            "palette_dock_all",
+            "palette_tools_title",
+            # Reading Modes, Spread & Split View
+            "reading_mode_night",
+            "reading_mode_sepia",
+            "reading_mode_high_contrast",
+            "page_layout_two_page",
+            "page_layout_book_cover",
+            "split_view_menu",
+            # Page Crop
+            "crop_page_menu",
+            "crop_auto_detect",
+            # Document Properties, Attachments & Xref Inspector
+            "props_menu_item",
+            "props_tab_attachments",
+            "props_tab_structure",
+            # Quick Command Palette
+            "palette_menu_item",
+            "palette_window_title",
+            # Layers (OCG)
+            "layers_show_all_tip",
+            "layers_hide_all_tip",
+            "layers_reset_tip",
+            "layers_empty_state",
+            # Split, Extract, Resize, N-Up & Booklet
+            "split_impose_menu",
+            "split_btn_to_folder",
+            "extract_btn_save",
+            "resize_btn_save",
+            "nup_btn_save",
+            "booklet_btn_save",
+            # Batch Watermarks, Headers/Footers & Bates
+            "wm_menu_item",
+            "wm_default_text",
+            "hf_default_page_tpl",
+            "bates_group_title",
+            # PDF Compare
+            "compare_menu_item",
+            "compare_mode_side_by_side",
+            "compare_mode_overlay",
+            "compare_export_report",
+        )
+
+        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru"):
+            table = i18n._STRINGS[lang_code]
+            extra = sorted(set(table.keys()) - en_keys)
+            missing = sorted(en_keys - set(table.keys()))
+            self.assertEqual(missing, [], f"Missing keys in '{lang_code}': {missing[:10]}")
+            self.assertEqual(extra, [], f"Orphan extra keys in '{lang_code}': {extra[:10]}")
+
+            for k in required_v1130_keys:
+                self.assertIn(k, table, f"Missing required v1.13.0 key '{k}' in '{lang_code}'")
+                self.assertTrue(isinstance(table[k], str) and len(table[k].strip()) > 0)
+
+            for k, en_val in en.items():
+                if not isinstance(en_val, str):
+                    continue
+                lv = table[k]
+                self.assertEqual(
+                    sorted(ph_re.findall(en_val)),
+                    sorted(ph_re.findall(lv)),
+                    f"Exact placeholder mismatch for '{k}' in '{lang_code}': {en_val!r} vs {lv!r}",
+                )
+
+
 
