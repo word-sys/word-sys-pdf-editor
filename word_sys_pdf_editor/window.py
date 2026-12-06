@@ -554,7 +554,18 @@ class StickyNotePopover(Gtk.Popover):
             if hasattr(self.editor_window, 'annotations_sidebar'):
                 self.editor_window.annotations_sidebar.refresh()
         if self.on_close_callback:
-            self.on_close_callback()
+            cb = self.on_close_callback
+            self.on_close_callback = None
+            cb()
+        self.editor_window = None
+        def _unparent_later(pop=self):
+            try:
+                if pop.get_parent() is not None:
+                    pop.unparent()
+            except Exception:
+                pass
+            return False
+        GLib.idle_add(_unparent_later)
 
 
 class RedactionInspectorPopover(Gtk.Popover):
@@ -724,7 +735,18 @@ class RedactionInspectorPopover(Gtk.Popover):
                 if hasattr(self.editor_window, "annotations_sidebar"):
                     self.editor_window.annotations_sidebar.refresh()
         if self.on_close_callback:
-            self.on_close_callback()
+            cb = self.on_close_callback
+            self.on_close_callback = None
+            cb()
+        self.editor_window = None
+        def _unparent_later(pop=self):
+            try:
+                if pop.get_parent() is not None:
+                    pop.unparent()
+            except Exception:
+                pass
+            return False
+        GLib.idle_add(_unparent_later)
 
 
 class PdfEditorWindow(Adw.ApplicationWindow):
@@ -1037,7 +1059,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         utils.scan_system_fonts_async(callback_on_done=_on_font_scan_complete_weak)
 
     def _on_window_destroyed(self, *_args):
-        """Cancel pending timers and file monitors when the window is destroyed."""
+        """Cancel pending timers, background pipelines, singleton subscriptions, and file monitors on destroy."""
         self._is_closing = True
         self._is_closed = True
         PdfEditorWindow._cancel_edit_objects_debounce(self)
@@ -1046,7 +1068,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_scroll_anim_id",
             "_tab_hover_switch_timer_id",
             "_search_debounce_source",
-            "_zoom_settle_timer_id",
+            "_zoom_debounce_timer",
+            "_synctex_pulse_timer_id",
             "_left_sidebar_width_save_timer_id",
         ):
             tid = getattr(self, timer_attr, None)
@@ -1056,6 +1079,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 except Exception:
                     pass
                 setattr(self, timer_attr, None)
+        self._cancel_active_ocr_pipeline_for_doc(None)
+        thumb_gen = getattr(self, "_thumb_generation_id", None)
+        if thumb_gen is not None:
+            try:
+                pdf_handler.cancel_generation_thumbnails(thumb_gen)
+            except Exception:
+                pass
+        for unsub_attr in (
+            "_unsub_hamburger_settings",
+            "_unsub_toolbar_order",
+            "_unsub_toolbar_vis",
+            "_unsub_palette_dock_mgr",
+        ):
+            unsub = getattr(self, unsub_attr, None)
+            if callable(unsub):
+                try:
+                    unsub()
+                except Exception:
+                    pass
+            setattr(self, unsub_attr, None)
         if hasattr(self, "search_engine") and self.search_engine is not None:
             try:
                 self.search_engine.cancel_async_search()
@@ -1064,6 +1107,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, "search_results_sidebar", None) is not None and hasattr(self.search_results_sidebar, "cleanup"):
             try:
                 self.search_results_sidebar.cleanup()
+            except Exception:
+                pass
+        if getattr(self, "annotations_sidebar", None) is not None and hasattr(self.annotations_sidebar, "clear"):
+            try:
+                self.annotations_sidebar.clear()
             except Exception:
                 pass
         if getattr(self, "palette_dock_manager", None) is not None:
@@ -1847,6 +1895,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, '_attach_file_monitor_for_session'):
                 self._attach_file_monitor_for_session(session)
 
+    def _cancel_active_ocr_pipeline_for_doc(self, target_doc=None):
+        """Cancel any active streaming OCR pipeline matching target_doc (or unconditionally if None)."""
+        pipeline = getattr(self, "_active_ocr_pipeline", None)
+        if pipeline is None:
+            return
+        if target_doc is not None and getattr(pipeline, "doc", None) is not target_doc:
+            return
+        try:
+            pipeline.cancel()
+        except Exception:
+            pass
+        self._active_ocr_pipeline = None
+        self._active_streaming_ocr_cmd = None
+        self._ocr_cancel_requested = True
+
     def remove_session(self, session_or_id):
         """Remove a session from the session pool, close its tab, and cleanly close it."""
         target_session = None
@@ -1857,6 +1920,27 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if not target_session or target_session not in self.sessions:
             return
+
+        was_active = (self._active_session == target_session)
+        target_doc = getattr(target_session, "doc", None)
+        target_sid = getattr(target_session, "session_id", None)
+
+        self._cancel_active_ocr_pipeline_for_doc(target_doc)
+        if was_active:
+            thumb_gen = getattr(self, "_thumb_generation_id", None)
+            if thumb_gen is not None:
+                self._thumb_generation_id = thumb_gen + 1
+                try:
+                    pdf_handler.cancel_generation_thumbnails(thumb_gen)
+                except Exception:
+                    pass
+            if hasattr(self, "clear_synctex_highlight_pulse"):
+                self.clear_synctex_highlight_pulse()
+            if getattr(self, "annotations_sidebar", None) is not None and hasattr(self.annotations_sidebar, "clear"):
+                self.annotations_sidebar.clear()
+
+        if getattr(self, "toc_sidebar", None) is not None and hasattr(self.toc_sidebar, "forget_session"):
+            self.toc_sidebar.forget_session(target_sid)
 
         self.sessions.remove(target_session)
 
@@ -1873,7 +1957,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
-        target_session.close()
+        target_session.close(release_ui_refs=True)
         gc.collect(1)
 
         if getattr(self, '_is_closing', False):
@@ -2120,6 +2204,87 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def undo_manager(self, val):
         if self._active_session:
             self._active_session.undo_manager = val
+
+    @property
+    def _cached_page_links(self):
+        if self._active_session is not None:
+            return self._active_session.cached_page_links
+        cache = self.__dict__.get("_fallback_cached_page_links")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fallback_cached_page_links"] = cache
+        return cache
+
+    @_cached_page_links.setter
+    def _cached_page_links(self, val):
+        if self._active_session is not None:
+            self._active_session.cached_page_links = val if isinstance(val, dict) else {}
+        else:
+            self.__dict__["_fallback_cached_page_links"] = val if isinstance(val, dict) else {}
+
+    @property
+    def _cached_named_dests(self):
+        if self._active_session is not None:
+            return self._active_session.cached_named_dests
+        cache = self.__dict__.get("_fallback_cached_named_dests")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fallback_cached_named_dests"] = cache
+        return cache
+
+    @_cached_named_dests.setter
+    def _cached_named_dests(self, val):
+        if self._active_session is not None:
+            self._active_session.cached_named_dests = val if isinstance(val, dict) else {}
+        else:
+            self.__dict__["_fallback_cached_named_dests"] = val if isinstance(val, dict) else {}
+
+    @property
+    def _cached_inpage_toc_links(self):
+        if self._active_session is not None:
+            return self._active_session.cached_inpage_toc_links
+        cache = self.__dict__.get("_fallback_cached_inpage_toc_links")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fallback_cached_inpage_toc_links"] = cache
+        return cache
+
+    @_cached_inpage_toc_links.setter
+    def _cached_inpage_toc_links(self, val):
+        if self._active_session is not None:
+            self._active_session.cached_inpage_toc_links = val if isinstance(val, dict) else {}
+        else:
+            self.__dict__["_fallback_cached_inpage_toc_links"] = val if isinstance(val, dict) else {}
+
+    @property
+    def _spatial_indices(self):
+        if self._active_session is not None:
+            return self._active_session.spatial_indices
+        cache = self.__dict__.get("_fallback_spatial_indices")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fallback_spatial_indices"] = cache
+        return cache
+
+    @_spatial_indices.setter
+    def _spatial_indices(self, val):
+        if self._active_session is not None:
+            self._active_session.spatial_indices = val if isinstance(val, dict) else {}
+        else:
+            self.__dict__["_fallback_spatial_indices"] = val if isinstance(val, dict) else {}
+
+    @property
+    def _doc_page_sizes_cache(self):
+        if self._active_session is not None:
+            return self._active_session.doc_page_sizes_cache
+        return self.__dict__.get("_fallback_doc_page_sizes_cache", None)
+
+    @_doc_page_sizes_cache.setter
+    def _doc_page_sizes_cache(self, val):
+        if self._active_session is not None:
+            self._active_session.doc_page_sizes_cache = val
+        else:
+            self.__dict__["_fallback_doc_page_sizes_cache"] = val
 
     @property
     def pages_model(self):
@@ -4515,6 +4680,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_open_compress=lambda: self.on_compress_document(None, None) if hasattr(self, "on_compress_document") else None,
         )
         self._properties_dialog = dlg
+        dlg.connect("destroy", lambda _d: setattr(self, "_properties_dialog", None) if getattr(self, "_properties_dialog", None) is _d else None)
         if present:
             dlg.present()
         return dlg
@@ -4530,6 +4696,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 pass
         dlg = QuickCommandPalette(editor_window=self)
         self._command_palette_dialog = dlg
+        dlg.connect("destroy", lambda _d: setattr(self, "_command_palette_dialog", None) if getattr(self, "_command_palette_dialog", None) is _d else None)
         if present:
             dlg.present()
         return dlg
@@ -4551,6 +4718,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             file_path=self._get_active_file_path(),
         )
         self._split_impose_dialog = dlg
+        dlg.connect("destroy", lambda _d: setattr(self, "_split_impose_dialog", None) if getattr(self, "_split_impose_dialog", None) is _d else None)
         if present:
             dlg.present()
         return dlg
@@ -4574,6 +4742,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             file_path=self._get_active_file_path(),
         )
         self._watermark_header_dialog = dlg
+        dlg.connect("destroy", lambda _d: setattr(self, "_watermark_header_dialog", None) if getattr(self, "_watermark_header_dialog", None) is _d else None)
         if present:
             dlg.present()
         return dlg
@@ -4595,6 +4764,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             doc_a_path=self._get_active_file_path(),
         )
         self._pdf_compare_dialog = dlg
+        dlg.connect("destroy", lambda _d: setattr(self, "_pdf_compare_dialog", None) if getattr(self, "_pdf_compare_dialog", None) is _d else None)
         if present:
             dlg.present()
         return dlg
@@ -7853,6 +8023,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Close document."""
         PdfEditorWindow._cancel_edit_objects_debounce(self)
         self._page_objects_pending_extraction = None
+        self._cancel_active_ocr_pipeline_for_doc(getattr(self._active_session, "doc", None) if getattr(self, "_active_session", None) else None)
+        thumb_gen = getattr(self, "_thumb_generation_id", None)
+        if thumb_gen is not None:
+            self._thumb_generation_id = thumb_gen + 1
+            try:
+                pdf_handler.cancel_generation_thumbnails(thumb_gen)
+            except Exception:
+                pass
         if hasattr(self, '_active_session') and self._active_session:
             if self._active_session.undo_manager:
                 self._active_session.undo_manager.clear()
@@ -7875,6 +8053,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'search_engine') and self.search_engine:
             self.search_engine.cancel_async_search()
             self.search_engine.clear()
+        if getattr(self, 'search_results_sidebar', None) is not None:
+            if hasattr(self.search_results_sidebar, 'cleanup'):
+                self.search_results_sidebar.cleanup()
+            if hasattr(self.search_results_sidebar, 'refresh'):
+                self.search_results_sidebar.refresh(None)
+        if getattr(self, 'toc_sidebar', None) is not None and hasattr(self.toc_sidebar, 'refresh'):
+            self.toc_sidebar.refresh(None)
+        if getattr(self, 'annotations_sidebar', None) is not None and hasattr(self.annotations_sidebar, 'clear'):
+            self.annotations_sidebar.clear()
         self.hide_text_editor()
         self._clear_form_field_overlays()
         self._page_objects_cache.clear()
@@ -8078,7 +8265,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 except Exception as e:
                     print(f"Warning caching thumbnail on save: {e}")
 
-                self.load_document(save_path, target_page=page_to_restore, in_new_tab=False)
+                self.load_document(save_path, target_page=page_to_restore, in_new_tab=False, force_reload=True)
                 self.status_label.set_text(_("saved").format(os.path.basename(save_path)))
             else:
                 show_error_dialog(self, _("err_pdf_save", error_msg))
@@ -13662,7 +13849,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         def _on_saved(saved_path: str):
             self._compress_dialog = None
             if saved_path and os.path.exists(saved_path):
-                GLib.idle_add(self.load_document, saved_path)
+                GLib.idle_add(lambda p=saved_path: (self.load_document(p, force_reload=True), False)[1])
 
         self._compress_dialog = CompressionDialog(
             parent_window=self,
@@ -13671,10 +13858,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_saved_callback=_on_saved,
         )
         self._compress_dialog.connect("close-request", self._on_compress_dialog_closed)
+        self._compress_dialog.connect("destroy", self._on_compress_dialog_closed)
         self._compress_dialog.present()
 
-    def _on_compress_dialog_closed(self, dialog):
-        self._compress_dialog = None
+    def _on_compress_dialog_closed(self, dialog=None):
+        if dialog is None or getattr(self, "_compress_dialog", None) is dialog:
+            self._compress_dialog = None
         return False
 
     def on_protect_document_clicked(self, _action=None, _param=None):
@@ -13690,10 +13879,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_protect_callback=self._execute_protect_from_dialog
         )
         self._protect_dialog.connect("close-request", self._on_protect_dialog_closed)
+        self._protect_dialog.connect("destroy", self._on_protect_dialog_closed)
         self._protect_dialog.present()
 
-    def _on_protect_dialog_closed(self, dialog):
-        self._protect_dialog = None
+    def _on_protect_dialog_closed(self, dialog=None):
+        if dialog is None or getattr(self, "_protect_dialog", None) is dialog:
+            self._protect_dialog = None
         return False
 
     def _execute_protect_from_dialog(self, mode: str, settings: Dict[str, Any]):
@@ -13743,14 +13934,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_draw_canvas_requested=self._on_draw_signature_on_canvas_requested,
         )
         self._digital_sig_dialog.connect("close-request", self._on_digital_sig_dialog_closed)
+        self._digital_sig_dialog.connect("destroy", self._on_digital_sig_dialog_closed)
         self._digital_sig_dialog.present()
 
     def _on_draw_signature_on_canvas_requested(self):
         """Switch to interactive signature canvas placement tool."""
         self.on_tool_selected(None, "place_signature")
 
-    def _on_digital_sig_dialog_closed(self, dialog):
-        self._digital_sig_dialog = None
+    def _on_digital_sig_dialog_closed(self, dialog=None):
+        if dialog is None or getattr(self, "_digital_sig_dialog", None) is dialog:
+            self._digital_sig_dialog = None
         return False
 
     def on_inspect_digital_signatures(self, _action=None, _param=None):
@@ -14494,10 +14687,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_confirm_callback=self._execute_sanitize_from_dialog,
         )
         self._sanitize_dialog.connect("close-request", self._on_sanitize_dialog_closed)
+        self._sanitize_dialog.connect("destroy", self._on_sanitize_dialog_closed)
         self._sanitize_dialog.present()
 
-    def _on_sanitize_dialog_closed(self, dialog):
-        self._sanitize_dialog = None
+    def _on_sanitize_dialog_closed(self, dialog=None):
+        if dialog is None or getattr(self, "_sanitize_dialog", None) is dialog:
+            self._sanitize_dialog = None
         return False
 
     def on_ocr_document(self, _action=None, _param=None):
@@ -15615,6 +15810,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         rect.height = 1
         popover.set_pointing_to(rect)
         self._thumb_context_popover = popover
+        def _on_thumb_popover_closed(pop):
+            if getattr(self, "_thumb_context_popover", None) is pop:
+                self._thumb_context_popover = None
+            pop._menu_buttons = None
+            pop._copy_to_tab_buttons = None
+            def _unparent_thumb(p=pop):
+                try:
+                    if p.get_parent() is not None:
+                        p.unparent()
+                except Exception:
+                    pass
+                return False
+            GLib.idle_add(_unparent_thumb)
+        popover.connect("closed", _on_thumb_popover_closed)
         if (
             parent_widget is not None
             and hasattr(parent_widget, "get_root")
@@ -18082,6 +18291,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         anchor = getattr(self, 'calibrate_dialog_btn', self.pdf_view)
         dialog.set_parent(anchor)
+        def _on_calib_popover_closed(pop):
+            def _unparent_calib(p=pop):
+                try:
+                    if p.get_parent() is not None:
+                        p.unparent()
+                except Exception:
+                    pass
+                return False
+            GLib.idle_add(_unparent_calib)
+        dialog.connect("closed", _on_calib_popover_closed)
         dialog.popup()
 
     def on_drag_begin(self, gesture, start_x, start_y):
@@ -24597,6 +24816,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.status_label.set_text(_("status_pdf_auto_reloaded").format(os.path.basename(filepath)))
             self._update_ui_state()
         else:
+            if hasattr(session, "clear_doc_caches"):
+                session.clear_doc_caches()
             self._update_tab_title(session)
             self._load_thumbnails(session)
 
