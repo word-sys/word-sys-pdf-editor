@@ -48,6 +48,11 @@ def verify_stamp_password(password: str, stored_hash: Optional[str]) -> bool:
         return False
 
 
+MAX_IMPORT_STAMP_DIMENSION = 1024
+STAMP_PREVIEW_MAX_WIDTH = 180
+STAMP_PREVIEW_MAX_HEIGHT = 72
+
+
 class CustomStamp:
     """Data model representing a rubber stamp or custom image stamp."""
 
@@ -69,7 +74,7 @@ class CustomStamp:
         self.name = name
         self.category = category
         self.image_path = image_path
-        self.image_bytes = image_bytes or b""
+        self._image_bytes: Optional[bytes] = bytes(image_bytes) if image_bytes else None
         self.default_width = float(default_width)
         self.default_height = float(default_height)
         self.created_at = created_at or datetime.now().isoformat()
@@ -77,6 +82,39 @@ class CustomStamp:
         self.is_password_protected = is_password_protected
         self.password_hash = password_hash
         self._pixbuf = None
+        self._preview_texture = None
+
+    @property
+    def image_bytes(self) -> bytes:
+        """Lazily load raw PNG bytes from disk on first access."""
+        if self._image_bytes is not None:
+            return self._image_bytes
+        if self.image_path and os.path.isfile(self.image_path):
+            try:
+                with open(self.image_path, "rb") as f:
+                    self._image_bytes = f.read()
+                return self._image_bytes
+            except Exception as e:
+                print(f"Warning loading stamp {self.id}: {e}")
+        return b""
+
+    @image_bytes.setter
+    def image_bytes(self, value: Optional[bytes]) -> None:
+        self._image_bytes = bytes(value) if value else None
+        self._pixbuf = None
+        self._preview_texture = None
+
+    def release_image_bytes(self) -> None:
+        """Release cached raw PNG bytes and full-resolution pixbuf when backed by a disk file."""
+        if self.image_path and os.path.isfile(self.image_path):
+            self._image_bytes = None
+            self._pixbuf = None
+
+    def has_image(self) -> bool:
+        """Return True if stamp image data is present in memory or on disk without reading the file."""
+        if self._image_bytes:
+            return True
+        return bool(self.image_path and os.path.isfile(self.image_path))
 
     def to_dict(self) -> dict:
         return {
@@ -96,20 +134,13 @@ class CustomStamp:
     def from_dict(cls, data: dict, stamps_dir: Path) -> "CustomStamp":
         filename = data.get("image_filename") or f"{data['id']}.png"
         img_path = stamps_dir / filename
-        img_bytes = b""
-        if img_path.exists():
-            try:
-                with open(img_path, "rb") as f:
-                    img_bytes = f.read()
-            except Exception as e:
-                print(f"Warning loading stamp {data.get('id')}: {e}")
 
         return cls(
             stamp_id=data["id"],
             name=data.get("name", "Stamp"),
             category=data.get("category", "Standard"),
             image_path=str(img_path),
-            image_bytes=img_bytes,
+            image_bytes=None,
             default_width=data.get("default_width", 160.0),
             default_height=data.get("default_height", 60.0),
             created_at=data.get("created_at"),
@@ -122,10 +153,10 @@ class CustomStamp:
         """Get or load GdkPixbuf for thumbnail rendering."""
         if self._pixbuf:
             return self._pixbuf
-        if self.image_bytes:
+        if self._image_bytes:
             try:
                 loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-                loader.write(self.image_bytes)
+                loader.write(self._image_bytes)
                 loader.close()
                 self._pixbuf = loader.get_pixbuf()
                 return self._pixbuf
@@ -140,11 +171,39 @@ class CustomStamp:
         return None
 
     def get_paintable(self) -> Optional[Gdk.Paintable]:
-        """Convert pixbuf to GTK4 paintable for Gtk.Picture."""
-        pixbuf = self.get_pixbuf()
-        if pixbuf:
+        """Return a cached, scaled preview Gdk.Texture for Gtk.Picture without decoding full-res PNGs."""
+        if self._preview_texture is not None:
+            return self._preview_texture
+        preview_pb = None
+        if self.image_path and os.path.isfile(self.image_path):
             try:
-                return Gdk.Texture.new_for_pixbuf(pixbuf)
+                preview_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    self.image_path,
+                    STAMP_PREVIEW_MAX_WIDTH,
+                    STAMP_PREVIEW_MAX_HEIGHT,
+                    True,
+                )
+            except Exception:
+                preview_pb = None
+        if preview_pb is None:
+            raw_pb = self.get_pixbuf()
+            if raw_pb is not None:
+                pw = raw_pb.get_width()
+                ph = raw_pb.get_height()
+                if pw > STAMP_PREVIEW_MAX_WIDTH or ph > STAMP_PREVIEW_MAX_HEIGHT:
+                    scale = min(
+                        float(STAMP_PREVIEW_MAX_WIDTH) / float(max(1, pw)),
+                        float(STAMP_PREVIEW_MAX_HEIGHT) / float(max(1, ph)),
+                    )
+                    nw = max(1, int(round(pw * scale)))
+                    nh = max(1, int(round(ph * scale)))
+                    preview_pb = raw_pb.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR) or raw_pb
+                else:
+                    preview_pb = raw_pb
+        if preview_pb is not None:
+            try:
+                self._preview_texture = Gdk.Texture.new_for_pixbuf(preview_pb)
+                return self._preview_texture
             except Exception as e:
                 print(f"Error creating texture for stamp: {e}")
         return None
@@ -245,8 +304,11 @@ def generate_cairo_stamp_png(
     cr.show_text(text)
 
     buf = io.BytesIO()
-    surface.write_to_png(buf)
-    return buf.getvalue()
+    try:
+        surface.write_to_png(buf)
+        return buf.getvalue()
+    finally:
+        surface.finish()
 
 
 class StampLibrary:
@@ -270,7 +332,7 @@ class StampLibrary:
                     self.active_stamp_id = data.get("active_stamp_id")
                     for stamp_dict in data.get("stamps", []):
                         stamp = CustomStamp.from_dict(stamp_dict, self.storage_dir)
-                        if stamp.image_bytes:
+                        if stamp.has_image():
                             self.stamps.append(stamp)
             except Exception as e:
                 print(f"Warning reading stamp manifest: {e}")
@@ -323,7 +385,7 @@ class StampLibrary:
                 name=name,
                 category=category,
                 image_path=str(img_path),
-                image_bytes=img_bytes,
+                image_bytes=None if img_path.is_file() else img_bytes,
                 default_width=width,
                 default_height=height,
                 is_builtin=True,
@@ -350,6 +412,15 @@ class StampLibrary:
             orig_w = pixbuf.get_width()
             orig_h = pixbuf.get_height()
 
+            # Downscale oversized imports to cap on-disk & in-memory stamp footprint
+            if max(orig_w, orig_h) > MAX_IMPORT_STAMP_DIMENSION and orig_w > 0 and orig_h > 0:
+                scale = float(MAX_IMPORT_STAMP_DIMENSION) / float(max(orig_w, orig_h))
+                new_w = max(1, int(round(orig_w * scale)))
+                new_h = max(1, int(round(orig_h * scale)))
+                scaled_pb = pixbuf.scale_simple(new_w, new_h, GdkPixbuf.InterpType.BILINEAR)
+                if scaled_pb is not None:
+                    pixbuf = scaled_pb
+
             # Normalize to PNG bytes
             ok, img_bytes = pixbuf.save_to_bufferv("png", [], [])
             if not ok or not img_bytes:
@@ -369,7 +440,7 @@ class StampLibrary:
                 name=stamp_name,
                 category=category,
                 image_path=str(dest_path),
-                image_bytes=img_bytes,
+                image_bytes=None,
                 default_width=calc_w,
                 default_height=calc_h,
                 is_builtin=False,

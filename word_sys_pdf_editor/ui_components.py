@@ -16,7 +16,7 @@ def get_thumbnail_placeholder_texture():
         return _PLACEHOLDER_TEXTURE
     try:
         width, height = 150, 200
-        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
         cr = cairo.Context(surface)
         
         cr.set_source_rgb(0.95, 0.95, 0.96)
@@ -47,7 +47,7 @@ def get_thumbnail_placeholder_texture():
         stride = surface.get_stride()
         surface.finish()
         _PLACEHOLDER_TEXTURE = Gdk.MemoryTexture.new(
-            w, h, Gdk.MemoryFormat.B8G8R8X8, raw_bytes, stride
+            w, h, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED, raw_bytes, stride
         )
         return _PLACEHOLDER_TEXTURE
     except Exception:
@@ -283,6 +283,18 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         list_item.set_child(box)
         self._ensure_controllers(box, list_item)
 
+    def get_bound_page_indices(self):
+        """Return sorted page indices currently bound in the sidebar Gtk.ListView."""
+        indices = []
+        for box in list(self._bound_boxes):
+            page = getattr(box, "_thumb_page", None)
+            if page is not None:
+                idx = getattr(page, "index", None)
+                if isinstance(idx, int) and idx >= 0:
+                    indices.append(idx)
+        indices.sort()
+        return indices
+
     def _on_bind(self, factory, list_item):
         """Bind a PDF page object and its thumbnail image to the list item."""
         box = list_item.get_child()
@@ -301,19 +313,6 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         self._bound_boxes.add(box)
 
         thumb_w, thumb_h = self._get_target_thumb_size()
-
-        if getattr(pdf_page, 'thumbnail', None):
-            picture.set_size_request(thumb_w, -1)
-            texture = pdf_page.get_texture() if hasattr(pdf_page, 'get_texture') else Gdk.Texture.new_for_pixbuf(pdf_page.thumbnail)
-            picture.set_paintable(texture)
-            picture.set_visible(True)
-        else:
-            picture.set_size_request(thumb_w, thumb_h)
-            placeholder = get_thumbnail_placeholder_texture()
-            picture.set_paintable(placeholder)
-            picture.set_visible(True)
-            if self.editor_window and hasattr(self.editor_window, 'request_thumbnail'):
-                self.editor_window.request_thumbnail(pdf_page.index)
 
         def on_thumb_notify(obj, pspec):
             if list_item.get_item() == obj:
@@ -335,7 +334,24 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
                 box._thumb_handler_id = handler_id
                 box._thumb_page = pdf_page
             except Exception:
-                pass
+                box._thumb_page = pdf_page
+        else:
+            box._thumb_page = pdf_page
+
+        if getattr(pdf_page, 'thumbnail', None):
+            picture.set_size_request(thumb_w, -1)
+            texture = pdf_page.get_texture() if hasattr(pdf_page, 'get_texture') else Gdk.Texture.new_for_pixbuf(pdf_page.thumbnail)
+            picture.set_paintable(texture)
+            picture.set_visible(True)
+            if self.editor_window and hasattr(self.editor_window, 'request_thumbnail'):
+                self.editor_window.request_thumbnail(pdf_page.index)
+        else:
+            picture.set_size_request(thumb_w, thumb_h)
+            placeholder = get_thumbnail_placeholder_texture()
+            picture.set_paintable(placeholder)
+            picture.set_visible(True)
+            if self.editor_window and hasattr(self.editor_window, 'request_thumbnail'):
+                self.editor_window.request_thumbnail(pdf_page.index)
 
     def _cleanup_notification(self, box):
         """Disconnect thumbnail notify listener from the previously bound item."""

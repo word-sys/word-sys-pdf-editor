@@ -769,6 +769,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._scroll_anim_id = None
         self._scroll_tracker = ScrollVelocityTracker()
         self._scroll_settle_timer_id = None
+        self._thumb_scroll_settle_timer_id = None
         self._edit_objects_debounce_timer_id = None
         self._edit_objects_debounce_target_page = None
         self._page_objects_pending_extraction = None
@@ -1065,6 +1066,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         PdfEditorWindow._cancel_edit_objects_debounce(self)
         for timer_attr in (
             "_scroll_settle_timer_id",
+            "_thumb_scroll_settle_timer_id",
             "_scroll_anim_id",
             "_tab_hover_switch_timer_id",
             "_search_debounce_source",
@@ -1460,6 +1462,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         self.tab_view.set_selected_page(session.tab_page)
                     finally:
                         self._is_switching_tabs = False
+            if (
+                hasattr(self, 'thumbnail_selection_model')
+                and self.thumbnail_selection_model is not None
+                and session.pages_model is not None
+                and self.thumbnail_selection_model.get_model() is not session.pages_model
+            ):
+                self._syncing_thumb = True
+                try:
+                    self.thumbnail_selection_model.set_model(session.pages_model)
+                finally:
+                    self._syncing_thumb = False
             return
 
         if self._active_session:
@@ -1755,6 +1768,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.tab_view.close_page_finish(page, False)
                     return True
 
+            if (
+                hasattr(self, 'paned')
+                and self.paned is not None
+                and getattr(target_session, 'bin_widget', None) is not None
+                and self.paned.get_parent() == target_session.bin_widget
+            ):
+                target_session.bin_widget.set_child(None)
             try:
                 page.set_icon(None)
             except Exception:
@@ -1990,6 +2010,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.sessions = [new_session]
                     if hasattr(self, 'tab_view') and self.tab_view:
                         self._create_tab_for_session(new_session)
+                    if (
+                        hasattr(self, 'thumbnail_selection_model')
+                        and self.thumbnail_selection_model is not None
+                        and new_session.pages_model is not None
+                    ):
+                        self._syncing_thumb = True
+                        try:
+                            self.thumbnail_selection_model.set_model(new_session.pages_model)
+                        finally:
+                            self._syncing_thumb = False
                     self.close_document()
                     if hasattr(self, 'stack') and self.stack:
                         self.stack.set_visible_child_name("welcome")
@@ -3188,6 +3218,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.thumbnails_scroll = Gtk.ScrolledWindow(vexpand=True)
         self.thumbnails_scroll.set_child(self.thumbnails_list)
         self.thumbnails_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        thumb_vadj = self.thumbnails_scroll.get_vadjustment()
+        if thumb_vadj is not None:
+            thumb_vadj.connect("value-changed", self._on_thumbnails_scrolled)
         self.left_sidebar_pages_panel.append(self.thumbnails_scroll)
 
         pages_stack_page = self.left_sidebar_stack.add_titled(
@@ -6222,9 +6255,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         limit = self._get_thumbnail_lru_limit(sess) if max_keep is None else max(0, int(max_keep))
         model = sess.pages_model
         n_items = model.get_n_items()
+        protected = set()
+        if max_keep is None and sess is getattr(self, "_active_session", None):
+            factory = getattr(self, "thumbnail_factory", None)
+            if isinstance(factory, PageThumbnailFactory):
+                try:
+                    protected.update(factory.get_bound_page_indices())
+                except Exception:
+                    pass
+            protected.add(int(getattr(sess, "current_page_index", 0) or 0))
         evicted = 0
-        while len(lru) > limit:
-            old_idx = next(iter(lru))
+        candidates = [k for k in lru.keys() if k not in protected]
+        for old_idx in candidates:
+            if len(lru) <= limit:
+                break
             lru.pop(old_idx, None)
             if 0 <= old_idx < n_items:
                 old_item = model.get_item(old_idx)
@@ -6252,7 +6296,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             lru.pop(page_index, None)
             if thumb is not None:
                 lru[page_index] = True
-                self._trim_session_thumbnails(sess)
+                PdfEditorWindow._trim_session_thumbnails(self, sess)
 
     def _next_thumbnail_generation(self, sess=None) -> int:
         """Allocate a unique monotonic thumbnail generation ID and associate it with `sess`."""
@@ -6270,7 +6314,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._thumb_generation_id = next_gen
         return next_gen
 
-    def request_thumbnail(self, page_index, session=None, priority=None):
+    def request_thumbnail(self, page_index, session=None, priority=None, prefetch: bool = False):
         """On-demand thumbnail request for a visible or prefetch sidebar item."""
         sess = session or self._active_session
         if not sess or not sess.doc:
@@ -6294,12 +6338,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if deferred is None:
                 deferred = set()
                 self._deferred_thumbnail_pages = deferred
-            if len(deferred) > 24:
-                deferred.clear()
+            if len(deferred) >= 48:
+                curr = int(getattr(self, 'current_page_index', page_index) or 0)
+                farthest = max(deferred, key=lambda p: abs(p - curr))
+                deferred.discard(farthest)
             deferred.add(int(page_index))
             return
 
-        gen_id = getattr(sess, 'thumb_generation_id', 0) or getattr(self, '_thumb_generation_id', 1)
+        sess_gen = getattr(sess, 'thumb_generation_id', 0)
+        gen_id = sess_gen if (isinstance(sess_gen, int) and sess_gen > 0) else getattr(self, '_thumb_generation_id', 1)
         prio = pdf_handler.PRIORITY_VISIBLE if priority is None else priority
         is_eco = getattr(self, 'is_eco_mode', False)
         thumb_w = 100 if is_eco else 150
@@ -6325,9 +6372,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             save_to_disk=allow_disk
         )
 
-        if prio == pdf_handler.PRIORITY_VISIBLE:
+        if prefetch and prio == pdf_handler.PRIORITY_VISIBLE:
             page_count = pdf_handler.get_page_count(sess.doc)
-            prefetch_radius = 2 if is_eco else 4
+            prefetch_radius = 1 if is_eco else 2
             for offset in range(1, prefetch_radius + 1):
                 for adj in (page_index - offset, page_index + offset):
                     if 0 <= adj < page_count and adj < target_model.get_n_items():
@@ -6344,10 +6391,112 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                                 save_to_disk=allow_disk
                             )
 
+    def _estimate_sidebar_center_page(self, sess=None) -> int:
+        """Estimate the page index currently centered in the Pages sidebar viewport."""
+        target_sess = sess or getattr(self, '_active_session', None)
+        model = getattr(target_sess, 'pages_model', None) if target_sess is not None else None
+        n = model.get_n_items() if model is not None else 0
+        if n <= 0:
+            return 0
+        scroll = getattr(self, 'thumbnails_scroll', None)
+        if scroll is not None:
+            adj = scroll.get_vadjustment()
+            if adj is not None:
+                upper = float(adj.get_upper() or 0.0)
+                page_size = float(adj.get_page_size() or 0.0)
+                if upper > 1.0:
+                    center_y = float(adj.get_value() or 0.0) + page_size * 0.5
+                    est = int((center_y / upper) * n)
+                    return max(0, min(n - 1, est))
+        return max(0, min(n - 1, int(getattr(self, 'current_page_index', 0) or 0)))
+
+    def _on_thumbnails_scrolled(self, adjustment):
+        """Cancel stale off-screen thumbnail jobs and ensure visible bound pages render on settle."""
+        sess = getattr(self, '_active_session', None)
+        if not sess or not getattr(sess, 'doc', None):
+            return
+        est_center = self._estimate_sidebar_center_page(sess)
+        factory = getattr(self, 'thumbnail_factory', None)
+        bound = factory.get_bound_page_indices() if isinstance(factory, PageThumbnailFactory) else []
+        keep_pages = set(bound)
+        for p in range(max(0, est_center - 8), est_center + 9):
+            keep_pages.add(p)
+        sess_gen = getattr(sess, 'thumb_generation_id', 0)
+        gen_id = sess_gen if (isinstance(sess_gen, int) and sess_gen > 0) else getattr(self, '_thumb_generation_id', None)
+        if gen_id is not None and keep_pages:
+            pdf_handler.cancel_distant_thumbnails(gen_id, keep_pages)
+
+        if getattr(self, '_thumb_scroll_settle_timer_id', None) is not None:
+            try:
+                GLib.source_remove(self._thumb_scroll_settle_timer_id)
+            except Exception:
+                pass
+            self._thumb_scroll_settle_timer_id = None
+
+        def _on_thumb_scroll_settled():
+            self._thumb_scroll_settle_timer_id = None
+            PdfEditorWindow._ensure_bound_thumbnails_loaded(self)
+            return GLib.SOURCE_REMOVE
+
+        self._thumb_scroll_settle_timer_id = GLib.timeout_add(50, _on_thumb_scroll_settled)
+
+    def _ensure_bound_thumbnails_loaded(self, center_page: Optional[int] = None):
+        """Guarantee every currently bound sidebar thumbnail row is queued (center visible rows first)."""
+        sess = getattr(self, '_active_session', None)
+        if not sess or not getattr(sess, 'doc', None) or getattr(sess.doc, 'is_closed', False):
+            return
+        model = getattr(sess, 'pages_model', None)
+        if model is None:
+            return
+        n_items = model.get_n_items()
+        if n_items <= 0:
+            return
+        factory = getattr(self, 'thumbnail_factory', None)
+        bound = factory.get_bound_page_indices() if isinstance(factory, PageThumbnailFactory) else []
+        center = self._estimate_sidebar_center_page(sess) if center_page is None else int(center_page)
+
+        # Include a small visible fallback window around center in case GTK hasn't reported all bound boxes
+        target_pages = set(bound)
+        for p in range(max(0, center - 4), min(n_items, center + 5)):
+            target_pages.add(p)
+        if not target_pages:
+            return
+
+        sess_gen = getattr(sess, 'thumb_generation_id', 0)
+        gen_id = sess_gen if (isinstance(sess_gen, int) and sess_gen > 0) else getattr(self, '_thumb_generation_id', None)
+        if gen_id is not None:
+            keep = set(target_pages)
+            keep.update(range(max(0, min(target_pages) - 2), min(n_items, max(target_pages) + 3)))
+            pdf_handler.cancel_distant_thumbnails(gen_id, keep)
+
+        missing = []
+        for p_idx in target_pages:
+            if 0 <= p_idx < n_items:
+                it = model.get_item(p_idx)
+                if it is not None and getattr(it, 'thumbnail', None) is None:
+                    missing.append(p_idx)
+
+        # Submit farthest -> closest so LIFO PRIORITY_VISIBLE pops exact viewport center first
+        missing.sort(key=lambda p: abs(p - center), reverse=True)
+        for p_idx in missing:
+            self.request_thumbnail(p_idx, session=sess, priority=pdf_handler.PRIORITY_VISIBLE, prefetch=False)
+
+        # Tight edge prefetch just outside the bound window
+        edge_radius = 1 if getattr(self, 'is_eco_mode', False) else 2
+        lo = min(target_pages)
+        hi = max(target_pages)
+        for offset in range(1, edge_radius + 1):
+            for adj in (lo - offset, hi + offset):
+                if 0 <= adj < n_items:
+                    it = model.get_item(adj)
+                    if it is not None and getattr(it, 'thumbnail', None) is None:
+                        self.request_thumbnail(adj, session=sess, priority=pdf_handler.PRIORITY_PREFETCH, prefetch=False)
+
     def cancel_thumbnail_request(self, page_index):
         """Cancel pending render request for a page that scrolled out of view."""
         sess = getattr(self, '_active_session', None)
-        gen_id = (getattr(sess, 'thumb_generation_id', 0) if sess is not None else 0) or getattr(self, '_thumb_generation_id', None)
+        sess_gen = getattr(sess, 'thumb_generation_id', 0) if sess is not None else 0
+        gen_id = sess_gen if (isinstance(sess_gen, int) and sess_gen > 0) else getattr(self, '_thumb_generation_id', None)
         if gen_id is not None:
             pdf_handler.cancel_thumbnail_async(gen_id, page_index)
 
@@ -6356,10 +6505,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         sess = target_session if target_session is not None else self._active_session
         if not sess or not sess.pages_model:
             return False
-        expected_gen = getattr(sess, 'thumb_generation_id', 0) or getattr(self, '_thumb_generation_id', None)
+        sess_gen = getattr(sess, 'thumb_generation_id', 0)
+        expected_gen = sess_gen if (isinstance(sess_gen, int) and sess_gen > 0) else getattr(self, '_thumb_generation_id', None)
         if expected_gen != gen_id:
             return False
-        self._record_session_thumbnail(sess, page_index, thumb)
+        PdfEditorWindow._record_session_thumbnail(self, sess, page_index, thumb)
         return False
 
     def _load_thumbnails(self, session=None, target_page=None):
@@ -6375,6 +6525,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         target_model = sess.pages_model
         if target_model is None:
             return
+        if (
+            sess is self._active_session
+            and hasattr(self, 'thumbnail_selection_model')
+            and self.thumbnail_selection_model is not None
+            and self.thumbnail_selection_model.get_model() is not target_model
+        ):
+            self._syncing_thumb = True
+            try:
+                self.thumbnail_selection_model.set_model(target_model)
+            finally:
+                self._syncing_thumb = False
 
         page_count = pdf_handler.get_page_count(target_doc)
         old_count = target_model.get_n_items()
@@ -6479,10 +6640,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self._update_ui_state()
 
-            # Request high-priority thumbnail for active page (+ small ±2/±4 prefetch)
+            # Request high-priority thumbnails for active page and initial visible sidebar rows
             active_now = getattr(self, 'current_page_index', 0)
             if 0 <= active_now < page_count:
-                self.request_thumbnail(active_now, session=sess, priority=pdf_handler.PRIORITY_VISIBLE)
+                self.request_thumbnail(active_now, session=sess, priority=pdf_handler.PRIORITY_VISIBLE, prefetch=True)
+                PdfEditorWindow._ensure_bound_thumbnails_loaded(self, center_page=active_now)
         else:
             # Inactive background tab: keep thumbnail RAM strictly capped
             self._trim_session_thumbnails(sess, max_keep=self._THUMBNAIL_LRU_MAX_INACTIVE_TAB)
@@ -7136,10 +7298,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def _flush_deferred_thumbnails(self):
         """Resume deferred thumbnail generation requests once active scrolling settles."""
         deferred = getattr(self, '_deferred_thumbnail_pages', None)
-        if not deferred:
-            return
-        pending_pages = sorted(deferred)
-        deferred.clear()
+        pending_pages = sorted(deferred) if deferred else []
+        if deferred:
+            deferred.clear()
         if not self.doc or getattr(self.doc, 'is_closed', False):
             return
         if not hasattr(self, 'request_thumbnail'):
@@ -7149,6 +7310,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         pending_pages.sort(key=lambda p: abs(p - curr))
         for p_idx in pending_pages[:12]:
             self.request_thumbnail(p_idx)
+        # Guarantee every currently bound sidebar row is also queued (prevents stuck placeholders)
+        if isinstance(getattr(self, 'thumbnail_factory', None), PageThumbnailFactory):
+            PdfEditorWindow._ensure_bound_thumbnails_loaded(self)
 
     def _refine_visible_pages_after_scroll_settle(self):
         """Upgrade any fast-scroll low-DPI previews to crisp full-DPI surfaces once scrolling stops."""
@@ -8158,6 +8322,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
             self._scroll_settle_timer_id = None
+        if getattr(self, '_thumb_scroll_settle_timer_id', None) is not None:
+            try:
+                GLib.source_remove(self._thumb_scroll_settle_timer_id)
+            except Exception:
+                pass
+            self._thumb_scroll_settle_timer_id = None
         if hasattr(self, '_scroll_tracker'):
             self._scroll_tracker.reset()
         if hasattr(self, '_deferred_thumbnail_pages') and isinstance(self._deferred_thumbnail_pages, set):

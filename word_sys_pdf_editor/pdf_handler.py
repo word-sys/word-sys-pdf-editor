@@ -2434,11 +2434,11 @@ class DiskThumbnailCache:
         except Exception:
             pass
 
-    def prune_async(self) -> None:
+    def prune_async(self) -> Optional[threading.Thread]:
         """Enforce max_disk_bytes quota once in a background daemon thread without stalling UI."""
         with self._lock:
             if self._prune_started:
-                return
+                return None
             self._prune_started = True
         def _bg_prune():
             try:
@@ -2447,6 +2447,7 @@ class DiskThumbnailCache:
                 pass
         t = threading.Thread(target=_bg_prune, name="thumb-disk-prune", daemon=True)
         t.start()
+        return t
 
     def get_document_fingerprint(self, doc, filepath: Optional[str] = None) -> Optional[str]:
         """Compute stable document hash from realpath, modification time, and file size (with mtime/size cache)."""
@@ -2713,10 +2714,19 @@ class ThumbnailPipeline:
             task = ThumbnailTask(generation_id, doc, page_index, target_width, priority, callback, filepath=filepath, save_to_disk=save_to_disk)
             self._tasks[key] = task
             count = next(self._counter)
+            # LIFO within PRIORITY_VISIBLE so the most recently bound visible pages render first
+            order_key = -count if priority == PRIORITY_VISIBLE else count
             if self._paused and priority > PRIORITY_VISIBLE:
-                self._deferred_items.append((priority, count, task))
+                if len(self._deferred_items) >= 32:
+                    dropped = self._deferred_items.pop(0)
+                    dropped_task = dropped[2]
+                    dropped_key = (dropped_task.generation_id, dropped_task.page_index)
+                    if self._tasks.get(dropped_key) is dropped_task:
+                        self._tasks.pop(dropped_key, None)
+                    dropped_task.cancel()
+                self._deferred_items.append((priority, order_key, task))
                 return task
-            self._queue.put((priority, count, task))
+            self._queue.put((priority, order_key, task))
             self._check_dispatch_locked()
             return task
 
@@ -2758,6 +2768,33 @@ class ThumbnailPipeline:
                         kept_deferred.append(item)
                 self._deferred_items = kept_deferred
             self._drain_cancelled_queue_locked()
+
+    def cancel_distant_tasks(self, generation_id, keep_pages):
+        """Cancel pending jobs for `generation_id` whose page index is outside `keep_pages`."""
+        keep_set = set(keep_pages or ())
+        with self._lock:
+            cancelled_any = False
+            keys_to_remove = [
+                k for k in self._tasks
+                if k[0] == generation_id and k[1] not in keep_set
+            ]
+            for k in keys_to_remove:
+                task = self._tasks.pop(k, None)
+                if task:
+                    task.cancel()
+                    cancelled_any = True
+            if self._deferred_items:
+                kept_deferred = []
+                for item in self._deferred_items:
+                    t = item[2]
+                    if t.cancelled or (t.generation_id == generation_id and t.page_index not in keep_set):
+                        t.cancel()
+                        cancelled_any = True
+                    else:
+                        kept_deferred.append(item)
+                self._deferred_items = kept_deferred
+            if cancelled_any:
+                self._drain_cancelled_queue_locked()
 
     def cancel_all(self):
         """Cancel all pending thumbnail jobs."""
@@ -2855,7 +2892,8 @@ def get_thumbnail_pipeline():
     global _THUMBNAIL_PIPELINE
     with _THUMBNAIL_PIPELINE_LOCK:
         if _THUMBNAIL_PIPELINE is None or _THUMBNAIL_PIPELINE._shutdown:
-            _THUMBNAIL_PIPELINE = ThumbnailPipeline(max_workers=2)
+            workers = min(3, max(2, (os.cpu_count() or 2) // 2))
+            _THUMBNAIL_PIPELINE = ThumbnailPipeline(max_workers=workers)
         return _THUMBNAIL_PIPELINE
 
 def request_thumbnail_async(generation_id, doc, page_index, target_width=150, priority=PRIORITY_VISIBLE, callback=None, filepath=None, save_to_disk=None):
@@ -2867,6 +2905,14 @@ def cancel_thumbnail_async(generation_id, page_index):
     """Cancel pending asynchronous thumbnail generation for page."""
     pipeline = get_thumbnail_pipeline()
     pipeline.cancel_page(generation_id, page_index)
+
+def cancel_distant_thumbnails(generation_id, keep_pages):
+    """Cancel pending thumbnail jobs for `generation_id` outside `keep_pages`."""
+    global _THUMBNAIL_PIPELINE
+    with _THUMBNAIL_PIPELINE_LOCK:
+        pipe = _THUMBNAIL_PIPELINE
+    if pipe is not None and not pipe._shutdown:
+        pipe.cancel_distant_tasks(generation_id, keep_pages)
 
 def cancel_generation_thumbnails(generation_id):
     """Cancel all pending asynchronous thumbnail jobs for generation."""
