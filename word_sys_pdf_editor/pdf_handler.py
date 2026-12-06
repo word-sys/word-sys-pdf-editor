@@ -2424,6 +2424,8 @@ class DiskThumbnailCache:
             self.cache_dir = Path(cache_dir)
         self.max_disk_bytes = int(max_disk_bytes)
         self._lock = threading.Lock()
+        self._fp_cache: Dict[str, Tuple[int, int, str]] = {}
+        self._prune_started = False
         self._ensure_dir()
 
     def _ensure_dir(self):
@@ -2432,16 +2434,44 @@ class DiskThumbnailCache:
         except Exception:
             pass
 
+    def prune_async(self) -> None:
+        """Enforce max_disk_bytes quota once in a background daemon thread without stalling UI."""
+        with self._lock:
+            if self._prune_started:
+                return
+            self._prune_started = True
+        def _bg_prune():
+            try:
+                self.prune()
+            except Exception:
+                pass
+        t = threading.Thread(target=_bg_prune, name="thumb-disk-prune", daemon=True)
+        t.start()
+
     def get_document_fingerprint(self, doc, filepath: Optional[str] = None) -> Optional[str]:
-        """Compute stable document hash from realpath, modification time, and file size."""
+        """Compute stable document hash from realpath, modification time, and file size (with mtime/size cache)."""
         target_path = filepath or getattr(doc, '_file_path', None) or getattr(doc, 'name', None)
-        if not target_path or not os.path.isfile(target_path):
+        if not target_path:
             return None
         try:
-            stat = os.stat(target_path)
-            real_path = os.path.realpath(target_path)
-            key_str = f"{real_path}:{stat.st_mtime_ns}:{stat.st_size}"
-            return hashlib.sha256(key_str.encode('utf-8')).hexdigest()[:24]
+            path_str = os.path.abspath(str(target_path))
+            st = os.stat(path_str)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            sig_mtime = int(st.st_mtime_ns)
+            sig_size = int(st.st_size)
+            with self._lock:
+                cached = self._fp_cache.get(path_str)
+                if cached is not None and cached[0] == sig_mtime and cached[1] == sig_size:
+                    return cached[2]
+            real_path = os.path.realpath(path_str)
+            key_str = f"{real_path}:{sig_mtime}:{sig_size}"
+            fp = hashlib.sha256(key_str.encode('utf-8')).hexdigest()[:24]
+            with self._lock:
+                if len(self._fp_cache) >= 128:
+                    self._fp_cache.pop(next(iter(self._fp_cache)), None)
+                self._fp_cache[path_str] = (sig_mtime, sig_size, fp)
+            return fp
         except Exception:
             return None
 
@@ -2925,9 +2955,11 @@ def generate_thumbnail(doc, page_index, target_width=150, filepath=None, save_to
             disk_cache = get_disk_thumbnail_cache()
             disk_cache.store_thumbnail(doc, page_index, target_width, pix, filepath=filepath, force=explicit_save)
 
-        gdk_pixbuf = GdkPixbuf.Pixbuf.new_from_data(
-            pix.samples, GdkPixbuf.Colorspace.RGB, False, 8,
-            pix.width, pix.height, pix.stride
+        raw_bytes = GLib.Bytes.new(bytes(pix.samples_mv))
+        w, h, stride = pix.width, pix.height, pix.stride
+        del pix
+        gdk_pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+            raw_bytes, GdkPixbuf.Colorspace.RGB, False, 8, w, h, stride
         )
         return gdk_pixbuf
     except Exception as thumb_error:
@@ -3246,6 +3278,7 @@ def extract_editable_text(doc, page_index):
                         
                         first_span = run[0]
                         span_data = first_span.copy()
+                        span_data.pop("chars", None)
                         span_data["bbox"] = tuple(bbox)
                         span_data["text"] = combined_text
 
@@ -4184,6 +4217,33 @@ def ensure_image_bytes(doc, img_obj: Optional[EditableImage]) -> Optional[bytes]
                 img_obj.pixel_width = pw
                 img_obj.pixel_height = ph
     return data
+
+
+def release_cached_image_bytes(images) -> int:
+    """Release lazily loaded `image_bytes` back to None on xref-backed unmodified images.
+
+    Avoids keeping megabytes of decoded raster bytes resident on `EditableImage` instances
+    whose pixel streams already live inside the PDF document xref table. Newly inserted,
+    patched, modified, or ghost-redacted images retain their `image_bytes`.
+    """
+    if not images:
+        return 0
+    released = 0
+    for img in images:
+        if img is None:
+            continue
+        if not getattr(img, "image_bytes", None):
+            continue
+        if (
+            getattr(img, "xref", None)
+            and not getattr(img, "is_new", False)
+            and not getattr(img, "is_patch", False)
+            and not getattr(img, "modified", False)
+            and not getattr(img, "_ghost_redacted", False)
+        ):
+            img.image_bytes = None
+            released += 1
+    return released
 
 
 def extract_editable_images(doc, page_index):
@@ -6895,6 +6955,7 @@ def rebuild_page(doc, page_num: int, all_texts, all_shapes, all_images,
         for obj in sort_by_layer(to_bake):
             _apply_single_object_to_page(doc, page, obj)
             obj.is_baked = True
+        release_cached_image_bytes(all_images)
         invalidate_page_cache(doc, page_num)
         return True, None
     except Exception as e:
@@ -6909,6 +6970,8 @@ def apply_object_edit(doc, obj):
     try:
         page = doc.load_page(obj.page_number)
         res, err = _apply_single_object_to_page(doc, page, obj)
+        if res and isinstance(obj, EditableImage):
+            release_cached_image_bytes([obj])
         invalidate_page_cache(doc, obj.page_number)
         return res, err
     except Exception as e:

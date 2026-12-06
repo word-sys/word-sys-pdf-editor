@@ -40,11 +40,15 @@ def get_thumbnail_placeholder_texture():
         cr.rectangle(0.5, 0.5, width - 1, height - 1)
         cr.stroke()
         
-        pix = GdkPixbuf.Pixbuf.new_from_data(
-            surface.get_data(), GdkPixbuf.Colorspace.RGB, False, 8,
-            surface.get_width(), surface.get_height(), surface.get_stride()
+        surface.flush()
+        raw_bytes = GLib.Bytes.new(bytes(surface.get_data()))
+        w = surface.get_width()
+        h = surface.get_height()
+        stride = surface.get_stride()
+        surface.finish()
+        _PLACEHOLDER_TEXTURE = Gdk.MemoryTexture.new(
+            w, h, Gdk.MemoryFormat.B8G8R8X8, raw_bytes, stride
         )
-        _PLACEHOLDER_TEXTURE = Gdk.Texture.new_for_pixbuf(pix)
         return _PLACEHOLDER_TEXTURE
     except Exception:
         return None
@@ -163,8 +167,9 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
         def on_drag_begin(source, drag):
             pdf_pg = list_item.get_item()
             if pdf_pg and getattr(pdf_pg, 'thumbnail', None):
-                tex = Gdk.Texture.new_for_pixbuf(pdf_pg.thumbnail)
-                Gtk.DragSource.set_icon(source, tex, 0, 0)
+                tex = pdf_pg.get_texture() if hasattr(pdf_pg, 'get_texture') else Gdk.Texture.new_for_pixbuf(pdf_pg.thumbnail)
+                if tex is not None:
+                    Gtk.DragSource.set_icon(source, tex, 0, 0)
 
         def on_drag_end(source, drag, delete_data):
             if self.editor_window is not None:
@@ -299,7 +304,7 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
 
         if getattr(pdf_page, 'thumbnail', None):
             picture.set_size_request(thumb_w, -1)
-            texture = Gdk.Texture.new_for_pixbuf(pdf_page.thumbnail)
+            texture = pdf_page.get_texture() if hasattr(pdf_page, 'get_texture') else Gdk.Texture.new_for_pixbuf(pdf_page.thumbnail)
             picture.set_paintable(texture)
             picture.set_visible(True)
         else:
@@ -315,7 +320,7 @@ class PageThumbnailFactory(Gtk.SignalListItemFactory):
                 w, h = self._get_target_thumb_size()
                 if getattr(obj, 'thumbnail', None):
                     picture.set_size_request(w, -1)
-                    texture = Gdk.Texture.new_for_pixbuf(obj.thumbnail)
+                    texture = obj.get_texture() if hasattr(obj, 'get_texture') else Gdk.Texture.new_for_pixbuf(obj.thumbnail)
                     picture.set_paintable(texture)
                     picture.set_visible(True)
                 else:

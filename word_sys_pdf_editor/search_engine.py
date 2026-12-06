@@ -294,7 +294,7 @@ def _extract_snippet_from_text_span(
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class SearchMatch:
     """Represents a text hit located within a PDF document."""
     page_index: int

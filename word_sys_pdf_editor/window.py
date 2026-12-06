@@ -1474,6 +1474,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if self._active_session and self._active_session.doc:
             try:
+                self._trim_session_thumbnails(self._active_session, max_keep=self._THUMBNAIL_LRU_MAX_INACTIVE_TAB)
+                pdf_handler.release_cached_image_bytes(getattr(self._active_session, 'editable_images', None))
+                out_cache = getattr(self._active_session, 'page_objects_cache', None)
+                if isinstance(out_cache, dict):
+                    for _p_data in out_cache.values():
+                        if isinstance(_p_data, dict):
+                            pdf_handler.release_cached_image_bytes(_p_data.get('images'))
+            except Exception:
+                pass
+            try:
                 self.commit_pending_format_change()
                 if self.inline_editor_widget is not None:
                     self._apply_and_hide_editor(force_apply=True)
@@ -6164,18 +6174,23 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.refresh_left_sidebar_panels(sess)
 
             # Discover and load SyncTeX index for this document and apply any deferred forward search
-            self._load_synctex_for_session(sess)
-            self._attach_file_monitor_for_session(sess)
             pending_map = getattr(self, '_pending_synctex_forward', None)
+            pending_req = None
             if pending_map and filepath:
                 try:
                     canon_fp = os.path.realpath(filepath)
                 except Exception:
                     canon_fp = filepath
                 pending_req = pending_map.pop(canon_fp, None) or pending_map.pop(filepath, None)
-                if pending_req is not None:
-                    p_tex, p_line, p_col = pending_req
-                    self._apply_synctex_forward_on_session(sess, p_tex, p_line, p_col)
+
+            if pending_req is not None:
+                self._load_synctex_for_session(sess)
+            else:
+                self._load_synctex_for_session_maybe_async(sess)
+            self._attach_file_monitor_for_session(sess)
+            if pending_req is not None:
+                p_tex, p_line, p_col = pending_req
+                self._apply_synctex_forward_on_session(sess, p_tex, p_line, p_col)
 
         self.open_button.set_sensitive(True)
         self.select_tool_button.set_sensitive(True)
@@ -6187,6 +6202,73 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, 'measure_area_tool_button', None):
             self.measure_area_tool_button.set_sensitive(True)
         self._update_ui_state()
+
+    _THUMBNAIL_LRU_MAX_NORMAL = 80
+    _THUMBNAIL_LRU_MAX_ECO = 30
+    _THUMBNAIL_LRU_MAX_INACTIVE_TAB = 10
+
+    def _get_thumbnail_lru_limit(self, session=None) -> int:
+        if session is not None and session is not getattr(self, "_active_session", None):
+            return self._THUMBNAIL_LRU_MAX_INACTIVE_TAB
+        return self._THUMBNAIL_LRU_MAX_ECO if getattr(self, "is_eco_mode", False) else self._THUMBNAIL_LRU_MAX_NORMAL
+
+    def _trim_session_thumbnails(self, sess, max_keep: Optional[int] = None) -> int:
+        """Evict oldest decoded sidebar thumbnails in `sess` down to `max_keep` to cap RAM."""
+        if sess is None or getattr(sess, "pages_model", None) is None:
+            return 0
+        lru = getattr(sess, "thumbnail_lru", None)
+        if not isinstance(lru, dict):
+            return 0
+        limit = self._get_thumbnail_lru_limit(sess) if max_keep is None else max(0, int(max_keep))
+        model = sess.pages_model
+        n_items = model.get_n_items()
+        evicted = 0
+        while len(lru) > limit:
+            old_idx = next(iter(lru))
+            lru.pop(old_idx, None)
+            if 0 <= old_idx < n_items:
+                old_item = model.get_item(old_idx)
+                if old_item is not None:
+                    if hasattr(old_item, "clear_thumbnail"):
+                        old_item.clear_thumbnail()
+                    else:
+                        old_item.thumbnail = None
+                    evicted += 1
+        return evicted
+
+    def _record_session_thumbnail(self, sess, page_index: int, thumb) -> None:
+        """Store `thumb` on `sess.pages_model[page_index]` and enforce the bounded LRU cap."""
+        if sess is None or getattr(sess, "pages_model", None) is None:
+            return
+        model = sess.pages_model
+        if not (0 <= page_index < model.get_n_items()):
+            return
+        item = model.get_item(page_index)
+        if item is None or getattr(item, "index", None) != page_index:
+            return
+        item.thumbnail = thumb
+        lru = getattr(sess, "thumbnail_lru", None)
+        if isinstance(lru, dict):
+            lru.pop(page_index, None)
+            if thumb is not None:
+                lru[page_index] = True
+                self._trim_session_thumbnails(sess)
+
+    def _next_thumbnail_generation(self, sess=None) -> int:
+        """Allocate a unique monotonic thumbnail generation ID and associate it with `sess`."""
+        next_gen = int(getattr(self, "_thumb_generation_counter", getattr(self, "_thumb_generation_id", 0) or 0)) + 1
+        self._thumb_generation_counter = next_gen
+        if sess is not None:
+            old_sess_gen = getattr(sess, "thumb_generation_id", 0)
+            if old_sess_gen:
+                try:
+                    pdf_handler.cancel_generation_thumbnails(old_sess_gen)
+                except Exception:
+                    pass
+            sess.thumb_generation_id = next_gen
+        if sess is None or sess is getattr(self, "_active_session", None):
+            self._thumb_generation_id = next_gen
+        return next_gen
 
     def request_thumbnail(self, page_index, session=None, priority=None):
         """On-demand thumbnail request for a visible or prefetch sidebar item."""
@@ -6200,6 +6282,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
         item = target_model.get_item(page_index)
         if not item or getattr(item, 'thumbnail', None) is not None:
+            lru = getattr(sess, "thumbnail_lru", None)
+            if isinstance(lru, dict) and page_index in lru:
+                lru.pop(page_index, None)
+                lru[page_index] = True
             return
 
         tracker = getattr(self, '_scroll_tracker', None)
@@ -6213,64 +6299,71 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             deferred.add(int(page_index))
             return
 
-        gen_id = getattr(self, '_thumb_generation_id', 1)
+        gen_id = getattr(sess, 'thumb_generation_id', 0) or getattr(self, '_thumb_generation_id', 1)
         prio = pdf_handler.PRIORITY_VISIBLE if priority is None else priority
-        thumb_w = 100 if getattr(self, 'is_eco_mode', False) else 150
+        is_eco = getattr(self, 'is_eco_mode', False)
+        thumb_w = 100 if is_eco else 150
         is_mod = (
             getattr(sess, 'is_modified', False)
-            or getattr(self, 'document_modified', False)
+            or (sess is self._active_session and getattr(self, 'document_modified', False))
             or getattr(sess.doc, '_is_modified', False)
         )
         allow_disk = not is_mod
+        sess_ref = weakref.ref(sess)
+
+        def _cb(p_idx, thumb, g_id, s_ref=sess_ref):
+            return self._on_thumbnail_rendered(p_idx, thumb, g_id, target_session=s_ref())
+
         pdf_handler.request_thumbnail_async(
             gen_id,
             sess.doc,
             page_index,
             target_width=thumb_w,
             priority=prio,
-            callback=self._on_thumbnail_rendered,
+            callback=_cb,
             filepath=sess.pdf_path,
             save_to_disk=allow_disk
         )
 
         if prio == pdf_handler.PRIORITY_VISIBLE:
             page_count = pdf_handler.get_page_count(sess.doc)
-            for adj in (page_index - 1, page_index + 1):
-                if 0 <= adj < page_count and adj < target_model.get_n_items():
-                    adj_item = target_model.get_item(adj)
-                    if adj_item and getattr(adj_item, 'thumbnail', None) is None:
-                        pdf_handler.request_thumbnail_async(
-                            gen_id,
-                            sess.doc,
-                            adj,
-                            target_width=thumb_w,
-                            priority=pdf_handler.PRIORITY_PREFETCH,
-                            callback=self._on_thumbnail_rendered,
-                            filepath=sess.pdf_path,
-                            save_to_disk=allow_disk
-                        )
+            prefetch_radius = 2 if is_eco else 4
+            for offset in range(1, prefetch_radius + 1):
+                for adj in (page_index - offset, page_index + offset):
+                    if 0 <= adj < page_count and adj < target_model.get_n_items():
+                        adj_item = target_model.get_item(adj)
+                        if adj_item and getattr(adj_item, 'thumbnail', None) is None:
+                            pdf_handler.request_thumbnail_async(
+                                gen_id,
+                                sess.doc,
+                                adj,
+                                target_width=thumb_w,
+                                priority=pdf_handler.PRIORITY_PREFETCH,
+                                callback=_cb,
+                                filepath=sess.pdf_path,
+                                save_to_disk=allow_disk
+                            )
 
     def cancel_thumbnail_request(self, page_index):
         """Cancel pending render request for a page that scrolled out of view."""
-        gen_id = getattr(self, '_thumb_generation_id', None)
+        sess = getattr(self, '_active_session', None)
+        gen_id = (getattr(sess, 'thumb_generation_id', 0) if sess is not None else 0) or getattr(self, '_thumb_generation_id', None)
         if gen_id is not None:
             pdf_handler.cancel_thumbnail_async(gen_id, page_index)
 
-    def _on_thumbnail_rendered(self, page_index, thumb, gen_id):
-        """Receive asynchronously rendered thumbnail pixbuf and update model item."""
-        if getattr(self, '_thumb_generation_id', None) != gen_id:
-            return False
-        sess = self._active_session
+    def _on_thumbnail_rendered(self, page_index, thumb, gen_id, target_session=None):
+        """Receive asynchronously rendered thumbnail pixbuf and update target session model item."""
+        sess = target_session if target_session is not None else self._active_session
         if not sess or not sess.pages_model:
             return False
-        if 0 <= page_index < sess.pages_model.get_n_items():
-            item = sess.pages_model.get_item(page_index)
-            if item and getattr(item, 'index', None) == page_index:
-                item.thumbnail = thumb
+        expected_gen = getattr(sess, 'thumb_generation_id', 0) or getattr(self, '_thumb_generation_id', None)
+        if expected_gen != gen_id:
+            return False
+        self._record_session_thumbnail(sess, page_index, thumb)
         return False
 
     def _load_thumbnails(self, session=None, target_page=None):
-        """Asynchronously populate sidebar thumbnail model and progressively load page pixbufs."""
+        """Populate sidebar thumbnail model lazily with bounded LRU retention (no eager all-page rendering)."""
         sess = session or self._active_session
         if not sess or not sess.doc:
             return
@@ -6286,23 +6379,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         page_count = pdf_handler.get_page_count(target_doc)
         old_count = target_model.get_n_items()
 
-        # Cancel any previous thumbnail generation tasks for previous documents
-        old_gen = getattr(self, '_thumb_generation_id', None)
-        if old_gen is not None:
-            pdf_handler.cancel_generation_thumbnails(old_gen)
-        self._thumb_generation_id = (old_gen or 0) + 1
-        current_gen = self._thumb_generation_id
+        # Allocate per-session thumbnail generation ID without cancelling other tabs' generations
+        current_gen = self._next_thumbnail_generation(sess)
+        if isinstance(getattr(sess, "thumbnail_lru", None), dict):
+            sess.thumbnail_lru.clear()
 
-        # Check if document has unsaved in-memory changes
         is_mod = (
             getattr(sess, 'is_modified', False)
-            or getattr(self, 'document_modified', False)
+            or (sess is self._active_session and getattr(self, 'document_modified', False))
             or getattr(target_doc, '_is_modified', False)
         )
         allow_disk = not is_mod
 
-        # Generate thumbnail for active page
-        active_target = target_page if target_page is not None else getattr(self, 'current_page_index', 0)
+        active_target = target_page if target_page is not None else getattr(sess, 'current_page_index', getattr(self, 'current_page_index', 0))
         active_thumb = None
         thumb_w = 100 if getattr(self, 'is_eco_mode', False) else 150
         if 0 <= active_target < page_count:
@@ -6313,37 +6402,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
 
-        # Progressive model population: populate initial visible slice (up to 30) with disk cache if clean
-        init_slice_size = min(page_count, 30)
+        # Pre-populate only a small initial visible slice (up to 12 pages) from disk cache if clean
+        init_slice_size = min(page_count, 12)
         disk_cache = pdf_handler.get_disk_thumbnail_cache() if allow_disk else None
+        if disk_cache is not None and hasattr(disk_cache, "prune_async"):
+            disk_cache.prune_async()
         init_items = []
+        lru = getattr(sess, "thumbnail_lru", None)
         for i in range(init_slice_size):
-            if i == active_target and active_thumb:
-                init_items.append(PdfPage(index=i, thumbnail=active_thumb))
+            if i == active_target and active_thumb is not None:
+                thumb_i = active_thumb
             else:
-                disk_thumb = disk_cache.get_thumbnail(target_doc, i, target_width=thumb_w, filepath=sess.pdf_path) if disk_cache else None
-                init_items.append(PdfPage(index=i, thumbnail=disk_thumb))
+                thumb_i = disk_cache.get_thumbnail(target_doc, i, target_width=thumb_w, filepath=sess.pdf_path) if disk_cache else None
+            init_items.append(PdfPage(index=i, thumbnail=thumb_i))
+            if thumb_i is not None and isinstance(lru, dict):
+                lru[i] = True
 
         target_model.splice(0, old_count, init_items)
 
+        # Populate remaining pages purely as lightweight placeholder PdfPage rows (0 pixel RAM until bound)
         if page_count > init_slice_size:
             rem_iter = [init_slice_size]
             def _feed_model_chunk():
-                if getattr(self, '_thumb_generation_id', None) != current_gen:
+                if getattr(sess, 'thumb_generation_id', None) != current_gen:
                     return GLib.SOURCE_REMOVE
                 if sess.doc != target_doc:
                     return GLib.SOURCE_REMOVE
                 if rem_iter[0] >= page_count:
                     return GLib.SOURCE_REMOVE
 
-                chunk_end = min(page_count, rem_iter[0] + 50)
+                chunk_end = min(page_count, rem_iter[0] + 200)
                 chunk_items = []
                 for i in range(rem_iter[0], chunk_end):
-                    if i == active_target and active_thumb:
+                    if i == active_target and active_thumb is not None:
                         chunk_items.append(PdfPage(index=i, thumbnail=active_thumb))
+                        if isinstance(lru, dict):
+                            lru[i] = True
                     else:
-                        disk_thumb = disk_cache.get_thumbnail(target_doc, i, target_width=thumb_w, filepath=sess.pdf_path) if disk_cache else None
-                        chunk_items.append(PdfPage(index=i, thumbnail=disk_thumb))
+                        chunk_items.append(PdfPage(index=i, thumbnail=None))
                 target_model.splice(rem_iter[0], 0, chunk_items)
                 rem_iter[0] = chunk_end
                 if rem_iter[0] < page_count:
@@ -6383,40 +6479,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self._update_ui_state()
 
-        # Request high-priority thumbnail for active page
-        active_target = getattr(self, 'current_page_index', 0)
-        if 0 <= active_target < page_count:
-            self.request_thumbnail(active_target, priority=pdf_handler.PRIORITY_VISIBLE)
-
-        # Progressive background feed for remaining off-screen pages in chunks of 50
-        bg_iter = [0]
-        def _feed_bg_chunk():
-            if getattr(self, '_thumb_generation_id', None) != current_gen:
-                return GLib.SOURCE_REMOVE
-            if sess.doc != target_doc:
-                return GLib.SOURCE_REMOVE
-
-            chunk_end = min(page_count, bg_iter[0] + 50)
-            for idx in range(bg_iter[0], chunk_end):
-                if idx != active_target:
-                    item = target_model.get_item(idx) if idx < target_model.get_n_items() else None
-                    if item and getattr(item, 'thumbnail', None) is None:
-                        pdf_handler.request_thumbnail_async(
-                            current_gen,
-                            target_doc,
-                            idx,
-                            target_width=150,
-                            priority=pdf_handler.PRIORITY_BACKGROUND,
-                            callback=self._on_thumbnail_rendered,
-                            filepath=sess.pdf_path,
-                            save_to_disk=allow_disk
-                        )
-            bg_iter[0] = chunk_end
-            if bg_iter[0] < page_count:
-                return GLib.SOURCE_CONTINUE
-            return GLib.SOURCE_REMOVE
-
-        GLib.idle_add(_feed_bg_chunk, priority=GLib.PRIORITY_LOW)
+            # Request high-priority thumbnail for active page (+ small ±2/±4 prefetch)
+            active_now = getattr(self, 'current_page_index', 0)
+            if 0 <= active_now < page_count:
+                self.request_thumbnail(active_now, session=sess, priority=pdf_handler.PRIORITY_VISIBLE)
+        else:
+            # Inactive background tab: keep thumbnail RAM strictly capped
+            self._trim_session_thumbnails(sess, max_keep=self._THUMBNAIL_LRU_MAX_INACTIVE_TAB)
 
     def _get_active_page_layout_mode(self) -> str:
         """Return normalized active page layout mode ('single', 'two_page', or 'book_cover')."""
@@ -7266,6 +7335,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cache = getattr(sess, 'page_objects_cache', None)
             if cache is not None and hasattr(cache, 'configure_for_eco_mode'):
                 cache.configure_for_eco_mode(self.is_eco_mode)
+            if hasattr(self, '_trim_session_thumbnails'):
+                self._trim_session_thumbnails(sess)
+            if self.is_eco_mode:
+                pdf_handler.release_cached_image_bytes(getattr(sess, 'editable_images', None))
+                if isinstance(cache, dict):
+                    for _p_data in cache.values():
+                        if isinstance(_p_data, dict):
+                            pdf_handler.release_cached_image_bytes(_p_data.get('images'))
         fallback_cache = getattr(self, '_fallback_page_objects_cache', None)
         if fallback_cache is not None and hasattr(fallback_cache, 'configure_for_eco_mode'):
             fallback_cache.configure_for_eco_mode(self.is_eco_mode)
@@ -8270,6 +8347,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 except Exception as e:
                     print(f"Warning caching thumbnail on save: {e}")
 
+                if target_sess:
+                    pdf_handler.release_cached_image_bytes(getattr(target_sess, 'editable_images', None))
+                    t_cache = getattr(target_sess, 'page_objects_cache', None)
+                    if isinstance(t_cache, dict):
+                        for _p_data in t_cache.values():
+                            if isinstance(_p_data, dict):
+                                pdf_handler.release_cached_image_bytes(_p_data.get('images'))
                 self.load_document(save_path, target_page=page_to_restore, in_new_tab=False, force_reload=True)
                 self.status_label.set_text(_("saved").format(os.path.basename(save_path)))
             else:
@@ -24092,6 +24176,81 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     # SyncTeX Forward Search, Single-Instance Document Focus & Pulse
     # ------------------------------------------------------------------
+
+    _SYNCTEX_ASYNC_SIZE_THRESHOLD = 256 * 1024  # 256 KiB
+
+    def _load_synctex_for_session_maybe_async(self, session):
+        """Load SyncTeX synchronously for small files or asynchronously for large `.synctex.gz` files."""
+        if session is None or not getattr(session, 'pdf_path', None):
+            return None
+        from .synctex_engine import find_synctex_file
+
+        st_path = find_synctex_file(session.pdf_path)
+        if not st_path:
+            session.synctex_doc = None
+            session.synctex_file_path = None
+            return None
+
+        try:
+            st_size = os.path.getsize(st_path)
+        except OSError:
+            st_size = 0
+
+        if st_size <= self._SYNCTEX_ASYNC_SIZE_THRESHOLD:
+            return self._load_synctex_for_session(session)
+
+        return self._load_synctex_for_session_async(session, st_path)
+
+    def _load_synctex_for_session_async(self, session, st_path: Optional[str] = None):
+        """Parse a large `.synctex`/`.synctex.gz` file on a background daemon thread."""
+        if session is None or not getattr(session, 'pdf_path', None):
+            return None
+        from .synctex_engine import SyncTeXDocument, find_synctex_file
+
+        pdf_path = session.pdf_path
+        target_path = st_path or find_synctex_file(pdf_path)
+        if not target_path:
+            session.synctex_doc = None
+            session.synctex_file_path = None
+            return None
+
+        session.synctex_file_path = target_path
+        target_doc = getattr(session, 'doc', None)
+        win_ref = weakref.ref(self)
+        sess_ref = weakref.ref(session)
+
+        def _worker():
+            try:
+                st_doc = SyncTeXDocument(
+                    pdf_path=pdf_path,
+                    synctex_path=target_path,
+                    auto_load=True,
+                )
+                if not st_doc.is_loaded:
+                    st_doc = None
+            except Exception as exc:
+                print(f"Warning loading SyncTeX file {target_path}: {exc}")
+                st_doc = None
+
+            def _apply():
+                win = win_ref()
+                sess = sess_ref()
+                if win is None or sess is None:
+                    return False
+                if getattr(sess, 'doc', None) is not target_doc or target_doc is None:
+                    return False
+                sessions = getattr(win, 'sessions', None)
+                if isinstance(sessions, list) and sess not in sessions:
+                    return False
+                sess.synctex_doc = st_doc
+                sess.synctex_file_path = st_doc.synctex_path if st_doc else None
+                return False
+
+            GLib.idle_add(_apply)
+
+        t = threading.Thread(target=_worker, name="synctex-loader", daemon=True)
+        t.start()
+        return t
 
     def _load_synctex_for_session(self, session, force_reload: bool = False):
         """Discover and load/refresh `.synctex.gz` or `.synctex` data for `session`."""

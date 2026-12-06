@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import zlib
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
 # Exact conversion factor from TeX scaled points (sp) to PDF PostScript points (bp):
@@ -42,7 +42,7 @@ _VBOX_KINDS = frozenset({"vbox", "void_vbox"})
 _LEAF_KINDS = frozenset({"current", "kern", "glue", "math"})
 
 
-@dataclass
+@dataclass(slots=True)
 class SyncTeXHighlight:
     """A resolved PDF highlight box produced by SyncTeX forward search."""
 
@@ -77,7 +77,7 @@ class SyncTeXHighlight:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class SyncTeXLocation:
     """A resolved TeX source location produced by SyncTeX backward search."""
 
@@ -91,7 +91,7 @@ class SyncTeXLocation:
         return (self.tex_path, self.line, self.column)
 
 
-@dataclass
+@dataclass(slots=True)
 class SyncTeXRecord:
     """Internal parsed SyncTeX node record in PDF point coordinates (top-left origin)."""
 
@@ -431,7 +431,7 @@ class SyncTeXDocument:
         self._loaded = False
 
     def load(self, synctex_path: Optional[str] = None) -> bool:
-        """Read and parse `.synctex.gz` or `.synctex` from disk."""
+        """Stream and parse `.synctex.gz` or `.synctex` from disk line-by-line."""
         target = _normalize_fs_path(synctex_path) if synctex_path else self.synctex_path
         if not target and self.pdf_path:
             target = find_synctex_file(self.pdf_path)
@@ -445,19 +445,15 @@ class SyncTeXDocument:
             with open(target, "rb") as fh:
                 magic = fh.read(2)
             is_gzip = target.lower().endswith(".gz") or magic == b"\x1f\x8b"
-            if is_gzip:
-                with gzip.open(target, "rb") as gz:
-                    raw_bytes = gz.read()
-            else:
-                with open(target, "rb") as fh:
-                    raw_bytes = fh.read()
-            text = raw_bytes.decode("utf-8", errors="replace")
             self.mtime = os.path.getmtime(target)
+            if is_gzip:
+                with gzip.open(target, "rt", encoding="utf-8", errors="replace") as gz:
+                    return self.parse_lines(gz, base_dir=base_dir)
+            with open(target, "r", encoding="utf-8", errors="replace") as fh:
+                return self.parse_lines(fh, base_dir=base_dir)
         except (OSError, EOFError, zlib.error):
             self._reset()
             return False
-
-        return self.parse_text(text, base_dir=base_dir)
 
     def reload_if_changed(self) -> bool:
         """Reload the SyncTeX file if it appeared or its mtime changed on disk."""
@@ -492,8 +488,15 @@ class SyncTeXDocument:
 
     def parse_text(self, content: str, base_dir: str = "") -> bool:
         """Parse SyncTeX Version 1 textual content into internal page and line indices."""
-        self._reset()
         if not content:
+            self._reset()
+            return False
+        return self.parse_lines(content.splitlines(), base_dir=base_dir)
+
+    def parse_lines(self, lines: Iterable[str], base_dir: str = "") -> bool:
+        """Stream-parse an iterable of SyncTeX Version 1 lines into internal page and line indices."""
+        self._reset()
+        if lines is None:
             return False
 
         self._base_dir = base_dir or (
@@ -507,7 +510,7 @@ class SyncTeXDocument:
         last_v = 0
         scale = self.scale
 
-        for raw_line in content.splitlines():
+        for raw_line in lines:
             if not raw_line:
                 continue
             line = raw_line.rstrip("\r\n")

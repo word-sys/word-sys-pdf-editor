@@ -1213,7 +1213,7 @@ PRESET_SCALES = {
 }
 
 
-@dataclass
+@dataclass(slots=True)
 class ScaleCalibration:
     """Document scale calibration for architectural, engineering, and precision drawings.
 
@@ -1679,6 +1679,33 @@ class PdfPage(GObject.GObject):
 
     def __init__(self, index, thumbnail=None):
         super().__init__(index=index, thumbnail=thumbnail)
+        self._cached_texture = None
+        self._cached_texture_src = None
+
+    def get_texture(self):
+        """Return a cached Gdk.Texture for the current thumbnail pixbuf (avoids re-allocating on bind)."""
+        pb = self.thumbnail
+        if pb is None:
+            self._cached_texture = None
+            self._cached_texture_src = None
+            return None
+        if self._cached_texture is not None and self._cached_texture_src is pb:
+            return self._cached_texture
+        try:
+            from gi.repository import Gdk
+            tex = Gdk.Texture.new_for_pixbuf(pb)
+            self._cached_texture = tex
+            self._cached_texture_src = pb
+            return tex
+        except Exception:
+            return None
+
+    def clear_thumbnail(self):
+        """Release thumbnail pixbuf and cached texture."""
+        self._cached_texture = None
+        self._cached_texture_src = None
+        if self.thumbnail is not None:
+            self.thumbnail = None
 
 
 class PageObjectsCache(dict):
@@ -1805,7 +1832,7 @@ class PageObjectsCache(dict):
         super().clear()
 
 
-@dataclass
+@dataclass(slots=True)
 class TocEntry:
     """Represents a single Table of Contents / Bookmark outline entry."""
     level: int = 1
@@ -1987,6 +2014,8 @@ class DocumentSession:
     cached_inpage_toc_links: Dict[Any, Any] = field(default_factory=dict)
     spatial_indices: Dict[Any, Any] = field(default_factory=dict)
     doc_page_sizes_cache: Optional[Dict[int, Tuple[float, float]]] = None
+    thumbnail_lru: Any = field(default_factory=collections.OrderedDict)
+    thumb_generation_id: int = 0
 
     def __post_init__(self):
         """Ensure Gio.ListStore for pages_model if not provided and apply view mode settings."""
@@ -2100,6 +2129,8 @@ class DocumentSession:
                 self.pages_model.remove_all()
             except Exception:
                 pass
+        if isinstance(self.thumbnail_lru, dict):
+            self.thumbnail_lru.clear()
         if self.doc is not None:
             try:
                 from . import pdf_handler
