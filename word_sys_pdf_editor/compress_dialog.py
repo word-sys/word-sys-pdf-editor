@@ -55,6 +55,14 @@ class CompressionDialog(Adw.Window):
         self.connect("destroy", self._on_destroy_cleanup)
         self._trigger_recalculation()
 
+    def close(self) -> None:
+        self._cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        super().destroy()
+
     def _on_close_request(self, _win=None) -> bool:
         self._cleanup()
         return False

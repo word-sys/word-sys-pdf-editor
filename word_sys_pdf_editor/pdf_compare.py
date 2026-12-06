@@ -647,6 +647,14 @@ class PdfCompareDialog(Adw.Window):
                 pass
         self._owned_doc_b = False
 
+    def close(self) -> None:
+        self._cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        super().destroy()
+
     def _cleanup(self) -> None:
         """Release owned comparison document and heavy NumPy/Cairo diff buffers."""
         self._release_owned_doc_b()

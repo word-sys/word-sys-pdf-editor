@@ -709,6 +709,14 @@ class CompressionCompareDialog(Adw.Window):
             callback=_do_save,
         )
 
+    def close(self) -> None:
+        self._cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        super().destroy()
+
     def _on_close_request(self, _win=None) -> bool:
         self._cleanup()
         return False

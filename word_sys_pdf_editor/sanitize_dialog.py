@@ -192,6 +192,14 @@ class SanitizeDialog(Adw.Window):
         self.document_id_row.set_activatable_widget(self.document_id_switch)
         options_group.add(self.document_id_row)
 
+    def close(self) -> None:
+        self._on_destroy_cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._on_destroy_cleanup()
+        super().destroy()
+
     def _on_destroy_cleanup(self, _win=None):
         self.on_confirm_callback = None
         self.parent_window = None

@@ -4680,6 +4680,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_open_compress=lambda: self.on_compress_document(None, None) if hasattr(self, "on_compress_document") else None,
         )
         self._properties_dialog = dlg
+        dlg.connect("close-request", lambda _d: (setattr(self, "_properties_dialog", None) if getattr(self, "_properties_dialog", None) is _d else None, False)[1])
         dlg.connect("destroy", lambda _d: setattr(self, "_properties_dialog", None) if getattr(self, "_properties_dialog", None) is _d else None)
         if present:
             dlg.present()
@@ -4696,6 +4697,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 pass
         dlg = QuickCommandPalette(editor_window=self)
         self._command_palette_dialog = dlg
+        dlg.connect("close-request", lambda _d: (setattr(self, "_command_palette_dialog", None) if getattr(self, "_command_palette_dialog", None) is _d else None, False)[1])
         dlg.connect("destroy", lambda _d: setattr(self, "_command_palette_dialog", None) if getattr(self, "_command_palette_dialog", None) is _d else None)
         if present:
             dlg.present()
@@ -4718,6 +4720,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             file_path=self._get_active_file_path(),
         )
         self._split_impose_dialog = dlg
+        dlg.connect("close-request", lambda _d: (setattr(self, "_split_impose_dialog", None) if getattr(self, "_split_impose_dialog", None) is _d else None, False)[1])
         dlg.connect("destroy", lambda _d: setattr(self, "_split_impose_dialog", None) if getattr(self, "_split_impose_dialog", None) is _d else None)
         if present:
             dlg.present()
@@ -4742,6 +4745,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             file_path=self._get_active_file_path(),
         )
         self._watermark_header_dialog = dlg
+        dlg.connect("close-request", lambda _d: (setattr(self, "_watermark_header_dialog", None) if getattr(self, "_watermark_header_dialog", None) is _d else None, False)[1])
         dlg.connect("destroy", lambda _d: setattr(self, "_watermark_header_dialog", None) if getattr(self, "_watermark_header_dialog", None) is _d else None)
         if present:
             dlg.present()
@@ -4764,6 +4768,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             doc_a_path=self._get_active_file_path(),
         )
         self._pdf_compare_dialog = dlg
+        dlg.connect("close-request", lambda _d: (setattr(self, "_pdf_compare_dialog", None) if getattr(self, "_pdf_compare_dialog", None) is _d else None, False)[1])
         dlg.connect("destroy", lambda _d: setattr(self, "_pdf_compare_dialog", None) if getattr(self, "_pdf_compare_dialog", None) is _d else None)
         if present:
             dlg.present()

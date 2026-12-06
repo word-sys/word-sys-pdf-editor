@@ -277,7 +277,9 @@ def test_background_save_worker_threading_and_progress_spinner():
         assert len(finished_events) == 1
         assert finished_events[0][0] is True
     finally:
-        doc.close()
+        win.close_document()
+        if not getattr(doc, "is_closed", False):
+            doc.close()
         if os.path.exists(save_path):
             os.remove(save_path)
 

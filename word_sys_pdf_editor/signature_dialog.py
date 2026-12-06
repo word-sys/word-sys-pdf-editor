@@ -653,6 +653,14 @@ class DigitalSignatureDialog(Adw.Window):
         self.custom_tsa_row.set_visible(is_custom)
         self.tsa_auth_row.set_visible(is_custom)
 
+    def close(self) -> None:
+        self._cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        super().destroy()
+
     def _on_close_request(self, _win=None) -> bool:
         self._cleanup()
         return False

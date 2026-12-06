@@ -1101,6 +1101,14 @@ class CopyPagesToTabDialog(Adw.Window):
             self.copy_btn.set_sensitive(False)
         return is_valid
 
+    def close(self) -> None:
+        self._on_destroy_cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._on_destroy_cleanup()
+        super().destroy()
+
     def _on_destroy_cleanup(self, _win=None):
         self.target_specs = []
         self.parent_window = None
