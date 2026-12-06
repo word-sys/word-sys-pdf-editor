@@ -1885,9 +1885,15 @@ class FlattenCommand(Command):
         doc = self._get_doc()
         if self.pre_pdf_bytes and doc:
             restore_doc = fitz.open(stream=self.pre_pdf_bytes, filetype="pdf")
-            for i in range(doc.page_count - 1, -1, -1):
-                doc.delete_page(i)
-            doc.insert_pdf(restore_doc)
+            try:
+                for i in range(doc.page_count - 1, -1, -1):
+                    doc.delete_page(i)
+                doc.insert_pdf(restore_doc)
+            finally:
+                try:
+                    restore_doc.close()
+                except Exception:
+                    pass
             pdf_handler.invalidate_page_cache(doc)
 
         sess = self._get_target_session()
@@ -1962,14 +1968,18 @@ class EmbedOCRTextCommand(Command):
                     if snap is not None:
                         self.pre_snapshots[p] = snap
                     if p not in self.ocr_words_by_page and ocr_results and p in ocr_results:
-                        ocr_doc = ocr_results[p]
-                        try:
-                            self.ocr_words_by_page[p] = pdf_handler.extract_ocr_words_for_page(doc[p], ocr_doc)
-                        finally:
+                        ocr_val = ocr_results[p]
+                        if isinstance(ocr_val, list):
+                            self.ocr_words_by_page[p] = copy.deepcopy(ocr_val)
+                        elif ocr_val is not None:
                             try:
-                                ocr_doc.close()
-                            except Exception:
-                                pass
+                                self.ocr_words_by_page[p] = pdf_handler.extract_ocr_words_for_page(doc[p], ocr_val)
+                            finally:
+                                if hasattr(ocr_val, "close"):
+                                    try:
+                                        ocr_val.close()
+                                    except Exception:
+                                        pass
 
         self.pre_editable_texts = copy.deepcopy(self._get_collection('editable_texts'))
         sess = self._get_target_session()

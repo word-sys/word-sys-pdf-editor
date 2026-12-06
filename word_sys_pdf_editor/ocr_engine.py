@@ -666,20 +666,22 @@ def extract_ocr_words_with_confidence(
     )
     words_list = []
     try:
-        temp_doc = fitz.open(stream=ocr_bytes)
-        for w in temp_doc[0].get_text("words"):
-            if len(w) >= 5 and str(w[4]).strip():
-                text_str = str(w[4]).strip()
-                wx0 = float(w[0]) * (pw / max(temp_doc[0].rect.width, 1.0))
-                wy0 = float(w[1]) * (ph / max(temp_doc[0].rect.height, 1.0))
-                wx1 = float(w[2]) * (pw / max(temp_doc[0].rect.width, 1.0))
-                wy1 = float(w[3]) * (ph / max(temp_doc[0].rect.height, 1.0))
-                words_list.append({
-                    "bbox": (min(wx0, wx1), min(wy0, wy1), max(wx0, wx1), max(wy0, wy1)),
-                    "text": text_str,
-                    "confidence": estimate_word_confidence(text_str),
-                })
-        temp_doc.close()
+        with fitz.open(stream=ocr_bytes) as temp_doc:
+            page0 = temp_doc[0]
+            page0_w = max(page0.rect.width, 1.0)
+            page0_h = max(page0.rect.height, 1.0)
+            for w in page0.get_text("words"):
+                if len(w) >= 5 and str(w[4]).strip():
+                    text_str = str(w[4]).strip()
+                    wx0 = float(w[0]) * (pw / page0_w)
+                    wy0 = float(w[1]) * (ph / page0_h)
+                    wx1 = float(w[2]) * (pw / page0_w)
+                    wy1 = float(w[3]) * (ph / page0_h)
+                    words_list.append({
+                        "bbox": (min(wx0, wx1), min(wy0, wy1), max(wx0, wx1), max(wy0, wy1)),
+                        "text": text_str,
+                        "confidence": estimate_word_confidence(text_str),
+                    })
     except Exception as e:
         print(f"Error extracting in-process OCR words: {e}")
 
@@ -827,9 +829,8 @@ def detect_page_orientation(page: fitz.Page, dpi: int = 100, language: str = "en
             px = fitz.Pixmap(fitz.csRGB, rot_img.width, rot_img.height, rot_img.tobytes(), False)
             try:
                 ocr_bytes = perform_ocr_on_pixmap(px, language=language, compress=True, tessdata_dir=tessdata_dir)
-                test_doc = fitz.open("pdf", ocr_bytes)
-                words = [w[4] for w in test_doc[0].get_text("words")]
-                test_doc.close()
+                with fitz.open("pdf", ocr_bytes) as test_doc:
+                    words = [w[4] for w in test_doc[0].get_text("words")]
 
                 score = 0
                 for w in words:
@@ -849,6 +850,8 @@ def detect_page_orientation(page: fitz.Page, dpi: int = 100, language: str = "en
                     best_orient = rot
             except Exception:
                 pass
+            finally:
+                del px
 
         return best_orient
     except Exception as e:
@@ -1098,12 +1101,20 @@ class StreamingOCRPipeline:
                             pdf_handler.restore_page_from_snapshot(self.doc, p_num)
                         break
 
-                    if doc_lock is not None:
-                        with doc_lock:
-                            if not getattr(self.doc, "is_closed", False):
-                                ocr_words = pdf_handler.extract_ocr_words_for_page(self.doc[p_num], ocr_doc)
-                    else:
-                        ocr_words = pdf_handler.extract_ocr_words_for_page(self.doc[p_num], ocr_doc)
+                    try:
+                        if doc_lock is not None:
+                            with doc_lock:
+                                if not getattr(self.doc, "is_closed", False):
+                                    ocr_words = pdf_handler.extract_ocr_words_for_page(self.doc[p_num], ocr_doc)
+                        else:
+                            ocr_words = pdf_handler.extract_ocr_words_for_page(self.doc[p_num], ocr_doc)
+                    finally:
+                        if ocr_doc is not None and hasattr(ocr_doc, "close"):
+                            try:
+                                ocr_doc.close()
+                            except Exception:
+                                pass
+                        ocr_doc = None
 
                     elapsed = max(0.0005, time.perf_counter() - t0)
                     self.page_durations.append(elapsed)
@@ -1112,7 +1123,7 @@ class StreamingOCRPipeline:
                     self.eta_seconds = avg_dur * remaining
 
                     self.completed_pages.append(p_num)
-                    self.results[p_num] = ocr_doc
+                    self.results[p_num] = ocr_words
                     self.ocr_words_by_page[p_num] = ocr_words
 
                     post_progress = {
@@ -1126,7 +1137,7 @@ class StreamingOCRPipeline:
                     }
                     page_payload = {
                         "page_num": p_num,
-                        "ocr_doc": ocr_doc,
+                        "ocr_doc": None,
                         "ocr_words": ocr_words,
                         "pre_snapshot": pre_snapshot,
                         "language": self.language,

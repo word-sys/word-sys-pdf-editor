@@ -3869,6 +3869,7 @@ def export_document(
                     else:
                         return False, "Failed to serialize in-memory PDF document for export."
     elif source_pdf_path and os.path.exists(source_pdf_path):
+        temp_doc = None
         try:
             temp_doc = fitz.open(source_pdf_path)
             if temp_doc.is_encrypted:
@@ -3884,6 +3885,12 @@ def export_document(
                 pdf_input = source_pdf_path
         except Exception:
             pdf_input = source_pdf_path
+        finally:
+            if temp_doc is not None and not getattr(temp_doc, "is_closed", False):
+                try:
+                    temp_doc.close()
+                except Exception:
+                    pass
     else:
         return False, "No valid document or file path provided for export."
 
@@ -6822,6 +6829,7 @@ def insert_blank_page(doc, page_index=None, width=None, height=None):
 
 def merge_pdf_pages(target_doc, source_pdf_path, insert_position=None):
     """Merge PDF pages."""
+    source_doc = None
     try:
         source_doc = fitz.open(source_pdf_path)
         source_page_count = source_doc.page_count
@@ -6830,14 +6838,18 @@ def merge_pdf_pages(target_doc, source_pdf_path, insert_position=None):
             return False, _("err_source_pdf_empty"), 0
         
         target_doc.insert_pdf(source_doc, from_page=0, to_page=source_page_count - 1)
-        
-        source_doc.close()
         invalidate_page_cache(target_doc)
         
         return True, _("success_merged_pages", source_page_count), source_page_count
     
     except Exception as e:
         return False, _("err_merging_pdf", e), 0
+    finally:
+        if source_doc is not None and not getattr(source_doc, "is_closed", False):
+            try:
+                source_doc.close()
+            except Exception:
+                pass
 
 
 def parse_page_range_string(
@@ -9970,6 +9982,8 @@ def flatten_page_annotations(doc, page_num: int, include_forms: bool = False, se
     """
     if not doc or page_num < 0 or page_num >= doc.page_count:
         return False, "Invalid document or page index"
+    temp_doc = None
+    burn_doc = None
     try:
         # 1. Create a 1-page temp document for page_num to compose all elements
         temp_doc = fitz.open()
@@ -10063,6 +10077,7 @@ def flatten_page_annotations(doc, page_num: int, include_forms: bool = False, se
         mat = fitz.Matrix(zoom, zoom)
         pix = tp.get_pixmap(matrix=mat, annots=True)
         img_bytes = pix.tobytes("png")
+        del pix
 
         # 6. Create clean replacement page with exact same dimensions and burn image into content stream
         burn_doc = fitz.open()
@@ -10111,8 +10126,6 @@ def flatten_page_annotations(doc, page_num: int, include_forms: bool = False, se
         # 9. Replace page in original document
         doc.delete_page(page_num)
         doc.insert_pdf(burn_doc, from_page=0, to_page=0, start_at=page_num)
-        burn_doc.close()
-        temp_doc.close()
 
         if hasattr(doc, '_page_cache') and isinstance(doc._page_cache, dict):
             doc._page_cache.clear()
@@ -10123,6 +10136,17 @@ def flatten_page_annotations(doc, page_num: int, include_forms: bool = False, se
         print(f"Error flattening annotations on page {page_num}: {e}")
         traceback.print_exc()
         return False, str(e)
+    finally:
+        if burn_doc is not None and not getattr(burn_doc, "is_closed", False):
+            try:
+                burn_doc.close()
+            except Exception:
+                pass
+        if temp_doc is not None and not getattr(temp_doc, "is_closed", False):
+            try:
+                temp_doc.close()
+            except Exception:
+                pass
 
 
 def flatten_document_annotations(doc, page_indices: Optional[List[int]] = None, include_forms: bool = False, session_objects_by_page: Optional[dict] = None) -> tuple[bool, Optional[str]]:

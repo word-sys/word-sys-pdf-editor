@@ -319,6 +319,16 @@ def create_pkcs11_signer(
     cleaned_cert_id = cert_id if (cert_id is not None and len(cert_id) > 0) else None
     cleaned_cert_label = str(cert_label).strip() if (cert_label is not None and str(cert_label).strip()) else None
 
+    session = None
+    def _close_session_safely() -> None:
+        nonlocal session
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+            session = None
+
     try:
         session = p11_signer.open_pkcs11_session(
             lib_location=module_path,
@@ -362,13 +372,18 @@ def create_pkcs11_signer(
         return signer, session, None
 
     except PinIncorrect:
+        _close_session_safely()
         return None, None, "Incorrect PIN for hardware token"
     except PinLocked:
+        _close_session_safely()
         return None, None, "Hardware token PIN is locked. PUK unblock required"
     except DeviceRemoved:
+        _close_session_safely()
         return None, None, "Smart card or hardware token was removed"
     except PKCS11Error as pk_err:
+        _close_session_safely()
         return None, None, f"PKCS#11 hardware token error: {pk_err}"
     except Exception as exc:
+        _close_session_safely()
         logging.error("Failed to initialize PKCS#11 signer: %s", exc)
         return None, None, f"Hardware signer initialization failed: {exc}"
