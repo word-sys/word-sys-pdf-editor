@@ -2007,6 +2007,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._active_session.view_mode = new_val
         if new_val:
             PdfEditorWindow._cancel_edit_objects_debounce(self)
+            if getattr(self, "crop_mode_active", False) is True and hasattr(self, "exit_crop_mode"):
+                self.exit_crop_mode()
+            wm_dlg = getattr(self, "_watermark_header_dialog", None)
+            if wm_dlg is not None:
+                try:
+                    wm_dlg.close()
+                except Exception:
+                    pass
+                self._watermark_header_dialog = None
         elif was_view_mode and not new_val:
             PdfEditorWindow._ensure_current_page_objects_loaded(self)
 
@@ -4151,6 +4160,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def enter_crop_mode(self, page_index: Optional[int] = None) -> bool:
         """Enter interactive Visual Page Crop mode with a draggable crop box overlay."""
+        if getattr(self, "view_mode", False) is True:
+            self.exit_crop_mode()
+            return False
         if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) == 0:
             self.exit_crop_mode()
             return False
@@ -4545,6 +4557,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_watermark_headers(self, action=None, param=None, present: bool = True):
         """Open the Batch Watermarks, Headers/Footers, Page Numbers & Bates Numbering window."""
+        if getattr(self, "view_mode", False) is True:
+            return None
         if not self.doc or getattr(self.doc, "is_closed", False):
             return None
         from .watermark_header_dialog import WatermarkHeaderDialog
@@ -5196,9 +5210,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "protect_document",
             "digitally_sign_document",
             "inspect_digital_signatures",
-            "flatten_annotations",
-            "sanitize_document",
-            "ocr_document",
             "find",
             "toggle_left_sidebar",
             "toggle_annotations",
@@ -5291,25 +5302,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             
         if hasattr(self, 'add_page_button'):
             self.add_page_button.set_sensitive(in_edit and has_doc)
-        if hasattr(self, 'crop_page_button'):
-            self.crop_page_button.set_sensitive(has_doc)
+        if hasattr(self, 'crop_page_button') and self.crop_page_button:
+            self.crop_page_button.set_sensitive(in_edit and has_doc)
+            crop_base_tip = _("crop_page_tip")
+            if locked_tip_suffix:
+                self.crop_page_button.set_tooltip_text(f"{crop_base_tip}\n({locked_tip_suffix})")
+            else:
+                self.crop_page_button.set_tooltip_text(crop_base_tip)
+        for edit_act_name in (
+            "crop_pages",
+            "watermark_headers",
+            "flatten_annotations",
+            "sanitize_document",
+            "ocr_document",
+        ):
+            edit_act = self.lookup_action(edit_act_name)
+            if edit_act:
+                edit_act.set_enabled(in_edit and has_doc)
         if self.lookup_action("document_properties"):
             self.lookup_action("document_properties").set_enabled(has_doc)
         if self.lookup_action("split_impose_pdf"):
             self.lookup_action("split_impose_pdf").set_enabled(has_doc)
-        if self.lookup_action("watermark_headers"):
-            self.lookup_action("watermark_headers").set_enabled(has_doc)
         if self.lookup_action("compare_pdfs"):
             self.lookup_action("compare_pdfs").set_enabled(has_doc)
 
         if hasattr(self, 'rotate_page_cw_button'):
-            self.rotate_page_cw_button.set_sensitive(has_doc and has_pages)
+            self.rotate_page_cw_button.set_sensitive(in_edit and has_doc and has_pages)
         if hasattr(self, 'rotate_page_ccw_button'):
-            self.rotate_page_ccw_button.set_sensitive(has_doc and has_pages)
+            self.rotate_page_ccw_button.set_sensitive(in_edit and has_doc and has_pages)
         if self.lookup_action("rotate_page_cw"):
-            self.lookup_action("rotate_page_cw").set_enabled(has_doc and has_pages)
+            self.lookup_action("rotate_page_cw").set_enabled(in_edit and has_doc and has_pages)
         if self.lookup_action("rotate_page_ccw"):
-            self.lookup_action("rotate_page_ccw").set_enabled(has_doc and has_pages)
+            self.lookup_action("rotate_page_ccw").set_enabled(in_edit and has_doc and has_pages)
+        toc_sb = getattr(self, "toc_sidebar", None)
+        if toc_sb is not None and hasattr(toc_sb, "_update_edit_controls_sensitivity"):
+            try:
+                toc_sb._update_edit_controls_sensitivity()
+            except Exception:
+                pass
         if self.lookup_action("copy_page"):
             self.lookup_action("copy_page").set_enabled(has_doc and has_pages)
         can_paste_page = in_edit and has_doc and self.has_page_clipboard()
@@ -15453,6 +15483,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         def on_cw(b):
             popover.popdown()
             self.rotate_current_page(90, page_index=page_index)
+        in_edit_menu = not getattr(self, 'view_mode', False)
+        btn_cw.set_sensitive(in_edit_menu)
         btn_cw.connect("clicked", on_cw)
         popover_box.append(btn_cw)
         menu_buttons["rotate_cw"] = btn_cw
@@ -15460,6 +15492,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         btn_ccw = Gtk.Button(label=_("rotate_ccw"))
         btn_ccw.add_css_class("flat")
         btn_ccw.set_tooltip_text("Ctrl+Shift+L")
+        btn_ccw.set_sensitive(in_edit_menu)
         def on_ccw(b):
             popover.popdown()
             self.rotate_current_page(-90, page_index=page_index)
@@ -15469,6 +15502,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         btn_crop = Gtk.Button(label=_("crop_page_menu"))
         btn_crop.add_css_class("flat")
+        btn_crop.set_sensitive(in_edit_menu)
         def on_crop_thumb(_b):
             popover.popdown()
             self.enter_crop_mode(page_index=page_index)

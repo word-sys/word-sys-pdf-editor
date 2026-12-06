@@ -215,6 +215,19 @@ class TestWatermarkHeaderDialogAndUndoIntegration(unittest.TestCase):
         try:
             win.set_active_session(sess)
             self.assertIn("win.watermark_headers", _collect_menu_actions(win.hamburger_menu_model))
+
+            # Blocked in View Mode (action disabled, dialog returns None, excluded from Command Palette)
+            self.assertFalse(win.lookup_action("watermark_headers").get_enabled())
+            self.assertIsNone(win.on_watermark_headers(present=False))
+            view_palette_ids = {item.item_id for item in build_window_palette_items(win)}
+            self.assertNotIn("action:watermark_headers", view_palette_ids)
+            self.assertNotIn("action:crop_pages", view_palette_ids)
+            self.assertNotIn("tool:add_text", view_palette_ids)
+
+            # Switch to Edit Mode -> Watermarks & Command Palette edit items become active
+            win.view_mode = False
+            win._update_ui_state()
+            self.assertTrue(win.lookup_action("watermark_headers").get_enabled())
             palette_ids = {item.item_id for item in build_window_palette_items(win)}
             self.assertIn("action:watermark_headers", palette_ids)
 

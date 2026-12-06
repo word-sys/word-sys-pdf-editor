@@ -598,6 +598,19 @@ class TestInteractiveTocEditor(unittest.TestCase):
                 win.set_active_session(sess)
                 sb = win.toc_sidebar
 
+                # Bookmark editing buttons & dialogs are blocked in View Mode
+                self.assertFalse(sb.add_bookmark_btn.get_sensitive())
+                self.assertFalse(sb.auto_generate_toc_btn.get_sensitive())
+                self.assertFalse(sb.link_inpage_toc_btn.get_sensitive())
+                self.assertIsNone(sb.open_add_dialog(present=False))
+                self.assertIsNone(sb.open_auto_generate_dialog(present=False))
+                self.assertIsNone(sb.open_link_inpage_toc_dialog(present=False))
+
+                # Switch to Edit Mode -> interactive bookmark editing enabled
+                win.view_mode = False
+                win._update_ui_state()
+                self.assertTrue(sb.add_bookmark_btn.get_sensitive())
+
                 # Add two root bookmarks and one child
                 c1 = sb.add_entry("Part One", page_number=0, dest_y=25.0)
                 c2 = sb.add_entry("Part Two", page_number=2, dest_y=40.0)
@@ -689,6 +702,8 @@ class TestInteractiveTocEditor(unittest.TestCase):
             sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
             try:
                 win.set_active_session(sess)
+                win.view_mode = False
+                win._update_ui_state()
                 win._switch_active_page(2)
                 sb = win.toc_sidebar
 
@@ -853,6 +868,8 @@ class TestAutoGenerateTocFromHeadings(unittest.TestCase):
             sess.toc_modified = False
             try:
                 win.set_active_session(sess)
+                win.view_mode = False
+                win._update_ui_state()
                 sb = win.toc_sidebar
 
                 dlg = sb.open_auto_generate_dialog(max_levels=3, present=False)
@@ -1413,8 +1430,11 @@ class TestSmartInPageTocLinkingAndEmbedding(unittest.TestCase):
                 self.assertTrue(win.navigate_back())
                 self.assertEqual(win.current_page_index, 1)
 
-                # 2. Open LinkInPageTocDialog (modern Adw.Window), uncheck 1 row, and embed 3 persistent PDF links
+                # 2. Switch to Edit Mode, open LinkInPageTocDialog (modern Adw.Window), uncheck 1 row, and embed 3 persistent PDF links
                 sb = win.toc_sidebar
+                self.assertIsNone(sb.open_link_inpage_toc_dialog(present=False))
+                win.view_mode = False
+                win._update_ui_state()
                 dlg = sb.open_link_inpage_toc_dialog(present=False)
                 self.assertIsInstance(dlg, LinkInPageTocDialog)
                 self.assertIsInstance(dlg, Adw.Window)

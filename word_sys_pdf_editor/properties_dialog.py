@@ -75,6 +75,12 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         self._build_attachments_page()
         self._build_structure_inspector_page()
 
+    def _is_editable(self) -> bool:
+        """Return True iff the parent editor window is in Edit Mode (not View Mode)."""
+        if self.editor_window is not None and getattr(self.editor_window, "view_mode", False) is True:
+            return False
+        return True
+
     # ------------------------------------------------------------------
     # Tab 1: Metadata Editor & File Summary
     # ------------------------------------------------------------------
@@ -94,6 +100,7 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         self.apply_metadata_btn = Gtk.Button(label=_("props_apply_metadata"))
         self.apply_metadata_btn.add_css_class("suggested-action")
         self.apply_metadata_btn.set_valign(Gtk.Align.CENTER)
+        self.apply_metadata_btn.set_sensitive(self._is_editable())
         self.apply_metadata_btn.connect("clicked", lambda _b: self.apply_metadata_edits())
         edit_group.set_header_suffix(self.apply_metadata_btn)
 
@@ -105,11 +112,13 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             ("creator", "props_field_creator"),
             ("producer", "props_field_producer"),
         )
+        can_edit = self._is_editable()
         for key, label_key in field_specs:
             row = Adw.ActionRow()
             row.set_title(_escape_markup(_(label_key)))
             entry = Gtk.Entry()
             entry.set_text(meta.get(key, ""))
+            entry.set_editable(can_edit)
             entry.set_valign(Gtk.Align.CENTER)
             entry.set_width_chars(28)
             entry.set_hexpand(False)
@@ -160,6 +169,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
 
     def apply_metadata_edits(self) -> bool:
         """Apply edited metadata fields through EditMetadataCommand for full Undo/Redo."""
+        if not self._is_editable():
+            return False
         if not self.doc or getattr(self.doc, "is_closed", False):
             return False
 
@@ -306,6 +317,7 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         self.attach_file_btn = Gtk.Button(label=_("props_attach_file_btn"))
         self.attach_file_btn.add_css_class("suggested-action")
         self.attach_file_btn.set_valign(Gtk.Align.CENTER)
+        self.attach_file_btn.set_sensitive(self._is_editable())
         self.attach_file_btn.connect("clicked", lambda _b: self._prompt_attach_file())
         group.set_header_suffix(self.attach_file_btn)
 
@@ -351,6 +363,7 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             btn_del = Gtk.Button.new_from_icon_name("user-trash-symbolic")
             btn_del.add_css_class("flat")
             btn_del.set_valign(Gtk.Align.CENTER)
+            btn_del.set_sensitive(self._is_editable())
             btn_del.set_tooltip_text(_("props_remove_attachment_tip"))
             btn_del.connect("clicked", lambda _b, n=name: self.remove_attachment_by_name(n))
             row.add_suffix(btn_del)
@@ -403,6 +416,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
 
     def attach_file_from_path(self, filepath: str, description: str = "") -> bool:
         """Read `filepath` from disk and attach it via EditAttachmentsCommand (Undoable)."""
+        if not self._is_editable():
+            return False
         if not self.doc or getattr(self.doc, "is_closed", False) or not filepath or not os.path.isfile(filepath):
             return False
         try:
@@ -444,6 +459,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
 
     def remove_attachment_by_name(self, name: str) -> bool:
         """Remove embedded attachment `name` via EditAttachmentsCommand (Undoable)."""
+        if not self._is_editable():
+            return False
         if not self.doc or getattr(self.doc, "is_closed", False):
             return False
         old_snap = pdf_handler.snapshot_embedded_files(self.doc)

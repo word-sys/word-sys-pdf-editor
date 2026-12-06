@@ -176,9 +176,21 @@ class TestVisualPageCropWindowAndUndo(unittest.TestCase):
             self.assertIsNotNone(getattr(win, "crop_toolbar_box", None))
             self.assertIn("win.crop_pages", _collect_menu_actions(win.hamburger_menu_model))
 
-            # 1. Enter Crop Mode via win.crop_pages action
+            # 0. Crop tool is blocked in View Mode
             crop_act = win.lookup_action("crop_pages")
             self.assertIsNotNone(crop_act)
+            self.assertFalse(win.crop_page_button.get_sensitive())
+            self.assertFalse(crop_act.get_enabled())
+            self.assertFalse(win.enter_crop_mode())
+            self.assertFalse(win.crop_mode_active)
+
+            # Switch to Edit Mode -> Crop tool becomes available
+            win.view_mode = False
+            win._update_ui_state()
+            self.assertTrue(win.crop_page_button.get_sensitive())
+            self.assertTrue(crop_act.get_enabled())
+
+            # 1. Enter Crop Mode via win.crop_pages action
             crop_act.activate(None)
             self.assertTrue(win.crop_mode_active)
             self.assertTrue(win.crop_page_button.get_active())

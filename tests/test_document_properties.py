@@ -161,6 +161,18 @@ class TestDocumentPropertiesDialogAndWindowIntegration(unittest.TestCase):
             self.assertIn("<Control>i", app.get_accels_for_action("win.document_properties"))
             self.assertIn("win.document_properties", _collect_menu_actions(win.hamburger_menu_model))
 
+            # In View Mode, Properties dialog opens read-only (metadata & attachment mutations blocked)
+            ro_dlg = win.on_document_properties(present=False)
+            self.assertIsInstance(ro_dlg, DocumentPropertiesDialog)
+            self.assertFalse(ro_dlg.apply_metadata_btn.get_sensitive())
+            self.assertFalse(ro_dlg.attach_file_btn.get_sensitive())
+            self.assertFalse(ro_dlg.metadata_entries["title"].get_editable())
+            self.assertFalse(ro_dlg.apply_metadata_edits())
+            ro_dlg.close()
+
+            # Switch to Edit Mode -> metadata & attachment editing enabled
+            win.view_mode = False
+            win._update_ui_state()
             dlg = win.on_document_properties(present=False)
             self.assertIsInstance(dlg, DocumentPropertiesDialog)
             self.assertEqual(dlg.metadata_entries["title"].get_text(), "Original Title")

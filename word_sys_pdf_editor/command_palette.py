@@ -233,11 +233,8 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             act.activate(variant)
 
     def _select_tool(tool_id: str):
-        if getattr(editor_window, "view_mode", False) and hasattr(editor_window, "set_view_mode"):
-            try:
-                editor_window.set_view_mode(False)
-            except Exception:
-                pass
+        if getattr(editor_window, "view_mode", False) is True:
+            return
         if hasattr(editor_window, "select_tool"):
             editor_window.select_tool(tool_id)
         elif hasattr(editor_window, "set_tool_mode"):
@@ -263,6 +260,7 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
         PaletteItem("view:dock_all", _("palette_dock_all"), cat_view, "", keywords="dock floating panels palettes reset", callback=lambda: _activate_action("dock_all_palettes"), priority=12),
     ]
 
+    in_edit = not (getattr(editor_window, "view_mode", False) is True)
     if has_doc:
         items.extend([
             PaletteItem("action:save", _("btn_save"), cat_action, "Ctrl+S", keywords="save file write", callback=lambda: _activate_action("save"), priority=25),
@@ -271,34 +269,37 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:go_to_page", _("go_to_page_title"), cat_action, "Ctrl+G", keywords="jump goto page number", callback=lambda: _activate_action("go_to_page"), priority=20),
             PaletteItem("action:print", _("print_tip"), cat_action, "Ctrl+P", keywords="print paper printer", callback=lambda: _activate_action("print"), priority=15),
             PaletteItem("action:document_properties", _("props_menu_item"), cat_action, "Ctrl+I", keywords="properties metadata author title attachments fonts xref inspector", callback=lambda: _activate_action("document_properties"), priority=22),
-            PaletteItem("action:crop_pages", _("crop_page_menu"), cat_action, "", keywords="crop trim margins cropbox mediabox", callback=lambda: _activate_action("crop_pages"), priority=20),
             PaletteItem("action:split_impose", _("split_impose_menu"), cat_action, "", keywords="split extract pages resize nup n-up booklet imposition", callback=lambda: _activate_action("split_impose_pdf"), priority=20),
-            PaletteItem("action:watermark_headers", _("wm_menu_item"), cat_action, "", keywords="watermark header footer page numbers bates numbering stamp overlay", callback=lambda: _activate_action("watermark_headers"), priority=20),
             PaletteItem("action:compare_pdfs", _("compare_menu_item"), cat_action, "", keywords="compare diff visual text overlay pdf differences report", callback=lambda: _activate_action("compare_pdfs"), priority=20),
             PaletteItem("view:layers", _("sidebar_tab_layers"), cat_view, "", keywords="layers ocg optional content visibility cad", callback=lambda: editor_window.set_left_sidebar_tab("layers", reveal_sidebar=True) if hasattr(editor_window, "set_left_sidebar_tab") else None, priority=18),
             PaletteItem("view:split_view", _("split_view_menu"), cat_view, "F8", keywords="split view dual pane side by side compare", callback=lambda: _activate_action("toggle_split_view"), priority=20),
             PaletteItem("action:compress", _("menu_compress_document"), cat_action, "", keywords="compress optimize shrink file size", callback=lambda: _activate_action("compress_document"), priority=14),
             PaletteItem("action:merge", _("menu_merge_documents"), cat_action, "Ctrl+Shift+M", keywords="merge combine join pdf", callback=lambda: _activate_action("merge_documents"), priority=14),
             PaletteItem("action:protect", _("protect_document"), cat_action, "", keywords="encrypt password lock vault protect", callback=lambda: _activate_action("protect_document"), priority=12),
-            PaletteItem("action:ocr", _("menu_ocr_document"), cat_action, "", keywords="ocr recognize text scan", callback=lambda: _activate_action("ocr_document"), priority=14),
-            PaletteItem("action:sanitize", _("menu_sanitize_document"), cat_action, "", keywords="sanitize clean metadata scrub", callback=lambda: _activate_action("sanitize_document"), priority=12),
-            PaletteItem("action:flatten", _("menu_flatten"), cat_action, "", keywords="flatten annotations bake", callback=lambda: _activate_action("flatten_annotations"), priority=10),
-            PaletteItem("action:rotate_cw", _("rotate_cw"), cat_action, "Ctrl+Shift+R", keywords="rotate clockwise page 90", callback=lambda: _activate_action("rotate_page_cw"), priority=12),
-            PaletteItem("action:rotate_ccw", _("rotate_ccw"), cat_action, "Ctrl+Shift+L", keywords="rotate counterclockwise page -90", callback=lambda: _activate_action("rotate_page_ccw"), priority=12),
             PaletteItem("action:nav_back", _("nav_back_tip"), cat_view, "Alt+Left", keywords="back history navigate previous", callback=lambda: _activate_action("nav_back"), priority=10),
             PaletteItem("action:nav_forward", _("nav_forward_tip"), cat_view, "Alt+Right", keywords="forward history navigate next", callback=lambda: _activate_action("nav_forward"), priority=10),
-            # Editing tools
-            PaletteItem("tool:select", _("tool_select"), cat_tool, "S", keywords="select cursor pointer tool", callback=lambda: _select_tool("select"), priority=12),
-            PaletteItem("tool:add_text", _("tool_add_text"), cat_tool, "T", keywords="text add write type tool", callback=lambda: _select_tool("add_text"), priority=12),
-            PaletteItem("tool:add_image", _("tool_add_image"), cat_tool, "I", keywords="image photo picture insert tool", callback=lambda: _select_tool("add_image"), priority=10),
-            PaletteItem("tool:pen", _("tool_pen"), cat_tool, "P", keywords="pen draw freehand ink tool", callback=lambda: _select_tool("pen"), priority=10),
-            PaletteItem("tool:highlighter", _("tool_highlighter"), cat_tool, "H", keywords="highlight marker yellow tool", callback=lambda: _select_tool("highlighter"), priority=10),
-            PaletteItem("tool:redact", _("tool_redact"), cat_tool, "", keywords="redact blackout censor hide tool", callback=lambda: _select_tool("redact"), priority=10),
-            PaletteItem("tool:form_builder", _("tool_form_builder"), cat_tool, "F", keywords="form field checkbox acroform tool", callback=lambda: _select_tool("form_builder"), priority=10),
-            PaletteItem("tool:measure_distance", _("tool_measure_distance"), cat_tool, "D", keywords="measure distance ruler length tool", callback=lambda: _select_tool("measure_distance"), priority=8),
-            PaletteItem("tool:measure_area", _("tool_measure_area"), cat_tool, "A", keywords="measure area polygon region tool", callback=lambda: _select_tool("measure_area"), priority=8),
-            PaletteItem("tool:clone_patch", _("tool_clone_patch"), cat_tool, "C", keywords="clone patch retouch erase tool", callback=lambda: _select_tool("clone_patch"), priority=8),
         ])
+        if in_edit:
+            items.extend([
+                PaletteItem("action:crop_pages", _("crop_page_menu"), cat_action, "", keywords="crop trim margins cropbox mediabox", callback=lambda: _activate_action("crop_pages"), priority=20),
+                PaletteItem("action:watermark_headers", _("wm_menu_item"), cat_action, "", keywords="watermark header footer page numbers bates numbering stamp overlay", callback=lambda: _activate_action("watermark_headers"), priority=20),
+                PaletteItem("action:ocr", _("menu_ocr_document"), cat_action, "", keywords="ocr recognize text scan", callback=lambda: _activate_action("ocr_document"), priority=14),
+                PaletteItem("action:sanitize", _("menu_sanitize_document"), cat_action, "", keywords="sanitize clean metadata scrub", callback=lambda: _activate_action("sanitize_document"), priority=12),
+                PaletteItem("action:flatten", _("menu_flatten"), cat_action, "", keywords="flatten annotations bake", callback=lambda: _activate_action("flatten_annotations"), priority=10),
+                PaletteItem("action:rotate_cw", _("rotate_cw"), cat_action, "Ctrl+Shift+R", keywords="rotate clockwise page 90", callback=lambda: _activate_action("rotate_page_cw"), priority=12),
+                PaletteItem("action:rotate_ccw", _("rotate_ccw"), cat_action, "Ctrl+Shift+L", keywords="rotate counterclockwise page -90", callback=lambda: _activate_action("rotate_page_ccw"), priority=12),
+                # Editing tools (Edit Mode only)
+                PaletteItem("tool:select", _("tool_select"), cat_tool, "S", keywords="select cursor pointer tool", callback=lambda: _select_tool("select"), priority=12),
+                PaletteItem("tool:add_text", _("tool_add_text"), cat_tool, "T", keywords="text add write type tool", callback=lambda: _select_tool("add_text"), priority=12),
+                PaletteItem("tool:add_image", _("tool_add_image"), cat_tool, "I", keywords="image photo picture insert tool", callback=lambda: _select_tool("add_image"), priority=10),
+                PaletteItem("tool:pen", _("tool_pen"), cat_tool, "P", keywords="pen draw freehand ink tool", callback=lambda: _select_tool("pen"), priority=10),
+                PaletteItem("tool:highlighter", _("tool_highlighter"), cat_tool, "H", keywords="highlight marker yellow tool", callback=lambda: _select_tool("highlighter"), priority=10),
+                PaletteItem("tool:redact", _("tool_redact"), cat_tool, "", keywords="redact blackout censor hide tool", callback=lambda: _select_tool("redact"), priority=10),
+                PaletteItem("tool:form_builder", _("tool_form_builder"), cat_tool, "F", keywords="form field checkbox acroform tool", callback=lambda: _select_tool("form_builder"), priority=10),
+                PaletteItem("tool:measure_distance", _("tool_measure_distance"), cat_tool, "D", keywords="measure distance ruler length tool", callback=lambda: _select_tool("measure_distance"), priority=8),
+                PaletteItem("tool:measure_area", _("tool_measure_area"), cat_tool, "A", keywords="measure area polygon region tool", callback=lambda: _select_tool("measure_area"), priority=8),
+                PaletteItem("tool:clone_patch", _("tool_clone_patch"), cat_tool, "C", keywords="clone patch retouch erase tool", callback=lambda: _select_tool("clone_patch"), priority=8),
+            ])
 
     return items
 

@@ -1211,13 +1211,25 @@ class TocSidebar(Gtk.Box):
         if entry_id:
             self.toggle_expand(entry_id)
 
+    def _is_editable(self) -> bool:
+        """Return True iff an open document exists and the editor is in Edit Mode (not View Mode)."""
+        if not self._has_open_doc():
+            return False
+        if self.editor_window is not None and getattr(self.editor_window, "view_mode", False) is True:
+            return False
+        return True
+
     def _on_row_drag_prepare(self, _drag_src, _x, _y, row_box):
+        if not self._is_editable():
+            return None
         entry_id = getattr(row_box, "_entry_id", None)
         if not entry_id:
             return None
         return Gdk.ContentProvider.new_for_value(f"{self.DRAG_PREFIX}{entry_id}")
 
     def _on_row_drop(self, _drop_tgt, value, _x, _y, row_box) -> bool:
+        if not self._is_editable():
+            return False
         if not isinstance(value, str) or not value.startswith(self.DRAG_PREFIX):
             return False
         source_id = value[len(self.DRAG_PREFIX):]
@@ -1231,6 +1243,8 @@ class TocSidebar(Gtk.Box):
         return self.reorder_entry(src_idx, dst_idx)
 
     def _on_row_right_clicked(self, _gesture, _n_press, x, y, row_box):
+        if not self._is_editable():
+            return
         flat_idx = getattr(row_box, "_flat_index", -1)
         if not (0 <= flat_idx < len(self._entries)):
             return
@@ -1366,24 +1380,25 @@ class TocSidebar(Gtk.Box):
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
 
-        if keyval == Gdk.KEY_ISO_Left_Tab or (keyval == Gdk.KEY_Tab and shift):
-            self.outdent_entry(target_index=item.flat_index)
-            return True
-        if keyval == Gdk.KEY_Tab:
-            self.indent_entry(target_index=item.flat_index)
-            return True
-        if keyval == Gdk.KEY_F2:
-            self.open_edit_dialog(target_index=item.flat_index)
-            return True
-        if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
-            self.delete_entry(target_index=item.flat_index, delete_subtree=False)
-            return True
-        if alt and keyval == Gdk.KEY_Up:
-            self.move_entry(-1, target_index=item.flat_index)
-            return True
-        if alt and keyval == Gdk.KEY_Down:
-            self.move_entry(1, target_index=item.flat_index)
-            return True
+        if self._is_editable():
+            if keyval == Gdk.KEY_ISO_Left_Tab or (keyval == Gdk.KEY_Tab and shift):
+                self.outdent_entry(target_index=item.flat_index)
+                return True
+            if keyval == Gdk.KEY_Tab:
+                self.indent_entry(target_index=item.flat_index)
+                return True
+            if keyval == Gdk.KEY_F2:
+                self.open_edit_dialog(target_index=item.flat_index)
+                return True
+            if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+                self.delete_entry(target_index=item.flat_index, delete_subtree=False)
+                return True
+            if alt and keyval == Gdk.KEY_Up:
+                self.move_entry(-1, target_index=item.flat_index)
+                return True
+            if alt and keyval == Gdk.KEY_Down:
+                self.move_entry(1, target_index=item.flat_index)
+                return True
 
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             return self.activate_row_at_position(pos)
@@ -1477,14 +1492,15 @@ class TocSidebar(Gtk.Box):
 
     def _update_edit_controls_sensitivity(self):
         has_doc = self._has_open_doc()
+        can_edit = self._is_editable()
         sel_idx = self.get_selected_flat_index()
-        has_sel = has_doc and (0 <= sel_idx < len(self._entries))
+        has_sel = can_edit and (0 <= sel_idx < len(self._entries))
 
-        self.add_bookmark_btn.set_sensitive(has_doc)
-        self.auto_generate_toc_btn.set_sensitive(has_doc)
+        self.add_bookmark_btn.set_sensitive(can_edit)
+        self.auto_generate_toc_btn.set_sensitive(can_edit)
         if hasattr(self, "link_inpage_toc_btn") and self.link_inpage_toc_btn is not None:
-            self.link_inpage_toc_btn.set_sensitive(has_doc)
-        self.empty_auto_generate_btn.set_sensitive(has_doc)
+            self.link_inpage_toc_btn.set_sensitive(can_edit)
+        self.empty_auto_generate_btn.set_sensitive(can_edit)
         self.empty_auto_generate_btn.set_visible(has_doc and len(self._entries) == 0)
         self.edit_bookmark_btn.set_sensitive(has_sel)
         self.delete_bookmark_btn.set_sensitive(has_sel)
@@ -1644,7 +1660,7 @@ class TocSidebar(Gtk.Box):
         present: bool = True,
     ) -> Optional[TocEntryDialog]:
         """Open Add Bookmark dialog pre-filled with current page number and current scroll Y."""
-        if not self._has_open_doc():
+        if not self._is_editable():
             return None
         sel_idx = parent_index if parent_index is not None else self.get_selected_flat_index()
         allow_child = 0 <= sel_idx < len(self._entries)
@@ -1681,6 +1697,8 @@ class TocSidebar(Gtk.Box):
         present: bool = True,
     ) -> Optional[TocEntryDialog]:
         """Open Edit / Rename Bookmark dialog for the selected (or specified) entry."""
+        if not self._is_editable():
+            return None
         idx = self.get_selected_flat_index() if target_index is None else int(target_index)
         if not (0 <= idx < len(self._entries)):
             return None
@@ -1710,7 +1728,7 @@ class TocSidebar(Gtk.Box):
         present: bool = True,
     ) -> Optional[AutoGenerateTocDialog]:
         """Open the Auto-Generate TOC preview dialog allowing inspection and selective application."""
-        if not self._has_open_doc():
+        if not self._is_editable():
             return None
         doc = getattr(self.editor_window, "doc", None)
 
@@ -1753,7 +1771,7 @@ class TocSidebar(Gtk.Box):
 
     def open_link_inpage_toc_dialog(self, present: bool = True) -> Optional[LinkInPageTocDialog]:
         """Open the Link In-Page TOC preview dialog to embed clickable PDF LINK_GOTO annotations."""
-        if not self._has_open_doc():
+        if not self._is_editable():
             return None
         doc = getattr(self.editor_window, "doc", None)
 
