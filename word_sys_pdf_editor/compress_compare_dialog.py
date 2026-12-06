@@ -63,10 +63,13 @@ class CompressionCompareDialog(Adw.Window):
         self.compressed_doc: Optional[fitz.Document] = None
         self.compressed_result: Optional[CompressionResult] = None
         self._calc_token = 0
+        self._closed = False
         self._pixbuf_cache: Dict[Tuple, GdkPixbuf.Pixbuf] = {}
 
         self._build_ui()
         self._setup_key_controller()
+        self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy_cleanup)
         self.stack.set_visible_child_name("side")
         self._update_views()
         self.connect("map", lambda w: GLib.idle_add(self._fit_to_window))
@@ -82,7 +85,7 @@ class CompressionCompareDialog(Adw.Window):
 
         # Left Header items: Close & Page Navigation
         close_btn = Gtk.Button(label=_("btn_cancel"))
-        close_btn.connect("clicked", lambda b: self.destroy())
+        close_btn.connect("clicked", lambda b: self.close())
         header.pack_start(close_btn)
 
         page_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -378,7 +381,7 @@ class CompressionCompareDialog(Adw.Window):
             self._fit_to_window()
             return True
         elif keyval == Gdk.KEY_Escape:
-            self.destroy()
+            self.close()
             return True
         return False
 
@@ -432,6 +435,8 @@ class CompressionCompareDialog(Adw.Window):
             self._update_views()
 
     def _fit_to_window(self):
+        if self._closed or self.orig_doc is None or getattr(self.orig_doc, "is_closed", False):
+            return False
         page = self.orig_doc[self.current_page]
         alloc = self.get_allocation()
         alloc_w = alloc.width if alloc.width > 1 else 840
@@ -458,37 +463,58 @@ class CompressionCompareDialog(Adw.Window):
         if self.active_preset != PRESET_MAX_BW:
             opts.grayscale = self.grayscale_enabled
 
+        pdf_snapshot = self.pdf_bytes
         thread = threading.Thread(
             target=self._worker_compress,
-            args=(cur_token, opts),
+            args=(cur_token, opts, pdf_snapshot),
             daemon=True,
         )
         thread.start()
 
-    def _worker_compress(self, token: int, opts: CompressionOptions):
+    def _worker_compress(self, token: int, opts: CompressionOptions, pdf_bytes: bytes = b""):
+        src_bytes = pdf_bytes if pdf_bytes else self.pdf_bytes
+        if not src_bytes or self._closed:
+            return
         try:
-            res = compress_pdf_bytes(self.pdf_bytes, options=opts)
+            res = compress_pdf_bytes(src_bytes, options=opts)
+            if self._closed:
+                return
             c_doc = fitz.open(stream=res.pdf_bytes, filetype="pdf")
         except Exception as exc:
+            if self._closed:
+                return
             res = CompressionResult(
-                pdf_bytes=self.pdf_bytes,
-                original_size=len(self.pdf_bytes),
-                compressed_size=len(self.pdf_bytes),
+                pdf_bytes=src_bytes,
+                original_size=len(src_bytes),
+                compressed_size=len(src_bytes),
                 savings_bytes=0,
                 savings_percent=0.0,
                 message=str(exc),
             )
-            c_doc = fitz.open(stream=self.pdf_bytes, filetype="pdf")
+            c_doc = fitz.open(stream=src_bytes, filetype="pdf")
 
+        if self._closed:
+            try:
+                c_doc.close()
+            except Exception:
+                pass
+            return
         GLib.idle_add(self._on_compression_finished, token, res, c_doc)
 
     def _on_compression_finished(self, token: int, res: CompressionResult, c_doc: fitz.Document):
-        if token != self._calc_token:
-            c_doc.close()
-            return
+        if self._closed or token != self._calc_token:
+            try:
+                if c_doc is not None and not getattr(c_doc, "is_closed", False):
+                    c_doc.close()
+            except Exception:
+                pass
+            return False
 
         if self.compressed_doc:
-            self.compressed_doc.close()
+            try:
+                self.compressed_doc.close()
+            except Exception:
+                pass
 
         self.compressed_doc = c_doc
         self.compressed_result = res
@@ -508,6 +534,7 @@ class CompressionCompareDialog(Adw.Window):
         self.lbl_wipe_comp.set_text(comp_badge)
 
         self._update_views()
+        return False
 
     def _render_page_pixbuf(self, doc: fitz.Document, page_idx: int) -> Optional[GdkPixbuf.Pixbuf]:
         if not doc or page_idx >= len(doc):
@@ -663,9 +690,10 @@ class CompressionCompareDialog(Adw.Window):
                     )
                     self.parent_window.toast_overlay.add_toast(Adw.Toast(title=toast_msg))
 
-                if self.on_saved_callback:
-                    self.on_saved_callback(dest_path)
-                self.destroy()
+                cb = self.on_saved_callback
+                self.close()
+                if cb:
+                    cb(dest_path)
             except Exception as err:
                 if hasattr(self.parent_window, "toast_overlay") and self.parent_window.toast_overlay:
                     self.parent_window.toast_overlay.add_toast(
@@ -681,16 +709,35 @@ class CompressionCompareDialog(Adw.Window):
             callback=_do_save,
         )
 
-    def do_destroy(self):
-        if self.compressed_doc:
+    def _on_close_request(self, _win=None) -> bool:
+        self._cleanup()
+        return False
+
+    def _on_destroy_cleanup(self, _win=None) -> None:
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        """Idempotently close MuPDF documents and release heavy preview/byte buffers."""
+        if self._closed:
+            return
+        self._closed = True
+        self._calc_token += 1
+        if self.compressed_doc is not None:
             try:
-                self.compressed_doc.close()
+                if not getattr(self.compressed_doc, "is_closed", False):
+                    self.compressed_doc.close()
             except Exception:
                 pass
-        if self.orig_doc:
+            self.compressed_doc = None
+        if self.orig_doc is not None:
             try:
-                self.orig_doc.close()
+                if not getattr(self.orig_doc, "is_closed", False):
+                    self.orig_doc.close()
             except Exception:
                 pass
+            self.orig_doc = None
         self._pixbuf_cache.clear()
-        Adw.Window.do_destroy(self)
+        self.pdf_bytes = b""
+        self.compressed_result = None
+        self.parent_window = None
+        self.on_saved_callback = None

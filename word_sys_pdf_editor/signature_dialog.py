@@ -89,8 +89,11 @@ class DigitalSignatureDialog(Adw.Window):
         # HeaderBar
         header = Adw.HeaderBar()
         self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        self.cancel_btn.connect("clicked", lambda b: self.destroy())
+        self.cancel_btn.connect("clicked", lambda b: self.close())
         header.pack_start(self.cancel_btn)
+        self._cleaned_up = False
+        self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy_cleanup)
 
         self.sign_btn = Gtk.Button(label=_("sig_btn_sign"))
         self.sign_btn.add_css_class("suggested-action")
@@ -650,10 +653,35 @@ class DigitalSignatureDialog(Adw.Window):
         self.custom_tsa_row.set_visible(is_custom)
         self.tsa_auth_row.set_visible(is_custom)
 
+    def _on_close_request(self, _win=None) -> bool:
+        self._cleanup()
+        return False
+
+    def _on_destroy_cleanup(self, _win=None) -> None:
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        if getattr(self, "_cleaned_up", False):
+            return
+        self._cleaned_up = True
+        self.cert_data = None
+        self.passphrase = ""
+        self.hw_pin = ""
+        self.signer = None
+        self.image_bytes = None
+        self.hw_cert_info = None
+        self.available_drivers = []
+        self.available_tokens = []
+        self.available_certs = []
+        self.parent_window = None
+        self.on_sign_callback = None
+        self.on_draw_canvas_requested = None
+
     def _on_draw_canvas_clicked(self, button):
-        self.destroy()
-        if self.on_draw_canvas_requested:
-            self.on_draw_canvas_requested()
+        cb = self.on_draw_canvas_requested
+        self.close()
+        if cb:
+            cb()
 
     def _on_reason_combo_changed(self, combo):
         is_custom = combo.get_active() == 3
@@ -854,9 +882,10 @@ class DigitalSignatureDialog(Adw.Window):
             "pkcs11_cert_id": self.hw_cert_id if self.cert_source == "hardware" and self.hw_cert_id else None,
         }
 
-        self.destroy()
-        if self.on_sign_callback:
-            self.on_sign_callback(options)
+        cb = self.on_sign_callback
+        self.close()
+        if cb:
+            cb(options)
 
 
 class SignatureDetailsDialog(Adw.Window):

@@ -151,15 +151,22 @@ class QuickGuideDialog(Adw.Window):
         self._build_security_ocr_page()
         self._build_shortcuts_page()
 
+    _css_loaded_displays = set()
+
     def _setup_css(self):
-        """Register CSS styling for keycaps and guide badges."""
+        """Register CSS styling for keycaps and guide badges once per display."""
+        display = Gdk.Display.get_default()
+        if not display:
+            return
+        disp_key = id(display)
+        if disp_key in QuickGuideDialog._css_loaded_displays:
+            return
         css_provider = Gtk.CssProvider()
         css_provider.load_from_data(GUIDE_CSS)
-        display = Gdk.Display.get_default()
-        if display:
-            Gtk.StyleContext.add_provider_for_display(
-                display, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
+        Gtk.StyleContext.add_provider_for_display(
+            display, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        QuickGuideDialog._css_loaded_displays.add(disp_key)
 
     def _on_search_btn_toggled(self, btn: Gtk.ToggleButton):
         active = btn.get_active()

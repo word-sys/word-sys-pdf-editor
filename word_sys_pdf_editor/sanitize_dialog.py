@@ -30,8 +30,9 @@ class SanitizeDialog(Adw.Window):
         # Header Bar
         header = Adw.HeaderBar()
         self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        self.cancel_btn.connect("clicked", lambda b: self.destroy())
+        self.cancel_btn.connect("clicked", lambda b: self.close())
         header.pack_start(self.cancel_btn)
+        self.connect("destroy", self._on_destroy_cleanup)
 
         self.confirm_btn = Gtk.Button(label=_("sanitize_btn_confirm"))
         self.confirm_btn.add_css_class("destructive-action")
@@ -191,6 +192,10 @@ class SanitizeDialog(Adw.Window):
         self.document_id_row.set_activatable_widget(self.document_id_switch)
         options_group.add(self.document_id_row)
 
+    def _on_destroy_cleanup(self, _win=None):
+        self.on_confirm_callback = None
+        self.parent_window = None
+
     def _on_confirm_clicked(self, _button):
         options = {
             "strip_metadata": bool(self.metadata_switch.get_active()),
@@ -204,6 +209,7 @@ class SanitizeDialog(Adw.Window):
             "purge_javascript": bool(self.javascript_switch.get_active()),
             "scrub_document_id": bool(self.document_id_switch.get_active()),
         }
-        if self.on_confirm_callback:
-            self.on_confirm_callback(options)
-        self.destroy()
+        cb = self.on_confirm_callback
+        self.close()
+        if cb:
+            cb(options)

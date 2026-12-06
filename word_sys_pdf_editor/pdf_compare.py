@@ -620,6 +620,7 @@ class PdfCompareDialog(Adw.Window):
         self._collect_open_tab_candidates()
         self._build_ui()
         self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy_cleanup)
 
         # Auto-select another open tab if one exists
         if self._tab_candidates:
@@ -646,9 +647,27 @@ class PdfCompareDialog(Adw.Window):
                 pass
         self._owned_doc_b = False
 
-    def _on_close_request(self, _win) -> bool:
+    def _cleanup(self) -> None:
+        """Release owned comparison document and heavy NumPy/Cairo diff buffers."""
         self._release_owned_doc_b()
+        self.doc_b = None
+        self._current_vdiff = None
+        self._surf_a = None
+        self._buf_a = None
+        self._surf_b = None
+        self._buf_b = None
+        self._surf_overlay = None
+        self._buf_overlay = None
+        self._focused_diff_item = None
+        self.report = None
+        self._tab_candidates = []
+
+    def _on_close_request(self, _win=None) -> bool:
+        self._cleanup()
         return False
+
+    def _on_destroy_cleanup(self, _win=None) -> None:
+        self._cleanup()
 
     def _build_ui(self) -> None:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)

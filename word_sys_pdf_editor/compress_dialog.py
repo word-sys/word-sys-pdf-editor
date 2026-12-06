@@ -42,6 +42,7 @@ class CompressionDialog(Adw.Window):
         self.compressed_result: Optional[CompressionResult] = None
         self._calc_token = 0
         self._pending_save = False
+        self._closed = False
 
         self.set_transient_for(parent_window)
         self.set_modal(True)
@@ -50,7 +51,26 @@ class CompressionDialog(Adw.Window):
         self.set_resizable(False)
 
         self._build_ui()
+        self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy_cleanup)
         self._trigger_recalculation()
+
+    def _on_close_request(self, _win=None) -> bool:
+        self._cleanup()
+        return False
+
+    def _on_destroy_cleanup(self, _win=None) -> None:
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._calc_token += 1
+        self.pdf_bytes = b""
+        self.compressed_result = None
+        self.parent_window = None
+        self.on_saved_callback = None
 
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -58,7 +78,7 @@ class CompressionDialog(Adw.Window):
 
         header = Adw.HeaderBar()
         self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        self.cancel_btn.connect("clicked", lambda b: self.destroy())
+        self.cancel_btn.connect("clicked", lambda b: self.close())
         header.pack_start(self.cancel_btn)
 
         self.save_btn = Gtk.Button(label=_("compress_btn_save"))
@@ -235,34 +255,39 @@ class CompressionDialog(Adw.Window):
         preset = self._get_active_preset()
         grayscale = self.grayscale_switch.get_active() if hasattr(self, 'grayscale_switch') else False
 
+        pdf_snapshot = self.pdf_bytes
         thread = threading.Thread(
             target=self._worker_calculate,
-            args=(current_token, preset, grayscale),
+            args=(current_token, preset, grayscale, pdf_snapshot),
             daemon=True,
         )
         thread.start()
 
-    def _worker_calculate(self, token: int, preset: str, grayscale: bool):
+    def _worker_calculate(self, token: int, preset: str, grayscale: bool, pdf_bytes: bytes = b""):
+        src_bytes = pdf_bytes if pdf_bytes else self.pdf_bytes
+        if not src_bytes or self._closed:
+            return
         try:
             opts = get_preset_options(preset)
             opts.grayscale = grayscale
-            res = compress_pdf_bytes(self.pdf_bytes, options=opts)
+            res = compress_pdf_bytes(src_bytes, options=opts)
         except Exception as exc:
             res = CompressionResult(
-                pdf_bytes=self.pdf_bytes,
-                original_size=len(self.pdf_bytes),
-                compressed_size=len(self.pdf_bytes),
+                pdf_bytes=src_bytes,
+                original_size=len(src_bytes),
+                compressed_size=len(src_bytes),
                 savings_bytes=0,
                 savings_percent=0.0,
                 achieved_target=False,
                 message=str(exc),
             )
 
-        GLib.idle_add(self._on_calculation_finished, token, res)
+        if not self._closed:
+            GLib.idle_add(self._on_calculation_finished, token, res)
 
     def _on_calculation_finished(self, token: int, res: CompressionResult):
-        if token != self._calc_token:
-            return
+        if self._closed or token != self._calc_token:
+            return False
 
         self.spinner.stop()
         self.spinner.set_visible(False)
@@ -307,9 +332,10 @@ class CompressionDialog(Adw.Window):
         dlg.present()
 
     def _on_saved_from_compare(self, path: str):
-        if self.on_saved_callback:
-            self.on_saved_callback(path)
-        self.destroy()
+        cb = self.on_saved_callback
+        self.close()
+        if cb:
+            cb(path)
 
     def _open_save_dialog(self):
         if not self.compressed_result or not self.compressed_result.pdf_bytes:
@@ -344,10 +370,10 @@ class CompressionDialog(Adw.Window):
                     )
                     self.parent_window.toast_overlay.add_toast(Adw.Toast(title=toast_msg))
 
-                if self.on_saved_callback:
-                    self.on_saved_callback(dest_path)
-
-                self.destroy()
+                cb = self.on_saved_callback
+                self.close()
+                if cb:
+                    cb(dest_path)
             except Exception as err:
                 if hasattr(self.parent_window, "toast_overlay") and self.parent_window.toast_overlay:
                     self.parent_window.toast_overlay.add_toast(

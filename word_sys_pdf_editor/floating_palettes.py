@@ -632,6 +632,8 @@ class PaletteDockManager:
                 print(f"Warning: on_redock hook failed for '{panel_id}': {exc}")
 
         win._bypass_redock_on_close = True
+        win._on_redock = None
+        win._on_size_changed = None
         try:
             win.destroy()
         except Exception:
@@ -673,11 +675,30 @@ class PaletteDockManager:
         return restored
 
     def shutdown(self) -> None:
-        """Save latest floating palette sizes and cleanly tear down windows without clearing floating flags."""
-        for pid, win in list(self._floating_windows.items()):
+        """Save latest floating palette sizes in a single write and cleanly tear down windows."""
+        if self._floating_windows:
             try:
-                last_size = win.get_current_size()
-                self._save_palette_state(pid, floating=True, size=last_size)
+                mgr = self._get_settings_manager()
+                all_states = validate_floating_palettes(mgr.get("floating_palettes", {}))
+                changed = False
+                for pid, win in list(self._floating_windows.items()):
+                    try:
+                        last_size = win.get_current_size()
+                        entry = all_states.get(pid)
+                        if entry is None:
+                            spec = self._panels.get(pid)
+                            def_w, def_h = spec.default_size if spec is not None else FLOATING_PALETTE_DEFAULT_SIZES.get(pid, (240, 320))
+                            entry = {"floating": True, "width": def_w, "height": def_h}
+                        entry["floating"] = True
+                        entry["width"] = max(FLOATING_PALETTE_MIN_WIDTH, min(FLOATING_PALETTE_MAX_WIDTH, int(last_size[0])))
+                        entry["height"] = max(FLOATING_PALETTE_MIN_HEIGHT, min(FLOATING_PALETTE_MAX_HEIGHT, int(last_size[1])))
+                        all_states[pid] = entry
+                        changed = True
+                    except Exception:
+                        pass
+                if changed:
+                    mgr.set("floating_palettes", all_states)
             except Exception:
                 pass
         self.redock_all(persist=False)
+        self._listeners.clear()

@@ -881,8 +881,9 @@ class CopyPagesToTabDialog(Adw.Window):
 
         header = Adw.HeaderBar()
         self.cancel_btn = Gtk.Button(label=_("btn_cancel"))
-        self.cancel_btn.connect("clicked", lambda b: self.destroy())
+        self.cancel_btn.connect("clicked", lambda b: self.close())
         header.pack_start(self.cancel_btn)
+        self.connect("destroy", self._on_destroy_cleanup)
 
         self.copy_btn = Gtk.Button(label=_("copy_pages_btn_copy"))
         self.copy_btn.add_css_class("suggested-action")
@@ -1100,6 +1101,11 @@ class CopyPagesToTabDialog(Adw.Window):
             self.copy_btn.set_sensitive(False)
         return is_valid
 
+    def _on_destroy_cleanup(self, _win=None):
+        self.target_specs = []
+        self.parent_window = None
+        self.on_confirm = None
+
     def _on_copy_clicked(self, button=None) -> bool:
         is_valid, indices, _err = self.get_selected_page_indices()
         if not is_valid or not indices:
@@ -1122,9 +1128,10 @@ class CopyPagesToTabDialog(Adw.Window):
                     switch_to_target=switch_to,
                 )
             )
-        if callable(self.on_confirm):
-            self.on_confirm(indices, spec, pos_key, ok)
-        self.destroy()
+        cb = self.on_confirm
+        self.close()
+        if callable(cb):
+            cb(indices, spec, pos_key, ok)
         return ok
 
 
