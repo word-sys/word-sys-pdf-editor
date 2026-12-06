@@ -1080,10 +1080,13 @@ class PageRasterizerPool:
         return result[0] or self.peek_surface(doc, page_index, zoom_level, device_scale=scale_norm)
 
     def cancel_all(self, doc=None):
-        """Cancel pending callbacks for document or all documents."""
+        """Cancel pending callbacks and futures for a document or all documents."""
         with self._lock:
             if doc is None:
                 self._pending_callbacks.clear()
+                for fut in list(self._active_futures.values()):
+                    if fut and not fut.running():
+                        fut.cancel()
                 self._active_futures.clear()
             else:
                 doc_id = id(doc)
@@ -1093,6 +1096,19 @@ class PageRasterizerPool:
                     fut = self._active_futures.pop(k, None)
                     if fut and not fut.running():
                         fut.cancel()
+
+    def forget_doc(self, doc_id: int):
+        """Remove all per-document bookkeeping when a document is closed."""
+        with self._lock:
+            self._doc_generations.pop(doc_id, None)
+            for k in [k for k in self._latest_requested_zoom if k[0] == doc_id]:
+                self._latest_requested_zoom.pop(k, None)
+            for k in [k for k in self._pending_callbacks if k[0] == doc_id]:
+                self._pending_callbacks.pop(k, None)
+            for k in [k for k in self._active_futures if k[0] == doc_id]:
+                fut = self._active_futures.pop(k, None)
+                if fut and not fut.running():
+                    fut.cancel()
 
     def shutdown(self, wait: bool = False):
         self.cancel_all()
@@ -1353,6 +1369,9 @@ class TiledPageRenderer:
             if doc is None:
                 self._tile_cache.clear()
                 self._pending_callbacks.clear()
+                for fut in list(self._active_futures.values()):
+                    if fut and not fut.running():
+                        fut.cancel()
                 self._active_futures.clear()
                 self._doc_generations.clear()
                 return
@@ -1369,6 +1388,19 @@ class TiledPageRenderer:
             for k in list(self._tile_cache.keys()):
                 if k[0] == doc_id and (page_index is None or k[1] == page_index):
                     self._tile_cache.pop(k, None)
+
+    def forget_doc(self, doc_id: int):
+        """Remove all tile cache and generation bookkeeping when a document closes."""
+        with self._lock:
+            self._doc_generations.pop(doc_id, None)
+            for k in [k for k in self._pending_callbacks if k[0] == doc_id]:
+                self._pending_callbacks.pop(k, None)
+            for k in [k for k in self._active_futures if k[0] == doc_id]:
+                fut = self._active_futures.pop(k, None)
+                if fut and not fut.running():
+                    fut.cancel()
+            for k in [k for k in self._tile_cache.keys() if k[0] == doc_id]:
+                self._tile_cache.pop(k, None)
 
 
 def get_tiled_page_renderer() -> TiledPageRenderer:
@@ -2041,17 +2073,24 @@ def load_pdf_document(filepath, password=None):
         return None, f"Error opening PDF: {e}\nPath: {filepath}"
 
 def close_pdf_document(doc):
-    """Close PDF document and run generational garbage collection."""
+    """Close PDF document, release all per-document caches/snapshots, shrink MuPDF store, and trim native heap."""
     if doc is not None:
         invalidate_worker_doc_handles(doc=doc)
+        _WORKER_DOC_POOL.prune_dead_threads()
         lock = get_doc_lock(doc)
         try:
             doc_id = id(doc)
-            invalidate_page_cache(doc)
-            with _stale_page_cache_lock:
-                keys_to_del = [k for k in _stale_page_cache if k[0] == doc_id]
-                for k in keys_to_del:
-                    _stale_page_cache.pop(k, None)
+            invalidate_page_cache(doc, preserve_stale=False)
+            if _page_rasterizer_pool is not None:
+                _page_rasterizer_pool.forget_doc(doc_id)
+            if _tiled_page_renderer is not None:
+                _tiled_page_renderer.forget_doc(doc_id)
+            release_page_snapshots(doc)
+            try:
+                from .utils import DECODED_PIXBUF_CACHE
+                DECODED_PIXBUF_CACHE.clear()
+            except Exception:
+                pass
             if lock is not None:
                 with lock:
                     if not getattr(doc, "is_closed", False):
@@ -2059,7 +2098,9 @@ def close_pdf_document(doc):
             else:
                 if not getattr(doc, "is_closed", False):
                     doc.close()
-            gc.collect(1)
+            shrink_mupdf_store(100)
+            gc.collect()
+            _trim_native_heap()
         except Exception as e:
             print(f"Error closing PDF document: {e}")
         finally:
@@ -2077,15 +2118,24 @@ _DOC_LOCKS = {}
 _DOC_LOCKS_LOCK = threading.Lock()
 
 def get_doc_lock(doc):
-    """Retrieve or create a reentrant threading lock for a document."""
+    """Retrieve or create a reentrant threading lock attached to the document."""
     if doc is None:
         return None
+    lock = getattr(doc, "_ws_doc_lock", None)
+    if lock is not None:
+        return lock
     doc_id = id(doc)
     with _DOC_LOCKS_LOCK:
+        lock = getattr(doc, "_ws_doc_lock", None)
+        if lock is not None:
+            return lock
         lock = _DOC_LOCKS.get(doc_id)
         if lock is None:
             lock = threading.RLock()
-            _DOC_LOCKS[doc_id] = lock
+            try:
+                setattr(doc, "_ws_doc_lock", lock)
+            except Exception:
+                _DOC_LOCKS[doc_id] = lock
         return lock
 
 def release_doc_lock(doc):
@@ -2095,6 +2145,11 @@ def release_doc_lock(doc):
     doc_id = id(doc)
     with _DOC_LOCKS_LOCK:
         _DOC_LOCKS.pop(doc_id, None)
+    try:
+        if hasattr(doc, "_ws_doc_lock"):
+            setattr(doc, "_ws_doc_lock", None)
+    except Exception:
+        pass
 
 
 class _WorkerHandleEntry:
@@ -2131,11 +2186,29 @@ class WorkerDocHandlePool:
     """
 
     MAX_HANDLES_PER_THREAD = 4
+    MAX_TOTAL_HANDLES_NORMAL = 8
+    MAX_TOTAL_HANDLES_ECO = 4
 
-    def __init__(self, max_handles_per_thread: int = MAX_HANDLES_PER_THREAD):
+    def __init__(
+        self,
+        max_handles_per_thread: int = MAX_HANDLES_PER_THREAD,
+        max_total_handles: int = MAX_TOTAL_HANDLES_NORMAL,
+    ):
         self._max_per_thread = max(1, int(max_handles_per_thread))
+        self._max_total = max(1, int(max_total_handles))
         self._registry_lock = threading.Lock()
         self._entries: Dict[Tuple[int, int], _WorkerHandleEntry] = {}
+
+    def set_eco_mode(self, is_eco: bool) -> None:
+        new_max = self.MAX_TOTAL_HANDLES_ECO if is_eco else self.MAX_TOTAL_HANDLES_NORMAL
+        evicted: List[_WorkerHandleEntry] = []
+        live_ids = {t.ident for t in threading.enumerate() if t.ident is not None}
+        with self._registry_lock:
+            self._max_total = max(1, int(new_max))
+            evicted.extend(self._prune_dead_threads_locked(live_ids))
+            evicted.extend(self._evict_global_excess_locked())
+        for entry in evicted:
+            self._try_close_entry(entry)
 
     @staticmethod
     def _resolve_eligible_filepath(doc, filepath: Optional[str] = None) -> Optional[Tuple[str, Tuple[int, int]]]:
@@ -2154,7 +2227,7 @@ class WorkerDocHandlePool:
         try:
             abs_path = os.path.abspath(fp_str)
             st = os.stat(abs_path)
-            if not os.path.isfile(abs_path):
+            if not stat.S_ISREG(st.st_mode):
                 return None
             return abs_path, (int(st.st_mtime_ns), int(st.st_size))
         except OSError:
@@ -2169,12 +2242,44 @@ class WorkerDocHandlePool:
             finally:
                 entry.lock.release()
 
+    def _prune_dead_threads_locked(self, live_thread_ids: Set[int]) -> List[_WorkerHandleEntry]:
+        dead_keys = [k for k in self._entries if k[0] not in live_thread_ids]
+        evicted: List[_WorkerHandleEntry] = []
+        for k in dead_keys:
+            entry = self._entries.pop(k, None)
+            if entry is not None:
+                evicted.append(entry)
+        return evicted
+
+    def prune_dead_threads(self) -> int:
+        """Close and remove cached worker handles owned by threads that have already exited."""
+        live_ids = {t.ident for t in threading.enumerate() if t.ident is not None}
+        with self._registry_lock:
+            evicted = self._prune_dead_threads_locked(live_ids)
+        for entry in evicted:
+            self._try_close_entry(entry)
+        return len(evicted)
+
     def _evict_thread_excess_locked(self, thread_id: int) -> List[_WorkerHandleEntry]:
         thread_keys = [k for k in self._entries if k[0] == thread_id]
         excess = len(thread_keys) - self._max_per_thread
         evicted: List[_WorkerHandleEntry] = []
         if excess > 0:
             for k in thread_keys[:excess]:
+                entry = self._entries.pop(k, None)
+                if entry is not None:
+                    evicted.append(entry)
+        return evicted
+
+    def _evict_global_excess_locked(self, protect_key: Optional[Tuple[int, int]] = None) -> List[_WorkerHandleEntry]:
+        excess = len(self._entries) - self._max_total
+        evicted: List[_WorkerHandleEntry] = []
+        if excess > 0:
+            for k in list(self._entries.keys()):
+                if len(evicted) >= excess:
+                    break
+                if protect_key is not None and k == protect_key:
+                    continue
                 entry = self._entries.pop(k, None)
                 if entry is not None:
                     evicted.append(entry)
@@ -2219,13 +2324,16 @@ class WorkerDocHandlePool:
             return None
 
         entry = _WorkerHandleEntry(handle=handle, doc_id=doc_id, abs_path=abs_path, signature=sig)
+        live_ids = {t.ident for t in threading.enumerate() if t.ident is not None}
         evicted: List[_WorkerHandleEntry] = []
         with self._registry_lock:
+            evicted.extend(self._prune_dead_threads_locked(live_ids))
             prev = self._entries.pop(key, None)
             if prev is not None:
                 evicted.append(prev)
             self._entries[key] = entry
             evicted.extend(self._evict_thread_excess_locked(thread_id))
+            evicted.extend(self._evict_global_excess_locked(protect_key=key))
 
         for old_entry in evicted:
             self._try_close_entry(old_entry)
@@ -6182,9 +6290,9 @@ _page_pre_ocr_snapshots: dict = CompressedSnapshotStore()
 # Maps md5(snapshot content) -> {xobject resource name: xref}. Keyed by content digest
 # so it survives page re-keying of _page_snapshots.
 _snapshot_xobject_names: dict = {}
+_snapshot_doc_digests: Dict[int, Set[str]] = {}
 
 def _content_digest(content: bytes) -> str:
-    import hashlib
     return hashlib.md5(content).hexdigest()
 
 def save_page_snapshot(doc, page_num: int, force: bool = False):
@@ -6209,7 +6317,9 @@ def save_page_snapshot(doc, page_num: int, force: bool = False):
                 names[img[7]] = img[0]
             for xo in doc.get_page_xobjects(page_num):
                 names.setdefault(xo[1], xo[0])
-            _snapshot_xobject_names[_content_digest(content)] = names
+            digest = _content_digest(content)
+            _snapshot_xobject_names[digest] = names
+            _snapshot_doc_digests.setdefault(id(doc), set()).add(digest)
         except Exception:
             pass
     except Exception as e:
@@ -6282,7 +6392,7 @@ def restore_page_from_snapshot(doc, page_num: int) -> bool:
         return False
 
 def release_page_snapshots(doc):
-    """Release and clear all cached page snapshots for a document."""
+    """Release and clear all cached page snapshots and XObject digest maps for a document."""
     doc_id = id(doc)
     keys_to_remove = [k for k in _page_snapshots if k[0] == doc_id]
     for k in keys_to_remove:
@@ -6292,6 +6402,17 @@ def release_page_snapshots(doc):
     ocr_keys = [k for k in _page_pre_ocr_snapshots if k[0] == doc_id]
     for k in ocr_keys:
         _page_pre_ocr_snapshots.pop(k, None)
+    doc_digests = _snapshot_doc_digests.pop(doc_id, None)
+    if doc_digests:
+        still_used: Set[str] = set()
+        for other_digests in _snapshot_doc_digests.values():
+            still_used.update(other_digests)
+        for digest in doc_digests:
+            if digest not in still_used:
+                _snapshot_xobject_names.pop(digest, None)
+    if not _page_snapshots:
+        _snapshot_xobject_names.clear()
+        _snapshot_doc_digests.clear()
     release_embedded_fonts_cache(doc)
     gc.collect(1)
 
