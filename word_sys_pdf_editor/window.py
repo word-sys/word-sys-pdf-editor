@@ -8251,7 +8251,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         tiler = pdf_handler.get_tiled_page_renderer()
         page_unscaled_w = page_w / self.zoom_level
         page_unscaled_h = page_h / self.zoom_level
-        use_tiling = tiler.is_tiling_required(page_unscaled_w, page_unscaled_h, self.zoom_level)
+        use_tiling = tiler.is_tiling_required(
+            page_unscaled_w, page_unscaled_h, self.zoom_level, device_scale=device_scale
+        )
 
         if use_tiling:
             vp_rect = self.get_visible_viewport_rect()

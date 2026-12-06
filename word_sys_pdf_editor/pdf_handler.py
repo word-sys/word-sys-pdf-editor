@@ -5,8 +5,11 @@ except ImportError:
 import numpy as np
 import cairo
 import copy
+import ctypes
 import io
 import os
+import stat
+import sys
 from pathlib import Path
 import math
 import subprocess
@@ -215,10 +218,104 @@ class CompressedSnapshotStore(dict):
 _PREVIEW_MAX_ZOOM = round(50.0 / 72.0, 4)
 _cairo_page_cache = BoundedLRUCache(max_items=6, max_bytes=120 * 1024 * 1024)
 _preview_page_cache = BoundedLRUCache(max_items=16, max_bytes=16 * 1024 * 1024)
-_stale_page_cache: Dict[Tuple[int, int], Tuple[cairo.ImageSurface, float]] = {}
+_stale_page_cache: Dict[Tuple[int, int], Tuple[Any, ...]] = {}
 _stale_page_cache_lock = threading.Lock()
+_stale_page_cache_max_items = 8
+_stale_page_cache_max_bytes = 32 * 1024 * 1024
 _page_rasterizer_pool = None
 _tiled_page_renderer = None
+_current_eco_mode = False
+_render_shrink_counter = 0
+_render_shrink_lock = threading.Lock()
+_libc_malloc_trim = None
+_libc_malloc_trim_checked = False
+
+
+def is_eco_mode_enabled() -> bool:
+    """Return True if Eco / Low-Spec memory limits are currently active."""
+    return bool(_current_eco_mode)
+
+
+def shrink_mupdf_store(percent: int = 100) -> bool:
+    """Release MuPDF's internal C store cache by percent (100 empties store)."""
+    try:
+        tools = getattr(fitz, "TOOLS", None)
+        shrink_fn = getattr(tools, "store_shrink", None) if tools is not None else None
+        if callable(shrink_fn):
+            shrink_fn(int(percent))
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _trim_native_heap() -> bool:
+    """Return freed glibc native C heap arenas to the OS on Linux (safe no-op elsewhere)."""
+    global _libc_malloc_trim, _libc_malloc_trim_checked
+    if not sys.platform.startswith("linux"):
+        return False
+    if not _libc_malloc_trim_checked:
+        _libc_malloc_trim_checked = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            fn = getattr(libc, "malloc_trim", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                _libc_malloc_trim = fn
+        except Exception:
+            _libc_malloc_trim = None
+    if _libc_malloc_trim is None:
+        return False
+    try:
+        _libc_malloc_trim(0)
+        return True
+    except Exception:
+        return False
+
+
+def _maybe_periodic_store_shrink() -> None:
+    """Periodically shrink MuPDF's internal C store so long reading sessions stay bounded."""
+    global _render_shrink_counter
+    interval = 12 if _current_eco_mode else 48
+    shrink_pct = 75 if _current_eco_mode else 50
+    should_shrink = False
+    with _render_shrink_lock:
+        _render_shrink_counter += 1
+        if _render_shrink_counter >= interval:
+            _render_shrink_counter = 0
+            should_shrink = True
+    if should_shrink:
+        shrink_mupdf_store(shrink_pct)
+
+
+def _surface_byte_size(surf: Any) -> int:
+    """Estimate backing byte size of a Cairo ImageSurface."""
+    if surf is None:
+        return 0
+    try:
+        stride = surf.get_stride()
+        height = surf.get_height()
+        if stride > 0 and height > 0:
+            return int(stride) * int(height)
+    except Exception:
+        pass
+    try:
+        return max(0, int(surf.get_width()) * int(surf.get_height()) * 4)
+    except Exception:
+        return 0
+
+
+def _stale_page_cache_total_bytes_locked() -> int:
+    return sum(_surface_byte_size(val[0]) for val in _stale_page_cache.values() if val)
+
+
+def _evict_stale_page_cache_locked() -> None:
+    while _stale_page_cache and (
+        len(_stale_page_cache) > _stale_page_cache_max_items
+        or _stale_page_cache_total_bytes_locked() > _stale_page_cache_max_bytes
+    ):
+        _stale_page_cache.pop(next(iter(_stale_page_cache)), None)
 
 
 def _is_preview_zoom(zoom_level: float) -> bool:
@@ -229,28 +326,43 @@ def _is_preview_zoom(zoom_level: float) -> bool:
 def configure_memory_limits(is_eco_mode: bool):
     """Dynamically adjust internal page cache budget based on Eco / Low-Spec mode."""
     global _cairo_page_cache, _preview_page_cache, _page_rasterizer_pool, _tiled_page_renderer
-    if is_eco_mode:
+    global _current_eco_mode, _stale_page_cache_max_items, _stale_page_cache_max_bytes
+    _current_eco_mode = bool(is_eco_mode)
+    if _current_eco_mode:
         _cairo_page_cache.set_limits(max_items=3, max_bytes=40 * 1024 * 1024)
         _preview_page_cache.set_limits(max_items=8, max_bytes=8 * 1024 * 1024)
+        _stale_page_cache_max_items = 4
+        _stale_page_cache_max_bytes = 12 * 1024 * 1024
         if _tiled_page_renderer is not None:
             _tiled_page_renderer._tile_cache.set_limits(max_items=32, max_bytes=40 * 1024 * 1024)
     else:
         _cairo_page_cache.set_limits(max_items=6, max_bytes=120 * 1024 * 1024)
         _preview_page_cache.set_limits(max_items=16, max_bytes=16 * 1024 * 1024)
+        _stale_page_cache_max_items = 8
+        _stale_page_cache_max_bytes = 32 * 1024 * 1024
         if _tiled_page_renderer is not None:
             _tiled_page_renderer._tile_cache.set_limits(max_items=64, max_bytes=80 * 1024 * 1024)
+    with _stale_page_cache_lock:
+        _evict_stale_page_cache_locked()
     if _page_rasterizer_pool is not None:
-        _page_rasterizer_pool.set_eco_mode(is_eco_mode)
+        _page_rasterizer_pool.set_eco_mode(_current_eco_mode)
+    try:
+        _WORKER_DOC_POOL.set_eco_mode(_current_eco_mode)
+    except Exception:
+        pass
     try:
         from .utils import DECODED_PIXBUF_CACHE
-        if is_eco_mode:
+        if _current_eco_mode:
             DECODED_PIXBUF_CACHE.set_limits(max_bytes=32 * 1024 * 1024, max_entries=12, max_dimension=1600)
         else:
             DECODED_PIXBUF_CACHE.set_limits(max_bytes=96 * 1024 * 1024, max_entries=32, max_dimension=2560)
     except Exception as cache_err:
         print(f"Warning: could not configure decoded image cache: {cache_err}")
+    if _current_eco_mode:
+        shrink_mupdf_store(100)
+        _trim_native_heap()
 
-def invalidate_page_cache(doc=None, page_index=None):
+def invalidate_page_cache(doc=None, page_index=None, preserve_stale: bool = True):
     """Invalidate cached Cairo page surfaces and internal document page cache."""
     global _cairo_page_cache, _preview_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
     if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False) or getattr(doc, "_has_layer_overrides", False):
@@ -283,11 +395,23 @@ def invalidate_page_cache(doc=None, page_index=None):
             keys_to_del = [k for k in list(_cairo_page_cache.keys()) if k[0] == doc_id and k[1] == page_index]
         for k in keys_to_del:
             surf = _cairo_page_cache.pop(k, None)
-            if surf is not None and getattr(surf, 'get_width', lambda: 0)() > 0:
-                with _stale_page_cache_lock:
-                    _stale_page_cache[(k[0], k[1])] = (surf, float(k[2]))
-                    while len(_stale_page_cache) > 8:
-                        _stale_page_cache.pop(next(iter(_stale_page_cache)), None)
+            if preserve_stale and surf is not None and getattr(surf, 'get_width', lambda: 0)() > 0:
+                surf_bytes = _surface_byte_size(surf)
+                if surf_bytes <= _stale_page_cache_max_bytes:
+                    key_scale = float(k[3]) if len(k) >= 4 else 1.0
+                    key_mode = k[4] if len(k) >= 5 else "normal"
+                    with _stale_page_cache_lock:
+                        _stale_page_cache.pop((k[0], k[1]), None)
+                        _stale_page_cache[(k[0], k[1])] = (surf, float(k[2]), key_scale, key_mode)
+                        _evict_stale_page_cache_locked()
+    if not preserve_stale:
+        with _stale_page_cache_lock:
+            if page_index is None:
+                skeys = [k for k in _stale_page_cache if k[0] == doc_id]
+            else:
+                skeys = [(doc_id, page_index)] if (doc_id, page_index) in _stale_page_cache else []
+            for sk in skeys:
+                _stale_page_cache.pop(sk, None)
     with getattr(_preview_page_cache, '_lock', threading.Lock()):
         if page_index is None:
             pkeys_to_del = [k for k in list(_preview_page_cache.keys()) if k[0] == doc_id]
@@ -683,6 +807,7 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
                 pix = page.get_pixmap(matrix=zoom_matrix, alpha=False)
 
         surf, _ = pixmap_to_cairo_surface(pix, device_scale=scale_norm)
+        del pix
         if surf is None:
             return None
 
@@ -690,6 +815,7 @@ def get_page_cairo_surface(doc, page_index, zoom_level, clip_rect=None, device_s
         if not is_preview:
             with _stale_page_cache_lock:
                 _stale_page_cache.pop((id(doc), page_index), None)
+            _maybe_periodic_store_shrink()
         return surf
     except Exception as e:
         print(f"Error creating cached page surface for page {page_index}: {e}")
@@ -831,7 +957,9 @@ class PageRasterizerPool:
                     and getattr(stale[0], 'get_width', lambda: 0)() > 0
                     and getattr(stale[0], 'get_height', lambda: 0)() > 0
                 ):
-                    return stale
+                    stale_mode = stale[3] if len(stale) >= 4 else active_mode
+                    if stale_mode == active_mode:
+                        return (stale[0], stale[1])
             return None
 
         best_surf, best_zoom, _ = min(candidates, key=lambda item: (item[2], abs(item[1] - target_zoom)))
@@ -975,6 +1103,7 @@ def get_page_rasterizer_pool() -> PageRasterizerPool:
     global _page_rasterizer_pool
     if _page_rasterizer_pool is None:
         _page_rasterizer_pool = PageRasterizerPool(max_workers=2)
+        _page_rasterizer_pool.set_eco_mode(_current_eco_mode)
     return _page_rasterizer_pool
 
 def peek_page_cairo_surface(doc, page_index, zoom_level, device_scale: float = 1.0):
@@ -1013,12 +1142,14 @@ class TiledPageRenderer:
                 self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="TileWorker")
         return self._executor
 
-    def is_tiling_required(self, page_width_pt: float, page_height_pt: float, zoom_level: float) -> bool:
-        """Return True if rasterized dimensions exceed safe single-surface texture and memory ceilings."""
-        pw_px = float(page_width_pt) * float(zoom_level)
-        ph_px = float(page_height_pt) * float(zoom_level)
-        return (pw_px > self.TILE_DIMENSION_THRESHOLD or 
-                ph_px > self.TILE_DIMENSION_THRESHOLD or 
+    def is_tiling_required(self, page_width_pt: float, page_height_pt: float, zoom_level: float, device_scale: float = 1.0) -> bool:
+        """Return True if rasterized physical pixel dimensions exceed safe single-surface texture and memory ceilings."""
+        scale_norm = normalize_device_scale(device_scale)
+        eff_zoom = float(zoom_level) * scale_norm
+        pw_px = float(page_width_pt) * eff_zoom
+        ph_px = float(page_height_pt) * eff_zoom
+        return (pw_px > self.TILE_DIMENSION_THRESHOLD or
+                ph_px > self.TILE_DIMENSION_THRESHOLD or
                 (pw_px * ph_px) > self.TILE_PIXEL_AREA_THRESHOLD)
 
     def get_tile_counts(self, page_width_pt: float, page_height_pt: float, zoom_level: float) -> Tuple[int, int]:
@@ -1243,7 +1374,10 @@ class TiledPageRenderer:
 def get_tiled_page_renderer() -> TiledPageRenderer:
     global _tiled_page_renderer
     if _tiled_page_renderer is None:
-        _tiled_page_renderer = TiledPageRenderer()
+        if _current_eco_mode:
+            _tiled_page_renderer = TiledPageRenderer(max_cached_tiles=32, max_cache_bytes=40 * 1024 * 1024)
+        else:
+            _tiled_page_renderer = TiledPageRenderer(max_cached_tiles=64, max_cache_bytes=80 * 1024 * 1024)
     return _tiled_page_renderer
 
 _embedded_pdf_fonts_cache: Dict[int, Dict[int, Dict[str, Any]]] = {}
