@@ -351,6 +351,36 @@ class QuickGuideDialog(Adw.Window):
         )
         self._add_feature_row(
             tab_id, grp_nav, rows_nav,
+            "guide_finder_regex_title", "guide_finder_regex_desc",
+            "edit-find-symbolic", "Ctrl + F", ".*",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_toc_bookmarks_title", "guide_toc_bookmarks_desc",
+            "view-list-symbolic", "Alt + Left", "Alt + Right",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_sidebar_layers_title", "guide_sidebar_layers_desc",
+            "sidebar-show-symbolic", "F9", "Ctrl + \\",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_floating_palettes_title", "guide_floating_palettes_desc",
+            "window-new-symbolic",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_reading_spread_split_title", "guide_reading_spread_split_desc",
+            "weather-clear-night-symbolic", "Ctrl + Alt + I", "F8",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_command_palette_title", "guide_command_palette_desc",
+            "system-search-symbolic", "Ctrl + K", "Ctrl + Shift + P",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
             "guide_nav_undo_title", "guide_nav_undo_desc",
             "edit-undo-symbolic", "Ctrl + Z", "Ctrl + Y",
         )
@@ -421,6 +451,21 @@ class QuickGuideDialog(Adw.Window):
             tab_id, grp_pages, rows_pages,
             "guide_headers_watermarks_title", "guide_headers_watermarks_desc",
             "view-paged-symbolic",
+        )
+        self._add_feature_row(
+            tab_id, grp_pages, rows_pages,
+            "guide_page_crop_title", "guide_page_crop_desc",
+            "edit-select-all-symbolic",
+        )
+        self._add_feature_row(
+            tab_id, grp_pages, rows_pages,
+            "guide_props_inspector_title", "guide_props_inspector_desc",
+            "document-properties-symbolic", "Ctrl + I",
+        )
+        self._add_feature_row(
+            tab_id, grp_pages, rows_pages,
+            "guide_pdf_compare_title", "guide_pdf_compare_desc",
+            "view-dual-symbolic",
         )
         self._add_feature_row(
             tab_id, grp_pages, rows_pages,
@@ -509,6 +554,12 @@ class QuickGuideDialog(Adw.Window):
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_next_tab"), "Ctrl + Tab", "Ctrl + PgDn")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_prev_tab"), "Ctrl + Shift + Tab", "Ctrl + PgUp")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_preferences"), "Ctrl + ,")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_command_palette"), "Ctrl + K", "Ctrl + Shift + P")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_doc_properties"), "Ctrl + I")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_toggle_left_sidebar"), "F9", "Ctrl + \\")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_split_view"), "F8")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_night_reading"), "Ctrl + Alt + I")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_nav_history"), "Alt + Left", "Alt + Right")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_synctex_backward"), "Ctrl + Click")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quick_guide"), "F1")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quit"), "Ctrl + Q")

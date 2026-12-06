@@ -1055,6 +1055,30 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
             "guide_sc_page_copy_paste_dup",
             "guide_sc_rich_text_format",
             "guide_sc_shift_keep_tool",
+            "guide_toc_bookmarks_title",
+            "guide_toc_bookmarks_desc",
+            "guide_finder_regex_title",
+            "guide_finder_regex_desc",
+            "guide_sidebar_layers_title",
+            "guide_sidebar_layers_desc",
+            "guide_floating_palettes_title",
+            "guide_floating_palettes_desc",
+            "guide_reading_spread_split_title",
+            "guide_reading_spread_split_desc",
+            "guide_command_palette_title",
+            "guide_command_palette_desc",
+            "guide_page_crop_title",
+            "guide_page_crop_desc",
+            "guide_props_inspector_title",
+            "guide_props_inspector_desc",
+            "guide_pdf_compare_title",
+            "guide_pdf_compare_desc",
+            "guide_sc_command_palette",
+            "guide_sc_doc_properties",
+            "guide_sc_toggle_left_sidebar",
+            "guide_sc_split_view",
+            "guide_sc_night_reading",
+            "guide_sc_nav_history",
         ]
         for lang_code, _ in get_supported_languages():
             table = i18n._STRINGS[lang_code]
@@ -1075,8 +1099,20 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         visible_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
         self.assertGreaterEqual(len(visible_rows), 1)
 
-        # Verify searching for SyncTeX, Ctrl + ,, and Ctrl + Shift + C matches the new guide rows
-        for query in ("--synctex-forward", "ctrl + ,", "ctrl + shift + c", "ctrl + b"):
+        # Verify searching for v1.13.0 and core features matches the Quick Guide rows
+        for query in (
+            "--synctex-forward",
+            "ctrl + ,",
+            "ctrl + shift + c",
+            "ctrl + b",
+            "ctrl + k",
+            "f8",
+            "f9",
+            "xref",
+            "bates",
+            "booklet",
+            "regex",
+        ):
             dlg.search_entry.set_text(query)
             dlg._on_search_changed(dlg.search_entry)
             matched_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
