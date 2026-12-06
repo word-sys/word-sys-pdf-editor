@@ -30,18 +30,62 @@ def make_keycap(text: str) -> Gtk.Widget:
     """Create a styled keyboard shortcut badge."""
     lbl = Gtk.Label(label=text)
     lbl.add_css_class("keycap")
+    lbl.set_wrap(False)
+    lbl.set_halign(Gtk.Align.END)
     lbl.set_valign(Gtk.Align.CENTER)
     return lbl
 
 
-def make_keycap_box(*keys: str) -> Gtk.Widget:
-    """Create a horizontal container with multiple shortcut badges."""
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    box.set_halign(Gtk.Align.END)
-    box.set_valign(Gtk.Align.CENTER)
+def make_keycap_box(*keys: str, max_row_chars: int = 20) -> Gtk.Widget:
+    """Create a compact right-aligned container for one or more shortcut badges.
+
+    Short pairs stay on a single horizontal row, while wide multi-shortcut groups
+    wrap into stacked right-aligned rows so Adw.ActionRow titles and descriptions
+    are never squeezed into a narrow column.
+    """
+    rows: list[list[str]] = []
+    cur_row: list[str] = []
+    cur_len = 0
     for k in keys:
-        box.append(make_keycap(k))
-    return box
+        k_len = len(k)
+        added = k_len if not cur_row else (cur_len + 4 + k_len)
+        if cur_row and added > max_row_chars:
+            rows.append(cur_row)
+            cur_row = [k]
+            cur_len = k_len
+        else:
+            cur_row.append(k)
+            cur_len = added
+    if cur_row:
+        rows.append(cur_row)
+
+    if len(rows) <= 1:
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box.set_halign(Gtk.Align.END)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_hexpand(False)
+        for k in (rows[0] if rows else ()):
+            box.append(make_keycap(k))
+        return box
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    outer.set_halign(Gtk.Align.END)
+    outer.set_valign(Gtk.Align.CENTER)
+    outer.set_hexpand(False)
+    outer.set_margin_top(4)
+    outer.set_margin_bottom(4)
+    for row_keys in rows:
+        if len(row_keys) == 1:
+            outer.append(make_keycap(row_keys[0]))
+        else:
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row_box.set_halign(Gtk.Align.END)
+            row_box.set_valign(Gtk.Align.CENTER)
+            row_box.set_hexpand(False)
+            for k in row_keys:
+                row_box.append(make_keycap(k))
+            outer.append(row_box)
+    return outer
 
 
 class QuickGuideDialog(Adw.Window):

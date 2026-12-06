@@ -1122,6 +1122,17 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         dlg.search_entry.set_text("")
         dlg._on_search_changed(dlg.search_entry)
         self.assertTrue(all(r["row"].get_visible() for r in dlg._filter_records))
+
+        # Verify wide multi-shortcut badges stack vertically so row titles/descriptions are not squeezed
+        from gi.repository import Gtk
+        from word_sys_pdf_editor.quick_guide_dialog import make_keycap_box
+
+        short_box = make_keycap_box("R", "E")
+        self.assertEqual(short_box.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        wide_box = make_keycap_box("Ctrl + Shift + C", "Ctrl + Shift + V", "Ctrl + Shift + D")
+        self.assertEqual(wide_box.get_orientation(), Gtk.Orientation.VERTICAL)
+        _min_w, nat_w, _mb, _nb = wide_box.measure(Gtk.Orientation.HORIZONTAL, -1)
+        self.assertLessEqual(nat_w, 220, f"Wrapped keycap stack too wide ({nat_w}px)")
         dlg.destroy()
 
 
