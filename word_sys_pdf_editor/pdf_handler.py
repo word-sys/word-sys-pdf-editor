@@ -923,17 +923,32 @@ class PageRasterizerPool:
 
     def wait_for_surface(self, doc, page_index: int, zoom_level: float, timeout: float = 5.0, device_scale: float = 1.0) -> Optional[cairo.ImageSurface]:
         """Wait synchronously for a requested surface (useful for tests and headless verification)."""
+        if not doc or getattr(doc, 'is_closed', False) or not hasattr(doc, 'page_count') or not (0 <= page_index < doc.page_count):
+            return None
         scale_norm = normalize_device_scale(device_scale)
         cached = self.peek_surface(doc, page_index, zoom_level, device_scale=scale_norm)
         if cached is not None:
             return cached
+        zoom_rounded = round(float(zoom_level), 4)
+        task_key = _make_page_cache_key(id(doc), page_index, zoom_rounded, scale_norm)
         event = threading.Event()
         result = [None]
         def _on_ready(p, z, surf):
             result[0] = surf
             event.set()
         self.request_surface(doc, page_index, zoom_level, callback=_on_ready, defer=False, progressive=False, device_scale=scale_norm)
-        event.wait(timeout=timeout)
+        with self._lock:
+            future = self._active_futures.get(task_key)
+        if future is not None:
+            try:
+                future.result(timeout=timeout)
+            except Exception:
+                pass
+        else:
+            cached_now = self.peek_surface(doc, page_index, zoom_level, device_scale=scale_norm)
+            if cached_now is not None:
+                return cached_now
+            event.wait(timeout=timeout)
         return result[0] or self.peek_surface(doc, page_index, zoom_level, device_scale=scale_norm)
 
     def cancel_all(self, doc=None):

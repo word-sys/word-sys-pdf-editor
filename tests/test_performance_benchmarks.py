@@ -6,19 +6,25 @@ Covers measurable, stable performance and memory checks:
 3. Undo-stack memory after a sequence of image edits.
 4. Stroke point reduction and geometric fidelity.
 5. Hit-test and search latency across a 1,000-page document.
+6. Unified suite runner registry completeness.
+7. Large scanned/OCR PDF benchmarks: View Mode zero-extraction switching (< 15 ms),
+   lazy image payload deferral, bounded LRU page-objects eviction, and lock-free
+   worker thread document handles.
 """
 
 import io
 import math
 import os
 import tempfile
+import threading
 import time
 import tracemalloc
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import cairo
 import gi
+import numpy as np
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -31,9 +37,11 @@ except ImportError:
 
 from word_sys_pdf_editor import pdf_handler
 from word_sys_pdf_editor.models import (
+    DocumentSession,
     EditableImage,
     EditableStroke,
     EditableText,
+    PageObjectsCache,
     SpatialGridIndex,
     simplify_stroke_points,
     snapshot_object_state,
@@ -41,7 +49,7 @@ from word_sys_pdf_editor.models import (
 from word_sys_pdf_editor.search_engine import DocumentSearchEngine
 from word_sys_pdf_editor.undo_manager import EditObjectCommand, UndoManager
 from word_sys_pdf_editor.utils import point_to_segment_distance
-from word_sys_pdf_editor.window import PdfEditorWindow
+from word_sys_pdf_editor.window import PdfEditorWindow, ScrollVelocityTracker
 
 
 class TestPerformanceBenchmarks(unittest.TestCase):
@@ -322,6 +330,436 @@ class TestPerformanceBenchmarks(unittest.TestCase):
         self.assertEqual(registered_files, actual_test_files)
         for fname in registered_files:
             self.assertTrue(os.path.isfile(os.path.join(tests_dir, fname)), f"Missing suite file: {fname}")
+
+
+def _synthesize_scanned_ocr_pdf(
+    output_path: str,
+    num_pages: int = 20,
+    scan_width: int = 1240,
+    scan_height: int = 1754,
+    figure_width: int = 800,
+    figure_height: int = 600,
+    ocr_lines_per_page: int = 60,
+) -> str:
+    """Create a realistic multi-page high-res scanned PDF with dense invisible OCR text."""
+    # Prebuild a 150-DPI A4-like RGB raster base (1240x1754) with subtle horizontal scan lines
+    y_grad = np.linspace(235, 252, scan_height, dtype=np.uint8)[:, None]
+    x_grad = np.linspace(0, 12, scan_width, dtype=np.uint8)[None, :]
+    base_rgb = np.empty((scan_height, scan_width, 3), dtype=np.uint8)
+    base_rgb[:, :, 0] = np.clip(y_grad - x_grad, 0, 255)
+    base_rgb[:, :, 1] = np.clip(y_grad - (x_grad // 2), 0, 255)
+    base_rgb[:, :, 2] = y_grad
+
+    # Prebuild a high-res inset figure/diagram scan (800x600) placed inside page margins
+    fig_y = np.linspace(180, 240, figure_height, dtype=np.uint8)[:, None]
+    fig_x = np.linspace(0, 40, figure_width, dtype=np.uint8)[None, :]
+    base_fig = np.empty((figure_height, figure_width, 3), dtype=np.uint8)
+    base_fig[:, :, 0] = np.clip(fig_y - fig_x, 0, 255)
+    base_fig[:, :, 1] = np.clip(fig_y - (fig_x // 2), 0, 255)
+    base_fig[:, :, 2] = fig_y
+
+    doc = fitz.open()
+    try:
+        page_rect = fitz.Rect(0, 0, 595, 842)
+        figure_rect = fitz.Rect(45, 500, 550, 800)
+        for page_idx in range(num_pages):
+            page = doc.new_page(width=595, height=842)
+
+            # Vary a small header band per page so each page embeds its own distinct JPEG xref
+            rgb = base_rgb.copy()
+            band_val = (page_idx * 17 + 40) % 200
+            rgb[20:44, 40 : 120 + (page_idx * 5), 0] = band_val
+            rgb[20:44, 40 : 120 + (page_idx * 5), 1] = (band_val + 60) % 255
+            rgb[20:44, 40 : 120 + (page_idx * 5), 2] = 180
+
+            pix = fitz.Pixmap(fitz.csRGB, scan_width, scan_height, rgb.tobytes(), False)
+            jpeg_bytes = pix.tobytes("jpeg", jpg_quality=72)
+            page.insert_image(page_rect, stream=jpeg_bytes)
+
+            # Inset high-res scanned figure (extractable as an EditableImage)
+            fig_rgb = base_fig.copy()
+            fig_rgb[10:30, 10 : 80 + (page_idx * 4), 0] = band_val
+            fig_pix = fitz.Pixmap(fitz.csRGB, figure_width, figure_height, fig_rgb.tobytes(), False)
+            fig_jpeg = fig_pix.tobytes("jpeg", jpg_quality=75)
+            page.insert_image(figure_rect, stream=fig_jpeg)
+
+            # Dense invisible OCR layer (render_mode=3) mimicking OCRmyPDF / Tesseract output
+            tw = fitz.TextWriter(page.rect)
+            font = fitz.Font("helv")
+            for line_idx in range(ocr_lines_per_page):
+                col = line_idx % 2
+                row = line_idx // 2
+                x_pos = 42.0 + col * 265.0
+                y_pos = 54.0 + row * 14.0
+                ocr_text = f"OCR_P{page_idx + 1:02d}_L{line_idx + 1:02d} scanned archive paragraph token"
+                tw.append((x_pos, y_pos), ocr_text, font=font, fontsize=9.5)
+            tw.write_text(page, render_mode=3)
+
+        doc.save(output_path, deflate=True)
+    finally:
+        doc.close()
+    return output_path
+
+
+class _ScannedPdfNavHarness:
+    """Minimal PdfEditorWindow navigation harness for measuring View Mode page-switch speed."""
+
+    def __init__(self, doc: fitz.Document, view_mode: bool = True):
+        self._active_session = DocumentSession(doc=doc, view_mode=view_mode, continuous_scroll=True)
+        self.sessions = [self._active_session]
+        self.doc = doc
+        self.current_page_index = 0
+        self.zoom_level = 1.0
+        self.page_gap = 16
+        self.continuous_page_offsets = []
+        self.continuous_total_height = 0.0
+        self.continuous_max_width = 0.0
+        self.current_pdf_page_width = 595
+        self.current_pdf_page_height = 842
+        self.inline_editor_widget = None
+        self.drag_start_page_index = 0
+        self.drag_threshold_passed = False
+        self.tool_mode = "select"
+        self.async_page_rendering = False
+        self.is_eco_mode = False
+        self._is_programmatic_scrolling = False
+        self._is_closing = False
+        self._scroll_tracker = ScrollVelocityTracker()
+        self._scroll_settle_timer_id = None
+        self._edit_objects_debounce_timer_id = None
+        self._edit_objects_debounce_target_page = None
+        self._page_objects_pending_extraction = None
+        self.EDIT_OBJECTS_DEBOUNCE_MS = 30
+
+        self.pdf_view = Gtk.DrawingArea()
+        self.pdf_view.set_content_width(595)
+        self.pdf_view.set_content_height(842)
+        self.pdf_scroll = Gtk.ScrolledWindow()
+        self.v_adj = Gtk.Adjustment(
+            value=0.0, lower=0.0, upper=20000.0, step_increment=20.0, page_increment=200.0, page_size=600.0
+        )
+        self.h_adj = Gtk.Adjustment(
+            value=0.0, lower=0.0, upper=1000.0, step_increment=20.0, page_increment=200.0, page_size=800.0
+        )
+        self.pdf_scroll.set_vadjustment(self.v_adj)
+        self.pdf_scroll.set_hadjustment(self.h_adj)
+        self.window_title_widget = Adw.WindowTitle()
+        self.page_label = Gtk.Label()
+        self.status_label = Gtk.Label()
+        self.thumbnail_selection_model = None
+        self.undo_manager = MagicMock()
+        self.font_scan_in_progress = False
+        self.is_saving = False
+
+    view_mode = PdfEditorWindow.view_mode
+    continuous_scroll = PdfEditorWindow.continuous_scroll
+    _page_objects_cache = PdfEditorWindow._page_objects_cache
+    editable_texts = PdfEditorWindow.editable_texts
+    editable_images = PdfEditorWindow.editable_images
+    editable_shapes = PdfEditorWindow.editable_shapes
+    editable_strokes = PdfEditorWindow.editable_strokes
+    form_fields = PdfEditorWindow.form_fields
+    selected_text = PdfEditorWindow.selected_text
+    selected_image = PdfEditorWindow.selected_image
+    selected_shape = PdfEditorWindow.selected_shape
+    selected_stroke = PdfEditorWindow.selected_stroke
+    selected_form_field = PdfEditorWindow.selected_form_field
+    view_sel_start = PdfEditorWindow.view_sel_start
+    view_sel_rect = PdfEditorWindow.view_sel_rect
+    view_selected_text = PdfEditorWindow.view_selected_text
+
+    _fast_get_page_dimension = PdfEditorWindow._fast_get_page_dimension
+    _invalidate_continuous_layout = PdfEditorWindow._invalidate_continuous_layout
+    _recompute_continuous_layout = PdfEditorWindow._recompute_continuous_layout
+    _update_canvas_content_size = PdfEditorWindow._update_canvas_content_size
+    get_page_canvas_rect = PdfEditorWindow.get_page_canvas_rect
+    _get_page_objects = PdfEditorWindow._get_page_objects
+    _stash_page_objects = PdfEditorWindow._stash_page_objects
+    _restore_page_objects = PdfEditorWindow._restore_page_objects
+    _switch_active_page = PdfEditorWindow._switch_active_page
+    _load_page = PdfEditorWindow._load_page
+    _sync_window_title_and_subtitle = PdfEditorWindow._sync_window_title_and_subtitle
+    update_page_label = PdfEditorWindow.update_page_label
+
+    def commit_pending_format_change(self):
+        pass
+
+    def _apply_and_hide_editor(self, force_apply=False):
+        pass
+
+    def hide_text_editor(self):
+        pass
+
+    def _clear_form_field_overlays(self):
+        pass
+
+    def _create_form_field_overlays(self):
+        pass
+
+    def _close_active_form_field_editor(self):
+        pass
+
+    def _sync_thumbnail_selection(self):
+        pass
+
+    def _update_ui_state(self):
+        pass
+
+    def set_title(self, title):
+        self._title = title
+
+    def _trigger_directional_prefetch(self):
+        pass
+
+
+class TestLargeScannedOcrPdfBenchmarks(unittest.TestCase):
+    """Performance and memory regression guards for multi-page high-res scanned + OCR PDFs."""
+
+    SCAN_WIDTH = 1240
+    SCAN_HEIGHT = 1754
+    FIGURE_WIDTH = 800
+    FIGURE_HEIGHT = 600
+    NUM_PAGES = 20
+    OCR_LINES_PER_PAGE = 60
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        cls.pdf_path = os.path.join(cls._tmp_dir.name, "high_res_scanned_ocr.pdf")
+        _synthesize_scanned_ocr_pdf(
+            cls.pdf_path,
+            num_pages=cls.NUM_PAGES,
+            scan_width=cls.SCAN_WIDTH,
+            scan_height=cls.SCAN_HEIGHT,
+            figure_width=cls.FIGURE_WIDTH,
+            figure_height=cls.FIGURE_HEIGHT,
+            ocr_lines_per_page=cls.OCR_LINES_PER_PAGE,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        pdf_handler.invalidate_worker_doc_handles()
+        cls._tmp_dir.cleanup()
+
+    def tearDown(self):
+        pdf_handler.invalidate_worker_doc_handles()
+        pdf_handler.set_thumbnail_pipeline_paused(False)
+
+    def test_view_mode_scanned_ocr_page_switching_zero_extraction_and_under_15ms(self):
+        """View Mode page switching across high-res scanned/OCR pages skips extraction and stays < 15 ms/page."""
+        doc, err = pdf_handler.load_pdf_document(self.pdf_path)
+        self.assertIsNone(err)
+        self.assertIsNotNone(doc)
+        try:
+            win = _ScannedPdfNavHarness(doc, view_mode=True)
+            win._recompute_continuous_layout()
+
+            with (
+                patch.object(
+                    pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text
+                ) as spy_text,
+                patch.object(
+                    pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images
+                ) as spy_images,
+                patch.object(
+                    pdf_handler,
+                    "extract_editable_shapes_and_strokes",
+                    wraps=pdf_handler.extract_editable_shapes_and_strokes,
+                ) as spy_drawings,
+            ):
+                # Initial page load
+                win._load_page(0)
+
+                t0 = time.perf_counter()
+                switches = self.NUM_PAGES - 1
+                for page_idx in range(1, self.NUM_PAGES):
+                    win._switch_active_page(page_idx)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                avg_switch_ms = elapsed_ms / switches
+
+                self.assertEqual(spy_text.call_count, 0, "View Mode must not eagerly call extract_editable_text")
+                self.assertEqual(spy_images.call_count, 0, "View Mode must not eagerly call extract_editable_images")
+                self.assertEqual(
+                    spy_drawings.call_count,
+                    0,
+                    "View Mode must not eagerly call extract_editable_shapes_and_strokes",
+                )
+                self.assertLess(
+                    avg_switch_ms,
+                    15.0,
+                    f"View Mode scanned/OCR page switch averaged {avg_switch_ms:.2f} ms (expected < 15.0 ms)",
+                )
+
+                # Confirm cached entries stayed unextracted
+                for cached_entry in win._page_objects_cache.values():
+                    self.assertFalse(cached_entry.get("objects_extracted", False))
+        finally:
+            pdf_handler.close_pdf_document(doc)
+
+    def test_lazy_scanned_image_extraction_defers_payload_until_ensure_image_bytes(self):
+        """High-res scan extraction keeps image_bytes=None until ensure_image_bytes() materializes a single image."""
+        doc, err = pdf_handler.load_pdf_document(self.pdf_path)
+        self.assertIsNone(err)
+        self.assertIsNotNone(doc)
+        try:
+            extracted_per_page = []
+            with patch.object(
+                pdf_handler, "get_image_rgba_bytes", wraps=pdf_handler.get_image_rgba_bytes
+            ) as spy_rgba:
+                for page_idx in range(10):
+                    imgs, img_err = pdf_handler.extract_editable_images(doc, page_idx)
+                    self.assertIsNone(img_err)
+                    self.assertGreaterEqual(len(imgs), 1, f"Expected scanned image on page {page_idx}")
+                    extracted_per_page.append(imgs)
+
+                self.assertEqual(
+                    spy_rgba.call_count,
+                    0,
+                    "Lazy image extraction must not decode full RGBA payloads eagerly",
+                )
+
+                for page_idx, imgs in enumerate(extracted_per_page):
+                    img = imgs[0]
+                    self.assertIsNone(img.image_bytes, f"Page {page_idx} image_bytes should stay None lazily")
+                    self.assertGreater(img.xref or 0, 0)
+                    self.assertEqual(img.pixel_width, self.FIGURE_WIDTH)
+                    self.assertEqual(img.pixel_height, self.FIGURE_HEIGHT)
+
+                # Materialize exactly one scanned image on demand
+                target_img = extracted_per_page[0][0]
+                payload = pdf_handler.ensure_image_bytes(doc, target_img)
+                self.assertIsNotNone(payload)
+                self.assertGreater(len(payload), 0)
+                self.assertIs(target_img.image_bytes, payload)
+                decode_calls_after_first = spy_rgba.call_count
+                self.assertGreaterEqual(decode_calls_after_first, 1)
+
+                # Second ensure_image_bytes() call must reuse cached payload without re-decoding
+                payload_again = pdf_handler.ensure_image_bytes(doc, target_img)
+                self.assertIs(payload_again, payload)
+                self.assertEqual(spy_rgba.call_count, decode_calls_after_first)
+
+                # All untouched pages must remain lazy
+                for page_idx in range(1, 10):
+                    self.assertIsNone(extracted_per_page[page_idx][0].image_bytes)
+        finally:
+            pdf_handler.close_pdf_document(doc)
+
+    def test_bounded_lru_page_objects_cache_evicts_unmodified_and_retains_modified(self):
+        """Bounded LRU PageObjectsCache evicts old unmodified scanned/OCR pages while keeping dirty pages."""
+        doc, err = pdf_handler.load_pdf_document(self.pdf_path)
+        self.assertIsNone(err)
+        self.assertIsNotNone(doc)
+        try:
+            sess = DocumentSession(doc=doc, view_mode=False)
+            self.assertIsInstance(sess.page_objects_cache, PageObjectsCache)
+            cache = PageObjectsCache(max_unmodified_pages=4)
+            sess.page_objects_cache = cache
+
+            for page_idx in range(12):
+                texts, text_err = pdf_handler.extract_editable_text(doc, page_idx)
+                images, img_err = pdf_handler.extract_editable_images(doc, page_idx)
+                self.assertIsNone(text_err)
+                self.assertIsNone(img_err)
+                self.assertGreater(len(texts), 0, f"Expected OCR text spans on page {page_idx}")
+                self.assertGreaterEqual(len(images), 1)
+                cache[page_idx] = {
+                    "texts": texts,
+                    "images": images,
+                    "shapes": [],
+                    "strokes": [],
+                    "form_fields": [],
+                    "objects_extracted": True,
+                }
+                if page_idx == 1:
+                    # Mark an OCR text object modified on page 1
+                    cache[1]["texts"][0].modified = True
+                elif page_idx == 3:
+                    # Explicitly pin page 3 via mark_dirty
+                    cache.mark_dirty(3)
+
+            # Dirty pages (1 and 3) plus 4 most recent unmodified pages (8, 9, 10, 11) must remain
+            self.assertEqual(cache.dirty_count(), 2)
+            self.assertEqual(cache.unmodified_count(), 4)
+            self.assertEqual(sorted(cache.keys()), [1, 3, 8, 9, 10, 11])
+
+            for evicted in (0, 2, 4, 5, 6, 7):
+                self.assertNotIn(evicted, cache, f"Old unmodified scanned page {evicted} should be evicted")
+
+            self.assertTrue(cache[1]["texts"][0].modified)
+            self.assertGreater(len(cache[3]["texts"]), 0)
+            # Retained pages must still hold lazy image stubs
+            for kept_page in (1, 3, 8, 9, 10, 11):
+                self.assertIsNone(cache[kept_page]["images"][0].image_bytes)
+
+            sess.close()
+        finally:
+            pdf_handler.close_pdf_document(doc)
+
+    def test_worker_thread_handles_no_contention_on_scanned_ocr_pdf(self):
+        """Worker rasterizer and thumbnail threads render scanned/OCR pages without contending on get_doc_lock."""
+        doc, err = pdf_handler.load_pdf_document(self.pdf_path)
+        self.assertIsNone(err)
+        self.assertIsNotNone(doc)
+
+        pool = pdf_handler.PageRasterizerPool(max_workers=2)
+        try:
+            main_lock = pdf_handler.get_doc_lock(doc)
+            thumb_results = {}
+            thumb_done = threading.Event()
+            thumb_errors = []
+
+            def _render_thumbnails():
+                try:
+                    for page_idx in (2, 5, 8):
+                        pb = pdf_handler.generate_thumbnail(
+                            doc,
+                            page_idx,
+                            target_width=120,
+                            filepath=self.pdf_path,
+                            save_to_disk=False,
+                            use_worker_handle=True,
+                        )
+                        thumb_results[page_idx] = pb
+                except Exception as exc:  # pragma: no cover - surfaced in assertion below
+                    thumb_errors.append(exc)
+                finally:
+                    thumb_done.set()
+
+            t0 = time.perf_counter()
+            # Hold main document lock continuously while workers rasterize full pages and thumbnails
+            with main_lock:
+                worker_thread = threading.Thread(target=_render_thumbnails)
+                worker_thread.start()
+
+                surf_p0 = pool.wait_for_surface(doc, 0, 1.0, timeout=5.0)
+                surf_p1 = pool.wait_for_surface(doc, 1, 1.0, timeout=5.0)
+                finished = thumb_done.wait(timeout=5.0)
+                worker_thread.join(timeout=2.0)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            self.assertEqual(thumb_errors, [], f"Worker thumbnail thread raised: {thumb_errors}")
+            self.assertIsNotNone(surf_p0, "PageRasterizerPool stalled on page 0 while main thread held doc lock")
+            self.assertIsNotNone(surf_p1, "PageRasterizerPool stalled on page 1 while main thread held doc lock")
+            self.assertTrue(finished, "Thumbnail worker stalled while main thread held doc lock")
+            for page_idx in (2, 5, 8):
+                self.assertIsNotNone(thumb_results.get(page_idx), f"Missing thumbnail for scanned page {page_idx}")
+            self.assertGreaterEqual(
+                pdf_handler.get_worker_doc_pool().active_handle_count(),
+                1,
+                "Expected dedicated read-only worker document handles to be active",
+            )
+            self.assertLess(
+                elapsed_ms,
+                5000.0,
+                f"Concurrent worker rendering took {elapsed_ms:.1f} ms while main doc lock was held",
+            )
+        finally:
+            pool.shutdown(wait=True)
+            pdf_handler.close_pdf_document(doc)
+
+        # Closing document must release all worker read-only handles cleanly
+        self.assertEqual(pdf_handler.get_worker_doc_pool().active_handle_count(), 0)
 
 
 if __name__ == "__main__":
