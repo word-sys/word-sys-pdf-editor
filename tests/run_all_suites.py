@@ -1,14 +1,18 @@
 """Unified Multi-Suite Automated Regression Runner for word-sys-pdf-editor.
 
-Provides categorized suite discovery and execution across all 25 automated test suites:
+Provides categorized suite discovery and execution across all 37 automated test suites:
 - AcroForms & Form Builder
-- Corporate Tools (Stamps, Sticky Notes, Measurements, Compression, Merge & Export)
+- Corporate Tools (Stamps, Sticky Notes, Measurements, Compression, Merge & Export,
+  Document Properties & Inspector, Split/Imposition, Watermarks/Headers/Bates, PDF Compare)
 - Digital Signatures & Security
 - Redaction & Sanitization
 - Optical Character Recognition (OCR)
-- Continuous Scrolling & Core Navigation
-- Memory Optimization, Cairo Streams, Rendering & Cache
-- Performance Benchmarks & Regression Guards
+- SyncTeX & LaTeX Navigation
+- Continuous Scrolling, View Mode Fast Path, Left Sidebar, Search Snippets & Regex,
+  TOC & Bookmarks, Floating Palettes, Reading Comfort Modes, Command Palette & Layers (OCG)
+- Text & Image Editing, Formatting, i18n/Locales & Visual Page Crop
+- Memory Optimization, Cairo Streams, Rendering & Cache, Lazy Images & Lock-Free Worker Handles
+- Performance Benchmarks & Scanned/OCR Regression Guards
 """
 
 from __future__ import annotations

@@ -1440,6 +1440,16 @@ class TestWindowExportActions(unittest.TestCase):
         doc = fitz.open()
         doc.new_page(width=300, height=300)
         self.win.doc = doc
+        self.win.view_mode = True
+        self.win._update_ui_state()
+
+        # Edit-mutating flatten_annotations is locked in View Mode
+        flatten_act = self.win.lookup_action("flatten_annotations")
+        self.assertIsNotNone(flatten_act)
+        self.assertFalse(flatten_act.get_enabled(), "Action flatten_annotations should be disabled in View Mode")
+
+        # All document actions including flatten_annotations are enabled in Edit Mode
+        self.win.view_mode = False
         self.win._update_ui_state()
 
         expected_actions = [
@@ -1459,7 +1469,7 @@ class TestWindowExportActions(unittest.TestCase):
         for act in expected_actions:
             action_obj = self.win.lookup_action(act)
             self.assertIsNotNone(action_obj, f"Action {act} not found")
-            self.assertTrue(action_obj.get_enabled(), f"Action {act} should be enabled when doc loaded")
+            self.assertTrue(action_obj.get_enabled(), f"Action {act} should be enabled when doc loaded in Edit Mode")
         doc.close()
 
     def test_direct_export_bypasses_dialog_and_uses_canvas(self):

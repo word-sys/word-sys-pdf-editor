@@ -4883,7 +4883,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
     def test_german_and_english_toolbar_page_layout_not_squeezed(self, tmp_path):
         import re
         from unittest.mock import patch
-        from gi.repository import Gtk
+        from gi.repository import Gtk, Pango
         from word_sys_pdf_editor.i18n import get_language, set_language
         from word_sys_pdf_editor.preferences_dialog import PreferencesWindow
         from word_sys_pdf_editor.settings_manager import SettingsManager
@@ -4916,6 +4916,21 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             assert dd.get_list_factory() is not None
                             assert dd.get_factory() is not dd.get_list_factory()
                             assert dd.get_hexpand() is False
+                            # Verify compact button label uses end-ellipsization so long locales never squeeze rows
+                            btn_child = dd.get_first_child()
+                            if btn_child is not None:
+                                stack = [btn_child]
+                                found_ellipsized = False
+                                while stack:
+                                    w = stack.pop()
+                                    if isinstance(w, Gtk.Label) and w.get_ellipsize() == Pango.EllipsizeMode.END:
+                                        found_ellipsized = True
+                                        break
+                                    ch = w.get_first_child()
+                                    while ch is not None:
+                                        stack.append(ch)
+                                        ch = ch.get_next_sibling()
+                                assert found_ellipsized, f"{lang_code}: compact dropdown button missing END ellipsization"
 
                         # Select the longest toolbar preset ("essential") and verify bounded horizontal size
                         essential_idx = prefs._toolbar_preset_codes.index("essential")
@@ -4970,6 +4985,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             prefs.default_font_size_row,
                             prefs.hamburger_preset_row,
                             prefs.toolbar_preset_row,
+                            prefs.dock_all_palettes_row,
                         ) + tuple(prefs.toolbar_tool_rows.values())
                         for row in rows:
                             row_title = row.get_title() or ""
@@ -4986,19 +5002,3 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                         prefs.destroy()
             finally:
                 set_language(orig_lang, restart=False)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
