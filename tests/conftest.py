@@ -134,6 +134,7 @@ def _clear_global_native_caches() -> None:
             "_page_pre_ocr_snapshots",
             "_page_original_links",
             "_snapshot_xobject_names",
+            "_snapshot_doc_digests",
         ):
             store = getattr(ph, store_name, None)
             if store is not None:

@@ -1681,7 +1681,7 @@ class TestGenerationalGarbageCollection(unittest.TestCase):
     def test_close_pdf_document_invokes_gc(self, mock_gc):
         doc = fitz.open()
         close_pdf_document(doc)
-        mock_gc.assert_called_with(1)
+        mock_gc.assert_called_with()
 
 
 if __name__ == "__main__":

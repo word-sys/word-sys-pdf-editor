@@ -365,7 +365,7 @@ def configure_memory_limits(is_eco_mode: bool):
 def invalidate_page_cache(doc=None, page_index=None, preserve_stale: bool = True):
     """Invalidate cached Cairo page surfaces and internal document page cache."""
     global _cairo_page_cache, _preview_page_cache, _stale_page_cache, _page_rasterizer_pool, _tiled_page_renderer
-    if doc is None or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False) or getattr(doc, "_has_layer_overrides", False):
+    if doc is None or getattr(doc, "is_closed", False) or getattr(doc, "_is_modified", False) or getattr(doc, "is_dirty", False) or getattr(doc, "_has_layer_overrides", False):
         invalidate_worker_doc_handles(doc=doc)
     if _page_rasterizer_pool is not None:
         if doc is None:
