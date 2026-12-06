@@ -53,6 +53,7 @@ class AnnotationListItem(GObject.Object):
         target_obj: Any = None,
         bbox: Optional[Tuple[float, float, float, float]] = None,
         native_annot: Any = None,
+        annot_xref: int = 0,
     ):
         super().__init__()
         self.item_id = item_id
@@ -65,7 +66,9 @@ class AnnotationListItem(GObject.Object):
         self.badge_text = _("badge_page_fmt").format(page_number + 1)
         self.target_obj = target_obj
         self.bbox = bbox if bbox is not None else (0.0, 0.0, 0.0, 0.0)
-        self.native_annot = native_annot
+        # Never retain live fitz.Annot objects (they pin fitz.Page and fitz.Document in RAM)
+        self.annot_xref = int(annot_xref or getattr(native_annot, "xref", 0) or 0)
+        self.native_annot = None
 
 
 class AnnotationListItemFactory(Gtk.SignalListItemFactory):
@@ -391,15 +394,24 @@ class AnnotationsSidebar(Gtk.Box):
         finally:
             self._syncing_selection = False
 
+    def clear(self):
+        """Unconditionally clear all sidebar items even when hidden to release document object references."""
+        self.list_store.remove_all()
+        self._needs_refresh = True
+        self._update_empty_state_and_count()
+
     def refresh(self):
         """Reload all annotations and objects from the active document session."""
         if not self.editor_window:
+            return
+        doc = getattr(self.editor_window, "doc", None)
+        if not doc or getattr(doc, "is_closed", False):
+            self.clear()
             return
         if hasattr(self, "get_visible") and not self.get_visible():
             self._needs_refresh = True
             return
 
-        doc = getattr(self.editor_window, "doc", None)
         session = getattr(self.editor_window, "_active_session", None)
         self.populate(doc, session)
 

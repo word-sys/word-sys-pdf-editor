@@ -1981,6 +1981,13 @@ class DocumentSession:
     external_change_pending: bool = False
     _file_monitor_retry_count: int = 0
 
+    # Per-session document caches (auto-freed on tab close / reload)
+    cached_page_links: Dict[Any, Any] = field(default_factory=dict)
+    cached_named_dests: Dict[Any, Any] = field(default_factory=dict)
+    cached_inpage_toc_links: Dict[Any, Any] = field(default_factory=dict)
+    spatial_indices: Dict[Any, Any] = field(default_factory=dict)
+    doc_page_sizes_cache: Optional[Dict[int, Tuple[float, float]]] = None
+
     def __post_init__(self):
         """Ensure Gio.ListStore for pages_model if not provided and apply view mode settings."""
         if self.pages_model is None:
@@ -2062,7 +2069,15 @@ class DocumentSession:
         self.file_monitor_path = None
         self._file_monitor_retry_count = 0
 
-    def close(self):
+    def clear_doc_caches(self):
+        """Clear all per-session document link, spatial, and page-size caches."""
+        self.cached_page_links.clear()
+        self.cached_named_dests.clear()
+        self.cached_inpage_toc_links.clear()
+        self.spatial_indices.clear()
+        self.doc_page_sizes_cache = None
+
+    def close(self, release_ui_refs: bool = False):
         """Cleanly close the underlying document and free session resources."""
         self.stop_file_monitor()
         self.external_change_pending = False
@@ -2070,6 +2085,21 @@ class DocumentSession:
         self.sig_inspection_token += 1
         self._sig_inspection_on_complete = None
         self.digital_signatures = None
+        if self.undo_manager is not None:
+            try:
+                if release_ui_refs and hasattr(self.undo_manager, "dispose"):
+                    self.undo_manager.dispose()
+                elif hasattr(self.undo_manager, "clear"):
+                    self.undo_manager.clear()
+            except Exception:
+                pass
+            if release_ui_refs:
+                self.undo_manager = None
+        if self.pages_model is not None:
+            try:
+                self.pages_model.remove_all()
+            except Exception:
+                pass
         if self.doc is not None:
             try:
                 from . import pdf_handler
@@ -2083,6 +2113,7 @@ class DocumentSession:
             self.doc = None
         self.page_cache.clear()
         self.page_objects_cache.clear()
+        self.clear_doc_caches()
         self.has_acroforms = None
         self.editable_texts.clear()
         self.editable_images.clear()
@@ -2100,11 +2131,18 @@ class DocumentSession:
         self.selected_measurement = None
         self.sticky_notes.clear()
         self.selected_sticky_note = None
+        self.redaction_marks.clear()
+        self.selected_redaction_mark = None
+        self.toc_entries.clear()
+        self.toc_modified = False
         self.synctex_doc = None
         self.synctex_file_path = None
         self.nav_back_stack.clear()
         self.nav_forward_stack.clear()
         self.scroll_x = 0.0
         self.scroll_y = 0.0
+        if release_ui_refs:
+            self.bin_widget = None
+            self.tab_page = None
 
 

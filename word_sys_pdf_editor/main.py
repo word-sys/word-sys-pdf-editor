@@ -216,11 +216,15 @@ class PdfEditorApplication(Adw.Application):
 
 
     def on_quit(self, action, param):
-        """Safely quit the application and prompt for unsaved changes."""
+        """Safely quit the application, checking all tabs and running full window cleanup."""
         if self.window:
-             if self.window.check_unsaved_changes():
-                  return
-             self.window.close_document()
+            if hasattr(self.window, "do_close_request"):
+                if self.window.do_close_request():
+                    return
+            else:
+                if self.window.check_unsaved_changes():
+                    return
+                self.window.close_document()
 
         print("Quitting application.")
         self.quit()

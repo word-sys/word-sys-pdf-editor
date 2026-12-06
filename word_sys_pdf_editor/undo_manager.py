@@ -463,7 +463,19 @@ class UndoManager:
         """Clear all undo and redo history."""
         self.undo_stack.clear()
         self.redo_stack.clear()
-        self._update_ui_callback()
+        cb = getattr(self, "_update_ui_callback", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def dispose(self):
+        """Clear history and release window/callback references on tab teardown."""
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._update_ui_callback = None
+        self.window = None
 
 class EditObjectCommand(Command):
     """Command for object modifications (position, bounds, formatting, colors)."""

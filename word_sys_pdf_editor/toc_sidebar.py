@@ -2010,6 +2010,15 @@ class TocSidebar(Gtk.Box):
                 pass
         return new_active_id
 
+    def forget_session(self, session_id: Optional[str]):
+        """Remove cached collapse state for a closed tab session."""
+        if session_id is None:
+            return
+        self._collapsed_by_session.pop(session_id, None)
+        if self._active_session_id == session_id:
+            self._active_session_id = None
+            self._collapsed_ids = set()
+
     def refresh(self, session=None):
         """Sync TOC entries, per-session collapse/filter state, and active section from `session`."""
         win = self.editor_window

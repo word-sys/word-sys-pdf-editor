@@ -2632,6 +2632,8 @@ class ThumbnailTask:
 
     def cancel(self):
         self.cancelled = True
+        self.doc = None
+        self.callback = None
 
 class ThumbnailPipeline:
     """Priority-scheduled asynchronous thumbnail rendering pipeline backed by ThreadPoolExecutor(max_workers=2)."""
@@ -2696,6 +2698,19 @@ class ThumbnailPipeline:
             if task:
                 task.cancel()
 
+    def _drain_cancelled_queue_locked(self):
+        """Drop already-cancelled items from the priority queue so refs are freed immediately."""
+        kept = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if not item[2].cancelled:
+                kept.append(item)
+        for item in kept:
+            self._queue.put(item)
+
     def cancel_generation(self, generation_id):
         """Cancel all pending render jobs for a specific document generation."""
         with self._lock:
@@ -2704,6 +2719,15 @@ class ThumbnailPipeline:
                 task = self._tasks.pop(k, None)
                 if task:
                     task.cancel()
+            if self._deferred_items:
+                kept_deferred = []
+                for item in self._deferred_items:
+                    if item[2].generation_id == generation_id or item[2].cancelled:
+                        item[2].cancel()
+                    else:
+                        kept_deferred.append(item)
+                self._deferred_items = kept_deferred
+            self._drain_cancelled_queue_locked()
 
     def cancel_all(self):
         """Cancel all pending thumbnail jobs."""
@@ -2711,7 +2735,15 @@ class ThumbnailPipeline:
             for task in self._tasks.values():
                 task.cancel()
             self._tasks.clear()
+            for item in self._deferred_items:
+                item[2].cancel()
             self._deferred_items.clear()
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                    item[2].cancel()
+                except queue.Empty:
+                    break
 
     def shutdown(self, wait=False):
         """Shut down the thread pool and cancel pending jobs."""
