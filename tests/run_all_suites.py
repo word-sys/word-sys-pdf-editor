@@ -1,6 +1,6 @@
 """Unified Multi-Suite Automated Regression Runner for word-sys-pdf-editor.
 
-Provides categorized suite discovery and execution across all 39 automated test suites:
+Provides categorized suite discovery and execution across all 40 automated test suites:
 - AcroForms & Form Builder
 - Corporate Tools (Stamps, Sticky Notes, Measurements, Compression, Merge & Export,
   Document Properties & Inspector, Split/Imposition, Watermarks/Headers/Bates, PDF Compare)
@@ -56,6 +56,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_view_mode_fast_path.py",
         "test_left_sidebar.py",
         "test_search_results_and_snippets.py",
+        "test_fast_search_and_incremental_sidebar.py",
         "test_toc_bookmarks.py",
         "test_floating_palettes.py",
         "test_reading_comfort_modes.py",

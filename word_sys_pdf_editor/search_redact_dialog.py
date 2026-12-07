@@ -19,6 +19,8 @@ def _safe_markup(text: str) -> str:
 class SearchRedactDialog(Adw.Window):
     """Modern Libadwaita modal dialog for finding text or PII patterns and staging batch redactions."""
 
+    SEARCH_DEBOUNCE_MS: int = 200
+
     def __init__(
         self,
         parent_window,
@@ -36,6 +38,10 @@ class SearchRedactDialog(Adw.Window):
         self.on_confirm_callback = on_confirm_callback
         self.search_engine = DocumentSearchEngine(doc)
         self.current_matches: List[SearchMatch] = []
+        self._matched_pages: set = set()
+        self._search_debounce_id: Optional[int] = None
+        self._first_preview_jump_done: bool = False
+        self._closed: bool = False
 
         self.selected_fill = default_fill
         self.selected_text_color = (1.0, 1.0, 1.0) if default_fill == (0.0, 0.0, 0.0) else (0.0, 0.0, 0.0)
@@ -46,6 +52,7 @@ class SearchRedactDialog(Adw.Window):
         self.set_default_size(520, 620)
         self.set_resizable(True)
         self.connect("close-request", self._on_close_request)
+        self.connect("destroy", self._on_destroy_cleanup)
 
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(main_box)
@@ -114,8 +121,8 @@ class SearchRedactDialog(Adw.Window):
         self.query_entry.set_hexpand(True)
         if initial_query:
             self.query_entry.set_text(initial_query)
-        self.query_entry.connect("changed", lambda e: self._update_matches())
-        self.query_entry.connect("activate", lambda e: self._on_next_match_clicked(None))
+        self.query_entry.connect("changed", self._on_query_entry_changed)
+        self.query_entry.connect("activate", self._on_query_entry_activate)
         self.query_row = Adw.ActionRow(title=_safe_markup(_("search_placeholder")))
         self.query_row.add_suffix(self.query_entry)
         self.query_row.set_activatable_widget(self.query_entry)
@@ -249,11 +256,59 @@ class SearchRedactDialog(Adw.Window):
         if initial_query:
             self._update_matches()
 
+    def _cancel_debounce_timer(self) -> None:
+        if self._search_debounce_id is not None:
+            try:
+                GLib.source_remove(self._search_debounce_id)
+            except Exception:
+                pass
+            self._search_debounce_id = None
+
+    def _on_query_entry_changed(self, _entry) -> None:
+        """Debounce live query typing by 200 ms to avoid firing a full scan per keystroke."""
+        if self._closed:
+            return
+        self._cancel_debounce_timer()
+
+        def _fire_debounced() -> bool:
+            self._search_debounce_id = None
+            if not self._closed:
+                self._update_matches()
+            return False
+
+        self._search_debounce_id = GLib.timeout_add(self.SEARCH_DEBOUNCE_MS, _fire_debounced)
+
+    def _on_query_entry_activate(self, _entry) -> None:
+        if self._search_debounce_id is not None:
+            self._cancel_debounce_timer()
+            self._update_matches()
+        else:
+            self._on_next_match_clicked(None)
+
+    def close(self) -> None:
+        self._cleanup()
+        super().close()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        super().destroy()
+
     def _on_close_request(self, window):
-        self._clear_canvas_preview()
+        self._cleanup()
         return False
 
+    def _on_destroy_cleanup(self, _window=None):
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._cancel_debounce_timer()
+        self._clear_canvas_preview()
+
     def _clear_canvas_preview(self):
+        self._cancel_debounce_timer()
         if hasattr(self, 'search_engine') and self.search_engine:
             self.search_engine.cancel_async_search()
         if self.parent_window and hasattr(self.parent_window, 'search_engine') and self.parent_window.search_engine:
@@ -283,10 +338,12 @@ class SearchRedactDialog(Adw.Window):
         self._update_matches()
 
     def _update_matches(self, sync: bool = False):
-        if not self.doc or len(self.doc) == 0:
+        self._cancel_debounce_timer()
+        if self._closed or not self.doc or len(self.doc) == 0:
             if hasattr(self, 'search_engine') and self.search_engine:
                 self.search_engine.cancel_async_search()
             self.current_matches = []
+            self._matched_pages.clear()
             self._clear_canvas_preview()
             self._update_results_ui()
             return
@@ -308,6 +365,7 @@ class SearchRedactDialog(Adw.Window):
                 if hasattr(self, 'search_engine') and self.search_engine:
                     self.search_engine.cancel_async_search()
                 self.current_matches = []
+                self._matched_pages.clear()
                 self._clear_canvas_preview()
                 self._update_results_ui()
                 return
@@ -317,6 +375,7 @@ class SearchRedactDialog(Adw.Window):
                 if hasattr(self, 'search_engine') and self.search_engine:
                     self.search_engine.cancel_async_search()
                 self.current_matches = []
+                self._matched_pages.clear()
                 self._clear_canvas_preview()
                 self._update_results_ui()
                 return
@@ -326,18 +385,38 @@ class SearchRedactDialog(Adw.Window):
         # If <= 3 pages or explicit sync, run synchronously
         sync_run = sync or (len(self.doc) <= 3)
 
+        self.current_matches = self.search_engine.matches
+        self._matched_pages.clear()
+        self._first_preview_jump_done = False
         self.confirm_btn.set_sensitive(False)
         self.results_row.set_title(_safe_markup("Searching..."))
 
         def on_chunk(c_hits, processed, total):
-            self.current_matches = list(self.search_engine.matches)
+            if self._closed:
+                return
+            self.current_matches = self.search_engine.matches
+            hit_on_current = False
+            for h in c_hits:
+                self._matched_pages.add(h.page_index)
+                if h.page_index == self.current_page_num:
+                    hit_on_current = True
             self._update_results_ui(is_searching=(processed < total))
-            self._sync_canvas_preview()
+            if c_hits and not self._first_preview_jump_done:
+                self._first_preview_jump_done = True
+                self._sync_canvas_preview(jump=True)
+            elif hit_on_current:
+                self._sync_canvas_preview(jump=False)
 
         def on_complete(all_matches):
-            self.current_matches = list(all_matches)
+            if self._closed:
+                return
+            self.current_matches = all_matches
+            self._matched_pages = {m.page_index for m in all_matches}
             self._update_results_ui(is_searching=False)
-            self._sync_canvas_preview()
+            should_jump = bool(all_matches) and (not self._first_preview_jump_done)
+            if should_jump:
+                self._first_preview_jump_done = True
+            self._sync_canvas_preview(jump=should_jump)
 
         self.search_engine.start_async_search(
             doc=self.doc,
@@ -352,17 +431,19 @@ class SearchRedactDialog(Adw.Window):
             sync=sync_run,
         )
 
-    def _sync_canvas_preview(self):
-        # Synchronize live search preview highlights on parent canvas
+    def _sync_canvas_preview(self, jump: bool = True):
+        # Synchronize live search preview highlights on parent canvas without per-chunk copies or jitter jumps
         if self.parent_window and hasattr(self.parent_window, 'search_engine') and self.parent_window.search_engine:
-            self.parent_window.search_engine.doc = self.doc
-            self.parent_window.search_engine.matches = list(self.current_matches)
+            parent_engine = self.parent_window.search_engine
+            parent_engine.doc = self.doc
+            parent_engine.matches = self.current_matches
             if self.current_matches:
-                self.parent_window.search_engine.find_nearest_match(self.current_page_num)
-                if hasattr(self.parent_window, '_jump_to_current_search_match'):
-                    self.parent_window._jump_to_current_search_match()
+                if jump:
+                    parent_engine.find_nearest_match(self.current_page_num)
+                    if hasattr(self.parent_window, '_jump_to_current_search_match'):
+                        self.parent_window._jump_to_current_search_match()
             else:
-                self.parent_window.search_engine.clear()
+                parent_engine.clear()
             if hasattr(self.parent_window, 'pdf_view') and self.parent_window.pdf_view:
                 self.parent_window.pdf_view.queue_draw()
 
@@ -372,7 +453,7 @@ class SearchRedactDialog(Adw.Window):
             curr_idx = -1
             if self.parent_window and hasattr(self.parent_window, 'search_engine') and self.parent_window.search_engine:
                 curr_idx = self.parent_window.search_engine.current_index
-            pages = len(set(m.page_index for m in self.current_matches))
+            pages = len(self._matched_pages) if self._matched_pages else len(set(m.page_index for m in self.current_matches))
             msg = _("search_redact_matches_found", count, pages)
             if curr_idx >= 0:
                 msg += f" • [{curr_idx + 1}/{count}]"

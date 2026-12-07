@@ -14706,6 +14706,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'search_match_label') and self.search_match_label:
             self.search_match_label.set_text("...")
 
+        sr_sidebar = getattr(self, 'search_results_sidebar', None)
+        if sr_sidebar is not None and hasattr(sr_sidebar, 'begin_incremental_search'):
+            sr_sidebar.begin_incremental_search(has_doc=True)
+
         first_jump_done = False
 
         def on_chunk(new_hits, processed, total):
@@ -14726,9 +14730,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 if hasattr(self, 'search_match_label') and self.search_match_label:
                     self.search_match_label.set_text(f"0 ({processed}/{total})")
-            if new_hits and hasattr(self, 'get_left_sidebar_tab') and self.get_left_sidebar_tab() == "search":
-                if hasattr(self, 'refresh_left_sidebar_panels'):
-                    self.refresh_left_sidebar_panels()
+            if new_hits:
+                sb = getattr(self, 'search_results_sidebar', None)
+                if sb is not None and hasattr(sb, 'append_chunk'):
+                    sb.append_chunk(
+                        new_hits,
+                        total_matches=total_matches,
+                        current_idx=self.search_engine.current_index,
+                    )
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
 
@@ -14744,6 +14753,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.btn_search_redact_current.set_sensitive(True)
                 if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
                     self.btn_search_redact_all.set_sensitive(True)
+                sb = getattr(self, 'search_results_sidebar', None)
+                if sb is not None:
+                    if hasattr(sb, 'get_match_row_count') and sb.get_match_row_count() == len(all_matches):
+                        if curr >= 0 and hasattr(sb, 'sync_active_match'):
+                            sb.sync_active_match(curr, scroll=False)
+                    elif hasattr(sb, 'refresh'):
+                        sb.refresh(getattr(self, '_active_session', None))
             else:
                 regex_err = getattr(self.search_engine, 'last_regex_error', None)
                 if hasattr(self, 'search_match_label') and self.search_match_label:
@@ -14757,8 +14773,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.btn_search_redact_current.set_sensitive(False)
                 if hasattr(self, 'btn_search_redact_all') and self.btn_search_redact_all:
                     self.btn_search_redact_all.set_sensitive(False)
-            if hasattr(self, 'refresh_left_sidebar_panels'):
-                self.refresh_left_sidebar_panels()
+                sb = getattr(self, 'search_results_sidebar', None)
+                if sb is not None and hasattr(sb, 'refresh'):
+                    sb.refresh(getattr(self, '_active_session', None))
             if hasattr(self, 'pdf_view') and self.pdf_view:
                 self.pdf_view.queue_draw()
 

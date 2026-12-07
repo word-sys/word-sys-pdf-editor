@@ -376,6 +376,11 @@ def invalidate_page_cache(doc=None, page_index=None, preserve_stale: bool = True
             _page_rasterizer_pool.cancel_all(doc)
     if _tiled_page_renderer is not None:
         _tiled_page_renderer.invalidate_doc_tiles(doc, page_index)
+    try:
+        from .search_engine import invalidate_search_text_cache
+        invalidate_search_text_cache(doc, page_index)
+    except Exception:
+        pass
     if doc is None:
         _cairo_page_cache.clear()
         _preview_page_cache.clear()

@@ -49,8 +49,19 @@ class SearchResultRowItem(GObject.Object):
         self.header_text = str(header_text)
         self.match_index = int(match_index)
         self.match = match
-        self.snippet_markup = str(snippet_markup)
+        self._snippet_markup: Optional[str] = str(snippet_markup) if snippet_markup else None
         self.page_badge = str(page_badge)
+
+    @property
+    def snippet_markup(self) -> str:
+        """Lazily build and cache Pango-escaped snippet markup on first access (e.g. in _on_factory_bind)."""
+        if self._snippet_markup is None:
+            self._snippet_markup = format_match_snippet_markup(self.match) if self.match is not None else ""
+        return self._snippet_markup
+
+    @snippet_markup.setter
+    def snippet_markup(self, value: Optional[str]) -> None:
+        self._snippet_markup = str(value) if value else None
 
 
 class SearchResultsSidebar(Gtk.Box):
@@ -72,7 +83,11 @@ class SearchResultsSidebar(Gtk.Box):
         self._populate_generation: int = 0
         self._populate_idle_id: Optional[int] = None
         self._pending_batch_items: List[SearchResultRowItem] = []
+        self._pending_batch_cursor: int = 0
         self._total_match_count: int = 0
+        self._last_page_header_index: Optional[int] = None
+        self._last_page_header_pos: int = -1
+        self._last_page_match_count: int = 0
 
         self._build_ui()
 
@@ -227,6 +242,7 @@ class SearchResultsSidebar(Gtk.Box):
     def _cancel_pending_batches(self):
         self._populate_generation += 1
         self._pending_batch_items.clear()
+        self._pending_batch_cursor = 0
         if self._populate_idle_id is not None:
             try:
                 GLib.source_remove(self._populate_idle_id)
@@ -326,7 +342,7 @@ class SearchResultsSidebar(Gtk.Box):
             return res is not None
         return False
 
-    def sync_active_match(self, match_index: int):
+    def sync_active_match(self, match_index: int, scroll: bool = True):
         """Highlight the active match row in the ListView without re-triggering canvas warp."""
         store_pos = self._match_index_to_store_pos.get(int(match_index))
         if store_pos is None or store_pos >= self.list_store.get_n_items():
@@ -336,7 +352,7 @@ class SearchResultsSidebar(Gtk.Box):
             if self.selection_model.get_selected() != store_pos:
                 self.selection_model.set_selected(store_pos)
             self._last_selected_pos = store_pos
-            if hasattr(self.list_view, "scroll_to"):
+            if scroll and hasattr(self.list_view, "scroll_to"):
                 try:
                     self.list_view.scroll_to(store_pos, Gtk.ListScrollFlags.NONE, None)
                 except Exception:
@@ -352,19 +368,23 @@ class SearchResultsSidebar(Gtk.Box):
         """Return total number of matched items represented by the current search results."""
         return int(self._total_match_count)
 
+    @staticmethod
+    def _format_page_header(page_index: int, count: int) -> str:
+        page_num = page_index + 1
+        if count == 1:
+            return _("search_results_page_header_one").format(page_num)
+        return _("search_results_page_header_many").format(page_num, count)
+
     def _build_row_items(
         self,
         grouped_matches: List[Tuple[int, List[SearchMatch]]],
     ) -> List[SearchResultRowItem]:
-        """Build flat list of page-header and match items for the virtualized ListView."""
+        """Build flat list of page-header and match items with lazy snippet markup."""
         rows: List[SearchResultRowItem] = []
         for page_index, page_matches in grouped_matches:
             page_num = page_index + 1
             count = len(page_matches)
-            if count == 1:
-                hdr_text = _("search_results_page_header_one").format(page_num)
-            else:
-                hdr_text = _("search_results_page_header_many").format(page_num, count)
+            hdr_text = self._format_page_header(page_index, count)
             rows.append(
                 SearchResultRowItem(
                     is_header=True,
@@ -381,11 +401,113 @@ class SearchResultsSidebar(Gtk.Box):
                         page_index=page_index,
                         match_index=m.match_index,
                         match=m,
-                        snippet_markup=format_match_snippet_markup(m),
+                        snippet_markup="",
                         page_badge=badge,
                     )
                 )
         return rows
+
+    def begin_incremental_search(self, has_doc: bool = True):
+        """Reset results list in preparation for streaming append_chunk() updates."""
+        self._cancel_pending_batches()
+        self.open_finder_icon_btn.set_sensitive(bool(has_doc))
+        self.empty_open_finder_btn.set_sensitive(bool(has_doc))
+        self._total_match_count = 0
+        self._match_index_to_store_pos.clear()
+        self._last_selected_pos = Gtk.INVALID_LIST_POSITION
+        self._last_page_header_index = None
+        self._last_page_header_pos = -1
+        self._last_page_match_count = 0
+        self.count_label.set_text("0")
+        self._syncing_selection = True
+        try:
+            old_n = self.list_store.get_n_items()
+            if old_n > 0:
+                self.list_store.splice(0, old_n, [])
+        finally:
+            self._syncing_selection = False
+        self.content_stack.set_visible_child_name("empty")
+
+    def append_chunk(
+        self,
+        new_hits: List[SearchMatch],
+        total_matches: Optional[int] = None,
+        current_idx: Optional[int] = None,
+    ) -> int:
+        """Incrementally append newly discovered search hits in O(len(new_hits)) without rebuilding the list."""
+        if not new_hits:
+            return 0
+        if self._pending_batch_items:
+            self._cancel_pending_batches()
+
+        grouped_chunk: Dict[int, List[SearchMatch]] = {}
+        for m in new_hits:
+            grouped_chunk.setdefault(m.page_index, []).append(m)
+
+        base_pos = self.list_store.get_n_items()
+        rows_to_add: List[SearchResultRowItem] = []
+
+        for page_index in sorted(grouped_chunk.keys()):
+            page_matches = grouped_chunk[page_index]
+            page_num = page_index + 1
+            badge = _("badge_page_fmt").format(page_num)
+
+            if (
+                self._last_page_header_index == page_index
+                and 0 <= self._last_page_header_pos < base_pos
+                and not rows_to_add
+            ):
+                new_count = self._last_page_match_count + len(page_matches)
+                self._last_page_match_count = new_count
+                hdr_item = self.list_store.get_item(self._last_page_header_pos)
+                if hdr_item is not None and hdr_item.is_header:
+                    hdr_item.page_match_count = new_count
+                    hdr_item.header_text = self._format_page_header(page_index, new_count)
+            else:
+                self._last_page_header_index = page_index
+                self._last_page_header_pos = base_pos + len(rows_to_add)
+                self._last_page_match_count = len(page_matches)
+                rows_to_add.append(
+                    SearchResultRowItem(
+                        is_header=True,
+                        page_index=page_index,
+                        page_match_count=len(page_matches),
+                        header_text=self._format_page_header(page_index, len(page_matches)),
+                    )
+                )
+
+            for m in page_matches:
+                pos = base_pos + len(rows_to_add)
+                if m.match_index >= 0:
+                    self._match_index_to_store_pos[m.match_index] = pos
+                rows_to_add.append(
+                    SearchResultRowItem(
+                        is_header=False,
+                        page_index=page_index,
+                        match_index=m.match_index,
+                        match=m,
+                        snippet_markup="",
+                        page_badge=badge,
+                    )
+                )
+
+        self._total_match_count = (
+            int(total_matches) if total_matches is not None else (self._total_match_count + len(new_hits))
+        )
+        self.count_label.set_text(_("search_results_count_fmt").format(self._total_match_count))
+        self.content_stack.set_visible_child_name("results")
+
+        if rows_to_add:
+            self._syncing_selection = True
+            try:
+                self.list_store.splice(base_pos, 0, rows_to_add)
+            finally:
+                self._syncing_selection = False
+
+        if current_idx is not None and current_idx >= 0 and self._last_selected_pos == Gtk.INVALID_LIST_POSITION:
+            self.sync_active_match(current_idx, scroll=False)
+
+        return len(rows_to_add)
 
     def refresh(self, session=None, sync: bool = False):
         """Repopulate grouped search results from the editor window's SearchEngine."""
@@ -413,6 +535,9 @@ class SearchResultsSidebar(Gtk.Box):
         self._total_match_count = total_matches
         self._match_index_to_store_pos.clear()
         self._last_selected_pos = Gtk.INVALID_LIST_POSITION
+        self._last_page_header_index = None
+        self._last_page_header_pos = -1
+        self._last_page_match_count = 0
 
         if total_matches == 0:
             self.count_label.set_text("0")
@@ -433,7 +558,11 @@ class SearchResultsSidebar(Gtk.Box):
         self.count_label.set_text(_("search_results_count_fmt").format(total_matches))
         all_rows = self._build_row_items(grouped)
         for pos, row in enumerate(all_rows):
-            if not row.is_header and row.match_index >= 0:
+            if row.is_header:
+                self._last_page_header_index = row.page_index
+                self._last_page_header_pos = pos
+                self._last_page_match_count = row.page_match_count
+            elif row.match_index >= 0:
                 self._match_index_to_store_pos[row.match_index] = pos
 
         self.content_stack.set_visible_child_name("results")
@@ -456,25 +585,37 @@ class SearchResultsSidebar(Gtk.Box):
         if remaining_rows:
             gen = self._populate_generation
             self._pending_batch_items = list(remaining_rows)
+            self._pending_batch_cursor = 0
             self_ref = weakref.ref(self)
 
             def _append_next_batch():
                 widget = self_ref()
                 if widget is None or widget._populate_generation != gen:
                     return False
-                if not widget._pending_batch_items:
+                pending = widget._pending_batch_items
+                start = widget._pending_batch_cursor
+                if start >= len(pending):
+                    pending.clear()
+                    widget._pending_batch_cursor = 0
                     widget._populate_idle_id = None
                     return False
-                chunk = widget._pending_batch_items[: widget.BATCH_SIZE]
-                del widget._pending_batch_items[: widget.BATCH_SIZE]
+                end = min(len(pending), start + widget.BATCH_SIZE)
+                chunk = pending[start:end]
+                widget._pending_batch_cursor = end
                 widget._syncing_selection = True
                 try:
                     widget.list_store.splice(widget.list_store.get_n_items(), 0, chunk)
                 finally:
                     widget._syncing_selection = False
-                if engine is not None and engine.current_index >= 0:
-                    widget.sync_active_match(engine.current_index)
-                if not widget._pending_batch_items:
+                if (
+                    engine is not None
+                    and engine.current_index >= 0
+                    and widget._last_selected_pos == Gtk.INVALID_LIST_POSITION
+                ):
+                    widget.sync_active_match(engine.current_index, scroll=False)
+                if widget._pending_batch_cursor >= len(pending):
+                    pending.clear()
+                    widget._pending_batch_cursor = 0
                     widget._populate_idle_id = None
                     return False
                 return True

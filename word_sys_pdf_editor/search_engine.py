@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import atexit
+import collections
+from concurrent.futures import ThreadPoolExecutor
 import re
 import unicodedata
 import threading
@@ -46,10 +49,212 @@ PII_PATTERNS = {
 CONTEXT_SNIPPET_MAX_CHARS: int = 40
 
 
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_HYPHEN_BREAK_RE = re.compile(r"-\r?\n\s*")
+
+
 def _normalize_text_for_search(text: str) -> str:
-    """Normalize text by stripping diacritics and handling special cases like Turkish dotted I."""
+    """Normalize text by stripping diacritics and handling special cases like Turkish dotted I.
+
+    Uses an O(1) ASCII fast-path to skip per-character Python NFD decomposition when possible.
+    """
+    if not text:
+        return ""
+    if text.isascii():
+        return text
     text = text.replace('İ', 'I').replace('ı', 'i')
-    return ''.join(c for c in unicodedata.normalize('NFD', text) if unicodedata.category(c) != 'Mn')
+    # Expand ligatures (e.g. fi/fl) and strip combining marks
+    decomposed = unicodedata.normalize('NFKD', text)
+    return ''.join(c for c in decomposed if unicodedata.category(c) != 'Mn')
+
+
+class _SearchTextCache:
+    """Thread-safe bounded per-document plain-text pre-filter cache."""
+
+    MAX_ENTRIES: int = 4000
+    MAX_BYTES: int = 24 * 1024 * 1024  # 24 MiB
+
+    def __init__(self, max_entries: int = MAX_ENTRIES, max_bytes: int = MAX_BYTES):
+        self._lock = threading.Lock()
+        self._entries: "collections.OrderedDict[Tuple[int, int], Tuple[str, str, str, str, str, int]]" = collections.OrderedDict()
+        self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(1024, int(max_bytes))
+        self._current_bytes = 0
+
+    @staticmethod
+    def _build_entry(raw_text: str) -> Tuple[str, str, str, str, str, int]:
+        if not raw_text:
+            return ("", "", "", "", "", 0)
+        cleaned = raw_text.replace("\u00ad", "")
+        has_hyphen_break = ("-\n" in cleaned) or ("-\r\n" in cleaned)
+        if cleaned.isascii():
+            collapsed = _WS_COLLAPSE_RE.sub(" ", cleaned)
+            collapsed_norm_lower = collapsed.lower()
+            if has_hyphen_break:
+                dehyph = _WS_COLLAPSE_RE.sub(" ", _HYPHEN_BREAK_RE.sub("", cleaned))
+                dehyph_norm_lower = dehyph.lower()
+            else:
+                dehyph = ""
+                dehyph_norm_lower = ""
+        else:
+            nfkc = unicodedata.normalize("NFKC", cleaned)
+            collapsed = _WS_COLLAPSE_RE.sub(" ", nfkc)
+            collapsed_norm_lower = _normalize_text_for_search(collapsed).lower()
+            if has_hyphen_break:
+                dehyph = _WS_COLLAPSE_RE.sub(" ", _HYPHEN_BREAK_RE.sub("", nfkc))
+                dehyph_norm_lower = _normalize_text_for_search(dehyph).lower()
+            else:
+                dehyph = ""
+                dehyph_norm_lower = ""
+        byte_est = (
+            len(raw_text)
+            + len(collapsed)
+            + len(collapsed_norm_lower)
+            + len(dehyph)
+            + len(dehyph_norm_lower)
+        )
+        return (raw_text, collapsed, collapsed_norm_lower, dehyph, dehyph_norm_lower, byte_est)
+
+    def get(self, doc_id: int, page_idx: int) -> Optional[Tuple[str, str, str, str, str, int]]:
+        key = (doc_id, page_idx)
+        with self._lock:
+            val = self._entries.get(key)
+            if val is not None:
+                self._entries.move_to_end(key)
+            return val
+
+    def put(self, doc_id: int, page_idx: int, raw_text: str) -> Tuple[str, str, str, str, str, int]:
+        entry = self._build_entry(raw_text)
+        key = (doc_id, page_idx)
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._current_bytes -= old[5]
+            self._entries[key] = entry
+            self._current_bytes += entry[5]
+            while (
+                len(self._entries) > self._max_entries
+                or self._current_bytes > self._max_bytes
+            ) and len(self._entries) > 1:
+                _, evicted = self._entries.popitem(last=False)
+                self._current_bytes -= evicted[5]
+        return entry
+
+    def invalidate(self, doc_id: Optional[int] = None, page_idx: Optional[int] = None) -> None:
+        with self._lock:
+            if doc_id is None:
+                self._entries.clear()
+                self._current_bytes = 0
+                return
+            if page_idx is not None:
+                old = self._entries.pop((doc_id, page_idx), None)
+                if old is not None:
+                    self._current_bytes -= old[5]
+                return
+            keys = [k for k in self._entries if k[0] == doc_id]
+            for k in keys:
+                old = self._entries.pop(k, None)
+                if old is not None:
+                    self._current_bytes -= old[5]
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_SEARCH_TEXT_CACHE = _SearchTextCache()
+_SEARCH_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_SEARCH_EXECUTOR_LOCK = threading.Lock()
+_DOC_CACHE_ID_LOCK = threading.Lock()
+_DOC_CACHE_ID_SEQ: int = 0
+
+
+def _get_doc_cache_id(doc: Optional[Any], *, create: bool = True) -> Optional[int]:
+    """Return a unique, monotonic cache ID bound to a specific document instance.
+
+    Avoids raw ``id(doc)`` reuse across closed/reallocated ``fitz.Document`` instances.
+    """
+    global _DOC_CACHE_ID_SEQ
+    if doc is None:
+        return None
+    existing = getattr(doc, "_ws_search_cache_id", None)
+    if existing is not None:
+        return existing
+    if not create:
+        return id(doc)
+    with _DOC_CACHE_ID_LOCK:
+        existing = getattr(doc, "_ws_search_cache_id", None)
+        if existing is not None:
+            return existing
+        _DOC_CACHE_ID_SEQ += 1
+        token = _DOC_CACHE_ID_SEQ
+        try:
+            setattr(doc, "_ws_search_cache_id", token)
+            return token
+        except Exception:
+            return id(doc)
+
+
+def _get_search_executor() -> ThreadPoolExecutor:
+    """Return a single reusable persistent worker thread so MuPDF read-only handles are reused without FD leaks."""
+    global _SEARCH_EXECUTOR
+    with _SEARCH_EXECUTOR_LOCK:
+        if _SEARCH_EXECUTOR is None:
+            _SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="search-worker")
+        return _SEARCH_EXECUTOR
+
+
+def shutdown_search_executor(wait: bool = False) -> None:
+    """Shut down the shared search worker pool cleanly."""
+    global _SEARCH_EXECUTOR
+    with _SEARCH_EXECUTOR_LOCK:
+        ex = _SEARCH_EXECUTOR
+        _SEARCH_EXECUTOR = None
+    if ex is not None:
+        try:
+            ex.shutdown(wait=wait, cancel_futures=True)
+        except Exception:
+            pass
+
+
+atexit.register(shutdown_search_executor)
+
+
+def invalidate_search_text_cache(doc: Optional[Any] = None, page_index: Optional[int] = None) -> None:
+    """Invalidate cached plain-text pre-filter entries for a document or single page."""
+    if doc is None:
+        _SEARCH_TEXT_CACHE.invalidate(None, None)
+    else:
+        doc_key = _get_doc_cache_id(doc, create=False)
+        if doc_key is not None:
+            _SEARCH_TEXT_CACHE.invalidate(doc_key, page_index)
+
+
+def _page_may_contain_query(
+    entry: Tuple[str, str, str, str, str, int],
+    query: str,
+    case_sensitive: bool,
+) -> bool:
+    """Conservative plain-text pre-filter check with zero false negatives."""
+    raw_text, collapsed, collapsed_norm_lower, dehyph, dehyph_norm_lower, _ = entry
+    if not raw_text:
+        return False
+    q_clean = _WS_COLLAPSE_RE.sub(" ", query.replace("\u00ad", "")).strip()
+    if not q_clean:
+        return False
+    if case_sensitive:
+        q_cmp = q_clean if q_clean.isascii() else unicodedata.normalize("NFKC", q_clean)
+        if q_cmp in collapsed:
+            return True
+        if dehyph and q_cmp in dehyph:
+            return True
+        return False
+    q_norm = _normalize_text_for_search(q_clean).lower()
+    if q_norm in collapsed_norm_lower:
+        return True
+    if dehyph_norm_lower and q_norm in dehyph_norm_lower:
+        return True
+    return False
 
 
 def _normalize_with_index_map(text: str) -> Tuple[str, List[int]]:
@@ -410,27 +615,72 @@ class DocumentSearchEngine:
     def current_index(self) -> int:
         return self.current_match_index
 
+    def _get_cached_page_text_entry(
+        self,
+        active_doc: fitz.Document,
+        page_idx: int,
+        cache_doc_id: int,
+    ) -> Tuple[Tuple[str, str, str, str, str, int], Optional[Any], Optional[Any]]:
+        """Fetch or populate the cached plain-text pre-filter entry for `page_idx`.
+
+        Returns ``(entry, page, textpage)`` where ``page`` and ``textpage`` are
+        populated on a cache miss (keeping the ``Page`` alive because PyMuPDF
+        ``TextPage`` holds a weakref to its parent ``Page``) or ``(entry, None, None)``
+        on a cache hit.
+        """
+        entry = _SEARCH_TEXT_CACHE.get(cache_doc_id, page_idx)
+        if entry is not None:
+            return entry, None, None
+        page = active_doc[page_idx]
+        tp = None
+        if hasattr(page, "get_textpage"):
+            try:
+                tp = page.get_textpage(flags=fitz.TEXTFLAGS_SEARCH)
+                raw_text = tp.extractTEXT() or ""
+            except Exception:
+                tp = None
+                raw_text = page.get_text("text") or ""
+        else:
+            raw_text = page.get_text("text") or ""
+        return _SEARCH_TEXT_CACHE.put(cache_doc_id, page_idx, raw_text), page, tp
+
     def search_page(
         self,
         page_idx: int,
         query: str,
         case_sensitive: bool = False,
         whole_word: bool = False,
+        *,
+        search_doc: Optional[fitz.Document] = None,
+        cache_doc_id: Optional[int] = None,
     ) -> List[SearchMatch]:
         """Search a single page and return all match hits with surrounding line context snippets."""
-        if not self.doc or getattr(self.doc, "is_closed", False):
+        active_doc = search_doc if search_doc is not None else self.doc
+        if not active_doc or getattr(active_doc, "is_closed", False):
             return []
-        if page_idx < 0 or page_idx >= len(self.doc):
+        if page_idx < 0 or page_idx >= len(active_doc):
             return []
+        doc_key = cache_doc_id if cache_doc_id is not None else (_get_doc_cache_id(self.doc or active_doc) or 0)
         page_matches: List[SearchMatch] = []
         try:
-            page = self.doc[page_idx]
-            hits = page.search_for(query)
+            # Fast plain-text pre-filter: skip both page.search_for() and get_text("words") on non-matching pages
+            text_entry, page, tp = self._get_cached_page_text_entry(active_doc, page_idx, doc_key)
+            if not _page_may_contain_query(text_entry, query, case_sensitive):
+                return []
+
+            if page is None:
+                page = active_doc[page_idx]
+            if tp is None and hasattr(page, "get_textpage"):
+                try:
+                    tp = page.get_textpage(flags=fitz.TEXTFLAGS_SEARCH)
+                except Exception:
+                    tp = None
+            hits = page.search_for(query, textpage=tp) if tp is not None else page.search_for(query)
             accent_fallback_used = False
             page_words: Optional[List[Tuple[Any, ...]]] = None
             if not hits and not case_sensitive:
                 norm_query = _normalize_text_for_search(query).lower()
-                page_words = page.get_text("words")
+                page_words = page.get_text("words", textpage=tp) if tp is not None else page.get_text("words")
                 for w in page_words:
                     w_text = w[4]
                     clean_w = w_text.strip(".,;:!?()[]{}\"'“”‘’—")
@@ -449,7 +699,7 @@ class DocumentSearchEngine:
             # Parse page words at most once per matching page to build line snippets and verify filters
             if page_words is None:
                 try:
-                    page_words = page.get_text("words")
+                    page_words = page.get_text("words", textpage=tp) if tp is not None else page.get_text("words")
                 except Exception:
                     page_words = []
             page_lines = _group_page_words_into_lines(page_words)
@@ -511,18 +761,32 @@ class DocumentSearchEngine:
         self,
         page_idx: int,
         compiled_regex: re.Pattern,
+        *,
+        search_doc: Optional[fitz.Document] = None,
+        cache_doc_id: Optional[int] = None,
     ) -> List[SearchMatch]:
         """Search a single page using a compiled regular expression and return match hits with context snippets."""
-        if not self.doc or getattr(self.doc, "is_closed", False):
+        active_doc = search_doc if search_doc is not None else self.doc
+        if not active_doc or getattr(active_doc, "is_closed", False):
             return []
-        if page_idx < 0 or page_idx >= len(self.doc):
+        if page_idx < 0 or page_idx >= len(active_doc):
             return []
+        doc_key = cache_doc_id if cache_doc_id is not None else (_get_doc_cache_id(self.doc or active_doc) or 0)
         page_matches: List[SearchMatch] = []
         try:
-            page = self.doc[page_idx]
-            page_text = page.get_text("text")
+            text_entry, page, tp = self._get_cached_page_text_entry(active_doc, page_idx, doc_key)
+            page_text = text_entry[0]
             if not page_text:
                 return []
+            if compiled_regex.search(page_text) is None:
+                return []
+            if page is None:
+                page = active_doc[page_idx]
+            if tp is None and hasattr(page, "get_textpage"):
+                try:
+                    tp = page.get_textpage(flags=fitz.TEXTFLAGS_SEARCH)
+                except Exception:
+                    tp = None
             seen_rects = set()
             rects_cache: Dict[str, List[Any]] = {}
             for match in compiled_regex.finditer(page_text):
@@ -537,7 +801,11 @@ class DocumentSearchEngine:
                     page_text, span_start, span_end
                 )
                 if m_text not in rects_cache:
-                    rects_cache[m_text] = page.search_for(m_text)
+                    rects_cache[m_text] = (
+                        page.search_for(m_text, textpage=tp)
+                        if tp is not None
+                        else page.search_for(m_text)
+                    )
                 rects = rects_cache[m_text]
                 matched_one = False
                 for r in rects:
@@ -666,64 +934,110 @@ class DocumentSearchEngine:
                     on_complete([])
                 return search_id
 
+        target_doc = self.doc
+        cache_doc_id = _get_doc_cache_id(target_doc) or 0
+        active_query = self.query
+        active_case = self.case_sensitive
+        active_whole = self.whole_word
+
         def _execute_worker():
-            for i in range(0, total_pages, chunk_size):
-                with self._async_lock:
-                    if search_id != self._async_search_id:
-                        return
-                chunk_slice = target_pages[i:i + chunk_size]
-                chunk_hits = []
-                for p_idx in chunk_slice:
+            from . import pdf_handler
+
+            def _scan_with_doc(active_doc, needs_main_lock: bool):
+                doc_lock = pdf_handler.get_doc_lock(target_doc) if needs_main_lock else None
+                for i in range(0, total_pages, chunk_size):
                     with self._async_lock:
                         if search_id != self._async_search_id:
                             return
-                    if compiled_regex:
-                        hits = self.search_page_regex(p_idx, compiled_regex)
+                    if getattr(active_doc, "is_closed", False) or getattr(target_doc, "is_closed", False):
+                        return
+                    chunk_slice = target_pages[i:i + chunk_size]
+                    chunk_hits = []
+                    for p_idx in chunk_slice:
+                        with self._async_lock:
+                            if search_id != self._async_search_id:
+                                return
+                        if doc_lock is not None:
+                            with doc_lock:
+                                if getattr(active_doc, "is_closed", False):
+                                    return
+                                if compiled_regex:
+                                    hits = self.search_page_regex(
+                                        p_idx,
+                                        compiled_regex,
+                                        search_doc=active_doc,
+                                        cache_doc_id=cache_doc_id,
+                                    )
+                                else:
+                                    hits = self.search_page(
+                                        p_idx,
+                                        active_query,
+                                        active_case,
+                                        active_whole,
+                                        search_doc=active_doc,
+                                        cache_doc_id=cache_doc_id,
+                                    )
+                        else:
+                            if compiled_regex:
+                                hits = self.search_page_regex(
+                                    p_idx,
+                                    compiled_regex,
+                                    search_doc=active_doc,
+                                    cache_doc_id=cache_doc_id,
+                                )
+                            else:
+                                hits = self.search_page(
+                                    p_idx,
+                                    active_query,
+                                    active_case,
+                                    active_whole,
+                                    search_doc=active_doc,
+                                    cache_doc_id=cache_doc_id,
+                                )
+                        chunk_hits.extend(hits)
+
+                    processed = min(i + chunk_size, total_pages)
+
+                    def _dispatch_chunk(c_hits=chunk_hits, p_count=processed, sid=search_id):
+                        with self._async_lock:
+                            if sid != self._async_search_id:
+                                return False
+                        self._append_matches(c_hits)
+                        if self.current_match_index < 0 and self.matches:
+                            self.current_match_index = 0
+                        if on_chunk:
+                            on_chunk(c_hits, p_count, total_pages)
+                        return False
+
+                    if sync:
+                        _dispatch_chunk()
                     else:
-                        hits = self.search_page(p_idx, self.query, self.case_sensitive, self.whole_word)
-                    chunk_hits.extend(hits)
+                        GLib.idle_add(_dispatch_chunk)
 
-                processed = min(i + chunk_size, total_pages)
-
-                def _dispatch_chunk(c_hits=chunk_hits, p_count=processed, sid=search_id):
+                def _dispatch_finish(sid=search_id):
                     with self._async_lock:
                         if sid != self._async_search_id:
                             return False
-                    self._append_matches(c_hits)
-                    if self.current_match_index < 0 and self.matches:
-                        self.current_match_index = 0
-                    if on_chunk:
-                        on_chunk(c_hits, p_count, total_pages)
+                        self._is_searching = False
+                    if on_complete:
+                        on_complete(self.matches)
                     return False
 
                 if sync:
-                    _dispatch_chunk()
+                    _dispatch_finish()
                 else:
-                    GLib.idle_add(_dispatch_chunk)
-
-            def _dispatch_finish(sid=search_id):
-                with self._async_lock:
-                    if sid != self._async_search_id:
-                        return False
-                    self._is_searching = False
-                if on_complete:
-                    on_complete(self.matches)
-                return False
+                    GLib.idle_add(_dispatch_finish)
 
             if sync:
-                _dispatch_finish()
+                _scan_with_doc(target_doc, needs_main_lock=False)
             else:
-                GLib.idle_add(_dispatch_finish)
+                with pdf_handler.acquire_worker_doc(target_doc, allow_readonly=True) as (render_doc, needs_main_lock):
+                    _scan_with_doc(render_doc, needs_main_lock=needs_main_lock)
 
         if sync:
             _execute_worker()
         else:
-            worker_thread = threading.Thread(
-                target=_execute_worker,
-                daemon=True,
-                name=f"SearchWorker-{search_id}"
-            )
-            worker_thread.start()
+            _get_search_executor().submit(_execute_worker)
 
         return search_id
 
