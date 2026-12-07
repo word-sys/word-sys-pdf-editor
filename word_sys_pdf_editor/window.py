@@ -63,6 +63,96 @@ from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 
 
+_URL_RE = re.compile(r'(https?://[^\s]+|www\.[^\s]+)')
+_UNSET_SENTINEL = object()
+_OCR_WORDS_CACHE_MAX_PAGES = 64
+
+
+def _get_editable_text_pango_cache(text_obj) -> Tuple[Any, Any, Tuple[Tuple[int, int], ...]]:
+    """Return cached immutable `(font_desc, base_attr_list, url_spans)` for an unbaked `EditableText`."""
+    txt = getattr(text_obj, 'text', '') or ''
+    family_base = getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
+    font_size = float(getattr(text_obj, 'font_size', 11.0))
+    is_bold = bool(getattr(text_obj, 'is_bold', False))
+    is_italic = bool(getattr(text_obj, 'is_italic', False))
+    is_serif = bool(getattr(text_obj, 'is_serif', False))
+    is_monospace = bool(getattr(text_obj, 'is_monospace', False))
+    is_underline = bool(getattr(text_obj, 'is_underline', False))
+    is_strikethrough = bool(getattr(text_obj, 'is_strikethrough', False))
+    link_url = getattr(text_obj, 'link_url', None)
+
+    sig = (
+        txt, family_base, font_size, is_bold, is_italic,
+        is_serif, is_monospace, is_underline, is_strikethrough, link_url,
+    )
+    cached = getattr(text_obj, '_pango_render_cache', None)
+    if cached is not None and cached[0] == sig:
+        return cached[1], cached[2], cached[3]
+
+    style_cls = pdf_handler.infer_font_style_class(
+        family_base,
+        is_serif=is_serif,
+        is_monospace=is_monospace,
+    )
+    if style_cls == "serif":
+        font_family = f"{family_base}, Liberation Serif, DejaVu Serif, serif"
+    elif style_cls == "monospace":
+        font_family = f"{family_base}, Liberation Mono, DejaVu Sans Mono, monospace"
+    else:
+        font_family = f"{family_base}, DejaVu Sans, FreeSans, sans-serif"
+
+    font_desc = Pango.FontDescription.from_string(font_family)
+    if is_bold:
+        font_desc.set_weight(Pango.Weight.BOLD)
+    if is_italic:
+        font_desc.set_style(Pango.Style.ITALIC)
+    font_desc.set_absolute_size(int(font_size * Pango.SCALE))
+
+    attr_list = Pango.AttrList()
+    if link_url:
+        color_attr = Pango.attr_foreground_new(0, 0, int((238.0 / 255.0) * 65535))
+        color_attr.start_index = 0
+        color_attr.end_index = 65535
+        attr_list.change(color_attr)
+        u_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
+        u_attr.start_index = 0
+        u_attr.end_index = 65535
+        attr_list.change(u_attr)
+
+    url_spans_list: List[Tuple[int, int]] = []
+    if txt and ("http" in txt or "www." in txt):
+        for match in _URL_RE.finditer(txt):
+            start_byte = len(txt[:match.start()].encode('utf-8'))
+            end_byte = len(txt[:match.end()].encode('utf-8'))
+            url_spans_list.append((start_byte, end_byte))
+            color_attr = Pango.attr_foreground_new(0, int(0.33 * 65535), int(0.8 * 65535))
+            color_attr.start_index = start_byte
+            color_attr.end_index = end_byte
+            attr_list.change(color_attr)
+            underline_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
+            underline_attr.start_index = start_byte
+            underline_attr.end_index = end_byte
+            attr_list.change(underline_attr)
+
+    if is_underline:
+        u_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
+        u_attr.start_index = 0
+        u_attr.end_index = 65535
+        attr_list.change(u_attr)
+    if is_strikethrough:
+        s_attr = Pango.attr_strikethrough_new(True)
+        s_attr.start_index = 0
+        s_attr.end_index = 65535
+        attr_list.change(s_attr)
+
+    url_spans = tuple(url_spans_list)
+    try:
+        text_obj._pango_render_cache = (sig, font_desc, attr_list, url_spans)
+    except Exception:
+        pass
+    return font_desc, attr_list, url_spans
+
+
 class UniformPageOffsets(list):
     """Virtual zero-allocation sequence of page offset tuples for uniform-dimension documents."""
     def __init__(self, count: int, gap: float, pw: float, ph: float):
@@ -835,7 +925,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.text_edit_view = None
         self.is_saving = False
         self._show_ocr_overlay_fallback = False
-        self._ocr_words_cache = {}
+        self._cursor_cache: Dict[str, Any] = {}
+        self._current_canvas_cursor_name: Any = _UNSET_SENTINEL
+        self._current_canvas_tooltip: Any = _UNSET_SENTINEL
+        self._cached_accent_rgb: Optional[Tuple[float, float, float]] = None
         self.dragged_object = None
         self._can_drag_object = None
         self.drag_start_pos = (0, 0)
@@ -1082,6 +1175,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     pass
                 setattr(self, timer_attr, None)
         self._cancel_active_ocr_pipeline_for_doc(None)
+        style_hids = getattr(self, "_style_mgr_handler_ids", None)
+        if style_hids:
+            try:
+                _sm = Adw.StyleManager.get_default()
+                if _sm is not None:
+                    for hid in style_hids:
+                        if hid:
+                            _sm.disconnect(hid)
+            except Exception:
+                pass
+            self._style_mgr_handler_ids = ()
         thumb_gen = getattr(self, "_thumb_generation_id", None)
         if thumb_gen is not None:
             try:
@@ -2327,6 +2431,71 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.__dict__["_fallback_doc_page_sizes_cache"] = val
 
     @property
+    def _page_geometry_cache(self):
+        if self._active_session is not None:
+            return self._active_session.page_geometry_cache
+        cache = self.__dict__.get("_fallback_page_geometry_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_fallback_page_geometry_cache"] = cache
+        return cache
+
+    def _invalidate_page_geometry_cache(self, page_index: Optional[int] = None):
+        """Invalidate cached per-page `(rotation, rotation_matrix, inv_rotation_matrix, width, height)` entries."""
+        sess = getattr(self, "_active_session", None)
+        cache = sess.page_geometry_cache if sess is not None else self.__dict__.get("_fallback_page_geometry_cache")
+        if isinstance(cache, dict):
+            if page_index is None:
+                cache.clear()
+            else:
+                cache.pop(page_index, None)
+        if page_index is None:
+            if sess is not None:
+                sess._page_geometry_cache_stamp = None
+            else:
+                self.__dict__["_fallback_page_geometry_cache_stamp"] = None
+
+    def _get_page_geometry(self, page_index: int) -> Optional[Tuple[int, Any, Any, float, float]]:
+        """Return cached `(rotation, rotation_matrix, inv_rotation_matrix, width, height)` for `page_index`."""
+        doc = getattr(self, "doc", None)
+        if not doc or getattr(doc, "is_closed", False):
+            return None
+        try:
+            n_pages = len(doc)
+        except Exception:
+            return None
+        if not (0 <= page_index < n_pages):
+            return None
+        stamp = (id(doc), getattr(doc, "_ws_geom_rev", 0))
+        sess = getattr(self, "_active_session", None)
+        if sess is not None and isinstance(getattr(sess, "page_geometry_cache", None), dict):
+            cache = sess.page_geometry_cache
+            if getattr(sess, "_page_geometry_cache_stamp", None) != stamp:
+                cache.clear()
+                sess._page_geometry_cache_stamp = stamp
+        else:
+            cache = self.__dict__.get("_fallback_page_geometry_cache")
+            if not isinstance(cache, dict):
+                cache = {}
+                self.__dict__["_fallback_page_geometry_cache"] = cache
+            if self.__dict__.get("_fallback_page_geometry_cache_stamp") != stamp:
+                cache.clear()
+                self.__dict__["_fallback_page_geometry_cache_stamp"] = stamp
+
+        entry = cache.get(page_index)
+        if isinstance(entry, tuple) and len(entry) == 5:
+            return entry
+
+        page = doc[page_index]
+        rot = int(page.rotation) % 360
+        rot_mat = page.rotation_matrix
+        inv_mat = ~rot_mat
+        rect = page.rect
+        entry = (rot, rot_mat, inv_mat, float(rect.width), float(rect.height))
+        cache[page_index] = entry
+        return entry
+
+    @property
     def pages_model(self):
         """Active document pages model."""
         return self._active_session.pages_model if self._active_session else None
@@ -2911,6 +3080,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.pdf_view.connect("notify::allocated-width", lambda *a: self._update_form_field_overlay_positions())
         self.pdf_view.connect("notify::allocated-height", lambda *a: self._update_form_field_overlay_positions())
         self.pdf_view.connect("notify::scale-factor", self._on_canvas_scale_factor_changed)
+        try:
+            _sm = Adw.StyleManager.get_default()
+            if _sm is not None:
+                _win_ref = weakref.ref(self)
+
+                def _on_style_mgr_changed(*_args):
+                    w = _win_ref()
+                    if w is not None:
+                        w._on_pdf_view_style_updated()
+
+                self._style_mgr_handler_ids = (
+                    _sm.connect("notify::dark", _on_style_mgr_changed),
+                    _sm.connect("notify::high-contrast", _on_style_mgr_changed),
+                )
+        except Exception:
+            self._style_mgr_handler_ids = ()
 
         self.pdf_overlay = Gtk.Overlay()
         self.pdf_overlay.set_child(self.pdf_view)
@@ -5760,74 +5945,74 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.redact_tool_button.get_style_context().remove_class('active')
 
         if self.view_mode:
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
+            self._set_canvas_cursor("text")
         elif self.tool_mode == "select":
             self.select_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(None)
+            self._set_canvas_cursor(None)
         elif self.tool_mode == "add_text":
             self.add_text_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_image":
             self.add_image_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("cell"))
+            self._set_canvas_cursor("cell")
         elif self.tool_mode == "drag":
             if getattr(self, 'drag_tool_button', None):
                 self.drag_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("move"))
+            self._set_canvas_cursor("move")
         elif self.tool_mode == "add_ellipse":
             self.add_ellipse_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_rectangle":
             self.add_rectangle_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_checkmark":
             if hasattr(self, 'checkmark_tool_button'):
                 self.checkmark_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_cross":
             if hasattr(self, 'cross_tool_button'):
                 self.cross_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "pen":
             if hasattr(self, 'pen_tool_button'):
                 self.pen_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "highlighter":
             if hasattr(self, 'highlighter_tool_button'):
                 self.highlighter_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "form_builder":
             if hasattr(self, 'form_builder_tool_button') and self.form_builder_tool_button:
                 self.form_builder_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "calibrate":
             if hasattr(self, 'calibrate_tool_button') and self.calibrate_tool_button:
                 self.calibrate_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "measure_distance":
             if hasattr(self, 'measure_distance_tool_button') and self.measure_distance_tool_button:
                 self.measure_distance_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "measure_area":
             if hasattr(self, 'measure_area_tool_button') and self.measure_area_tool_button:
                 self.measure_area_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_stamp":
             if hasattr(self, 'stamp_tool_button') and self.stamp_tool_button:
                 self.stamp_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "clone_patch":
             if hasattr(self, 'clone_patch_tool_button') and self.clone_patch_tool_button:
                 self.clone_patch_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "place_signature":
             if hasattr(self, 'signature_tool_button') and self.signature_tool_button:
                 self.signature_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "redact":
             if hasattr(self, 'redact_tool_button') and self.redact_tool_button:
                 self.redact_tool_button.get_style_context().add_class('active')
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
 
         if has_doc:
             self.stack.set_visible_child_name("editor")
@@ -6678,6 +6863,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def _invalidate_continuous_layout(self):
         """Invalidate continuous layout geometry cache upon page structure or orientation change."""
         self._doc_page_sizes_cache = None
+        if hasattr(self, '_invalidate_page_geometry_cache'):
+            self._invalidate_page_geometry_cache()
         self._is_geometry_uniform = None
         self._uniform_page_size = None
         self.continuous_page_offsets = []
@@ -8856,17 +9043,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     pdf_handler.draw_page_to_cairo(cr, self.doc, page_index, self.zoom_level, device_scale=device_scale)
         cr.restore()
 
-        page = self.doc[page_index]
-        page_rot = page.rotation % 360
+        geom = PdfEditorWindow._get_page_geometry(self, page_index)
+        if geom is not None:
+            page_rot, rot_mat, _inv_mat, pw_unscaled, ph_unscaled = geom
+        else:
+            page_rot = 0
+            rot_mat = None
+            pw_unscaled = page_unscaled_w
+            ph_unscaled = page_unscaled_h
         cr.save()
         cr.translate(page_offset_x, page_offset_y)
         cr.scale(self.zoom_level, self.zoom_level)
-        if page_rot != 0:
-            mat = page.rotation_matrix
-            cr.transform(cairo.Matrix(mat.a, mat.b, mat.c, mat.d, mat.e, mat.f))
+        if page_rot != 0 and rot_mat is not None:
+            cr.transform(cairo.Matrix(rot_mat.a, rot_mat.b, rot_mat.c, rot_mat.d, rot_mat.e, rot_mat.f))
 
-        pw_unscaled = page.rect.width
-        ph_unscaled = page.rect.height
         cr.rectangle(0, 0, pw_unscaled, ph_unscaled)
         cr.clip()
 
@@ -9014,12 +9204,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     cr.restore()
             elif isinstance(self.dragged_object, EditableText):
                 layout = PangoCairo.create_layout(cr)
-                font_desc_str = f"{self.dragged_object.font_family_base} {self.dragged_object.font_size}"
-                if self.dragged_object.is_bold: font_desc_str += " Bold"
-                if self.dragged_object.is_italic: font_desc_str += " Italic"
-
-                font_desc = Pango.FontDescription(font_desc_str)
-                font_desc.set_absolute_size(int(self.dragged_object.font_size * Pango.SCALE))
+                font_desc, base_attr_list, _url_spans = _get_editable_text_pango_cache(self.dragged_object)
                 layout.set_font_description(font_desc)
                 layout.set_text(self.dragged_object.text, -1)
                 align = getattr(self.dragged_object, 'alignment', 'left')
@@ -9036,30 +9221,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
                 r, g, b = self.dragged_object.color
                 cr.set_source_rgba(r, g, b, 0.6)
-                
-                attr_list = Pango.AttrList()
-                
-                for match in re.finditer(r'(https?://[^\s]+|www\.[^\s]+)', self.dragged_object.text):
-                    start_byte = len(self.dragged_object.text[:match.start()].encode('utf-8'))
-                    end_byte = len(self.dragged_object.text[:match.end()].encode('utf-8'))
-                    
-                    color_attr = Pango.attr_foreground_new(0, int(0.33*65535), int(0.8*65535))
-                    color_attr.start_index = start_byte
-                    color_attr.end_index = end_byte
-                    attr_list.insert(color_attr)
-                    
-                    underline_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
-                    underline_attr.start_index = start_byte
-                    underline_attr.end_index = end_byte
-                    attr_list.insert(underline_attr)
-                
-                if getattr(self.dragged_object, 'is_underline', False):
-                    attr_list.insert(Pango.attr_underline_new(Pango.Underline.SINGLE))
-                if getattr(self.dragged_object, 'is_strikethrough', False):
-                    attr_list.insert(Pango.attr_strikethrough_new(True))
-                
-                layout.set_attributes(attr_list)
-                
+                layout.set_attributes(base_attr_list)
+
                 cr.move_to(ghost_x, ghost_y)
                 PangoCairo.show_layout(cr, layout)
             elif isinstance(self.dragged_object, EditableShape):
@@ -9205,21 +9368,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.rotate(math.radians(rot))
                 cr.translate(-cx, -cy)
             layout = PangoCairo.create_layout(cr)
-            style_cls = pdf_handler.infer_font_style_class(
-                getattr(text_obj, 'font_family_base', ''),
-                is_serif=bool(getattr(text_obj, 'is_serif', False)),
-                is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
-            )
-            if style_cls == "serif":
-                font_family = f"{text_obj.font_family_base}, Liberation Serif, DejaVu Serif, serif"
-            elif style_cls == "monospace":
-                font_family = f"{text_obj.font_family_base}, Liberation Mono, DejaVu Sans Mono, monospace"
-            else:
-                font_family = f"{text_obj.font_family_base}, DejaVu Sans, FreeSans, sans-serif"
-            font_desc = Pango.FontDescription.from_string(font_family)
-            if text_obj.is_bold: font_desc.set_weight(Pango.Weight.BOLD)
-            if text_obj.is_italic: font_desc.set_style(Pango.Style.ITALIC)
-            font_desc.set_absolute_size(int(text_obj.font_size * Pango.SCALE))
+            font_desc, base_attr_list, _url_spans = _get_editable_text_pango_cache(text_obj)
             layout.set_font_description(font_desc)
             layout.set_text(text_obj.text, -1)
             align = getattr(text_obj, 'alignment', 'left')
@@ -9236,59 +9385,24 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     layout.set_justify(True)
             r, g, b = text_obj.color
             cr.set_source_rgba(r, g, b, 1.0)
-            
-            attr_list = Pango.AttrList()
 
-            if getattr(text_obj, 'link_url', None):
-                color_attr = Pango.attr_foreground_new(0, 0, int((238.0 / 255.0) * 65535))
-                color_attr.start_index = 0
-                color_attr.end_index = 65535
-                attr_list.change(color_attr)
-                u_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
-                u_attr.start_index = 0
-                u_attr.end_index = 65535
-                attr_list.change(u_attr)
-            
-            for match in re.finditer(r'(https?://[^\s]+|www\.[^\s]+)', text_obj.text):
-                start_byte = len(text_obj.text[:match.start()].encode('utf-8'))
-                end_byte = len(text_obj.text[:match.end()].encode('utf-8'))
-                
-                color_attr = Pango.attr_foreground_new(0, int(0.33*65535), int(0.8*65535))
-                color_attr.start_index = start_byte
-                color_attr.end_index = end_byte
-                attr_list.change(color_attr)
-                
-                underline_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
-                underline_attr.start_index = start_byte
-                underline_attr.end_index = end_byte
-                attr_list.change(underline_attr)
-            
-            if getattr(text_obj, 'is_underline', False):
-                u_attr = Pango.attr_underline_new(Pango.Underline.SINGLE)
-                u_attr.start_index = 0
-                u_attr.end_index = 65535 
-                attr_list.change(u_attr)
-            if getattr(text_obj, 'is_strikethrough', False):
-                s_attr = Pango.attr_strikethrough_new(True)
-                s_attr.start_index = 0
-                s_attr.end_index = 65535
-                attr_list.change(s_attr)
-            
+            attr_list = base_attr_list
             if not self.view_mode and self.selected_text == text_obj and getattr(self, 'word_selection_mode', False) and page_index == self.current_page_index:
                 if hasattr(self, 'selected_word_start_char') and hasattr(self, 'selected_word_end_char'):
+                    attr_list = base_attr_list.copy()
                     start_byte = len(text_obj.text[:self.selected_word_start_char].encode('utf-8'))
                     end_byte = len(text_obj.text[:self.selected_word_end_char].encode('utf-8'))
-                    
-                    bg_attr = Pango.attr_background_new(int(0.2*65535), int(0.6*65535), int(1.0*65535))
+
+                    bg_attr = Pango.attr_background_new(int(0.2 * 65535), int(0.6 * 65535), int(1.0 * 65535))
                     bg_attr.start_index = start_byte
                     bg_attr.end_index = end_byte
                     attr_list.insert(bg_attr)
-                    
+
                     fg_attr = Pango.attr_foreground_new(65535, 65535, 65535)
                     fg_attr.start_index = start_byte
                     fg_attr.end_index = end_byte
                     attr_list.insert(fg_attr)
-            
+
             layout.set_attributes(attr_list)
             cr.move_to(draw_x, draw_y)
             PangoCairo.show_layout(cr, layout)
@@ -9413,19 +9527,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             draw_w = x2 - x1
             draw_h = y2 - y1
 
-            style_context = area.get_style_context()
-            found_img, img_rgba = style_context.lookup_color("accent_color")
-            if not found_img:
-                found_img, img_rgba = style_context.lookup_color("theme_selected_bg_color")
-            if not found_img:
-                img_rgba = Gdk.RGBA()
-                img_rgba.parse("#3584e4")
+            r_acc, g_acc, b_acc = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
 
-            cr.set_source_rgba(img_rgba.red, img_rgba.green, img_rgba.blue, 0.25)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.25)
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
             cr.fill()
 
-            cr.set_source_rgba(img_rgba.red, img_rgba.green, img_rgba.blue, 0.85)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.85)
             cr.set_line_width(2.0 / self.zoom_level)
             cr.set_dash([5.0 / self.zoom_level, 4.0 / self.zoom_level])
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
@@ -9467,17 +9575,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             draw_w = x2 - x1
             draw_h = y2 - y1
 
-            style_context = area.get_style_context()
-            found_col, col_rgba = style_context.lookup_color("accent_color")
-            if not found_col:
-                col_rgba = Gdk.RGBA()
-                col_rgba.parse("#1c71d8")
+            r_acc, g_acc, b_acc = PdfEditorWindow._get_cached_accent_rgb(self, area, "#1c71d8")
 
-            cr.set_source_rgba(col_rgba.red, col_rgba.green, col_rgba.blue, 0.18)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.18)
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
             cr.fill()
 
-            cr.set_source_rgba(col_rgba.red, col_rgba.green, col_rgba.blue, 0.90)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.90)
             cr.set_line_width(2.0 / self.zoom_level)
             cr.set_dash([6.0 / self.zoom_level, 4.0 / self.zoom_level])
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
@@ -9535,19 +9639,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             draw_w = x2 - x1
             draw_h = y2 - y1
 
-            style_context = area.get_style_context()
-            found_col, col_rgba = style_context.lookup_color("accent_color")
-            if not found_col:
-                found_col, col_rgba = style_context.lookup_color("theme_selected_bg_color")
-            if not found_col:
-                col_rgba = Gdk.RGBA()
-                col_rgba.parse("#3584e4")
+            r_acc, g_acc, b_acc = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
 
-            cr.set_source_rgba(col_rgba.red, col_rgba.green, col_rgba.blue, 0.20)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.20)
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
             cr.fill()
 
-            cr.set_source_rgba(col_rgba.red, col_rgba.green, col_rgba.blue, 0.90)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.90)
             cr.set_line_width(2.0 / self.zoom_level)
             cr.set_dash([5.0 / self.zoom_level, 3.0 / self.zoom_level])
             cr.rectangle(draw_x, draw_y, draw_w, draw_h)
@@ -9561,7 +9659,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cr.save()
             font_sz = max(10.0 / self.zoom_level, 8.0)
             cr.set_font_size(font_sz)
-            cr.set_source_rgba(col_rgba.red, col_rgba.green, col_rgba.blue, 0.95)
+            cr.set_source_rgba(r_acc, g_acc, b_acc, 0.95)
             cr.move_to(draw_x + 4.0 / self.zoom_level, draw_y + font_sz + 2.0 / self.zoom_level)
             cr.show_text(badge_text)
             cr.restore()
@@ -9665,16 +9763,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             isinstance(selected_obj, AcroFormField) and getattr(self, '_active_editing_form_field', None) == selected_obj
         ) and not (self.inline_editor_widget is not None and selected_obj == getattr(self, 'inline_editor_text_obj', None)):
             is_image = isinstance(selected_obj, EditableImage)
-            style_context = area.get_style_context()
-            color_name = "accent_color"
-            default_color = "#3584e4"
-
-            found, rgba = style_context.lookup_color("accent_color")
-            if not found:
-                found, rgba = style_context.lookup_color("theme_selected_bg_color")
-            if not found:
-                rgba = Gdk.RGBA()
-                rgba.parse("#3584e4")
+            sel_r, sel_g, sel_b = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
 
             x1, y1, x2, y2 = selected_obj.bbox
             if bool(getattr(self, 'word_selection_mode', False)) and hasattr(self, 'selected_word_start_char') and isinstance(selected_obj, EditableText):
@@ -9701,7 +9790,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.rotate(math.radians(rot))
                 cr.translate(-cx, -cy)
 
-            cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.95)
+            cr.set_source_rgba(sel_r, sel_g, sel_b, 0.95)
             cr.set_line_width((2.5 if is_image else 2.0) / self.zoom_level)
             if is_image:
                 cr.set_dash([4.0 / self.zoom_level, 4.0 / self.zoom_level])
@@ -9725,7 +9814,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 rot_handle_r = 5.0 / self.zoom_level
 
                 cr.save()
-                cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.9)
+                cr.set_source_rgba(sel_r, sel_g, sel_b, 0.9)
                 cr.set_line_width(1.5 / self.zoom_level)
                 cr.set_dash([])
                 cr.move_to(stalk_x, stalk_base_y)
@@ -9735,7 +9824,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.arc(stalk_x, stalk_tip_y, rot_handle_r, 0, 2 * math.pi)
                 cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
                 cr.fill_preserve()
-                cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 1.0)
+                cr.set_source_rgba(sel_r, sel_g, sel_b, 1.0)
                 cr.set_line_width(1.5 / self.zoom_level)
                 cr.stroke()
                 cr.restore()
@@ -9743,7 +9832,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             is_text = isinstance(selected_obj, EditableText)
             if not is_text:
                 handle_size = 8.0 / self.zoom_level
-                handle_color_rgba = rgba
                 
                 handles = [
                     ("nw", rect_x, rect_y),                                   # top-left
@@ -9757,7 +9845,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 ]
                 
                 for handle_name, handle_x, handle_y in handles:
-                    cr.set_source_rgba(handle_color_rgba.red, handle_color_rgba.green, handle_color_rgba.blue, 1.0)
+                    cr.set_source_rgba(sel_r, sel_g, sel_b, 1.0)
                     cr.rectangle(handle_x - handle_size / 2.0, handle_y - handle_size / 2.0, handle_size, handle_size)
                     cr.fill()
                     cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
@@ -10329,12 +10417,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 hl_h = abs(vy1 - vy0) * self.zoom_level
                 if hl_w > 1.0 and hl_h > 1.0:
                     cr.save()
-                    style_ctx = area.get_style_context() if area is not None else None
-                    found_col, acc_rgba = style_ctx.lookup_color("accent_color") if style_ctx else (False, None)
-                    if not found_col or acc_rgba is None:
-                        r, g, b = 0.21, 0.52, 0.89
-                    else:
-                        r, g, b = acc_rgba.red, acc_rgba.green, acc_rgba.blue
+                    r, g, b = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
                     pad = 2.0
                     rx, ry, rw, rh = hl_x - pad, hl_y - pad, hl_w + pad * 2.0, hl_h + pad * 2.0
                     rad = min(3.0, rw * 0.2, rh * 0.2)
@@ -10409,7 +10492,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         # OCR / Searchable text layer inspection overlay
         if self.show_ocr_overlay and self.doc and 0 <= page_index < len(self.doc):
-            PdfEditorWindow._draw_ocr_overlay(cr, self.doc[page_index], self.zoom_level, page_offset_x, page_offset_y)
+            PdfEditorWindow._draw_ocr_overlay_for_doc(cr, self.doc, page_index, self.zoom_level, page_offset_x, page_offset_y)
 
         # Visual Page Crop / Margin Trim overlay with 8 draggable handles
         if (
@@ -10418,6 +10501,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             and page_index == getattr(self, 'crop_page_index', -1)
         ):
             PdfEditorWindow._draw_crop_overlay(self, cr, page_offset_x, page_offset_y, page_w, page_h)
+
+    def _on_pdf_view_style_updated(self, *_args) -> None:
+        """Invalidate cached theme accent color when GTK style/theme changes."""
+        self._cached_accent_rgb = None
+
+    def _get_cached_accent_rgb(self, area=None, fallback_hex: str = "#3584e4") -> Tuple[float, float, float]:
+        """Return cached resolved `(r, g, b)` accent color, querying GTK style context only once per style update."""
+        cached = self.__dict__.get("_cached_accent_rgb") if hasattr(self, "__dict__") else None
+        if isinstance(cached, tuple) and len(cached) == 3:
+            return cached
+        widget = area if area is not None else getattr(self, "pdf_view", None)
+        style_context = widget.get_style_context() if widget is not None else None
+        found, rgba = (False, None)
+        if style_context is not None:
+            res = style_context.lookup_color("accent_color")
+            if isinstance(res, tuple) and len(res) == 2:
+                found, rgba = res
+            if not found:
+                res = style_context.lookup_color("theme_selected_bg_color")
+                if isinstance(res, tuple) and len(res) == 2:
+                    found, rgba = res
+        if found and rgba is not None and isinstance(getattr(rgba, "red", None), (int, float)):
+            rgb = (float(rgba.red), float(rgba.green), float(rgba.blue))
+            try:
+                self._cached_accent_rgb = rgb
+            except Exception:
+                pass
+            return rgb
+        fb = Gdk.RGBA()
+        fb.parse(fallback_hex)
+        return (float(fb.red), float(fb.green), float(fb.blue))
 
     class OcrWordBox(tuple):
         """Word box tuple (x0, y0, x1, y1, word) preserving 5-element unpacking with confidence attribute."""
@@ -10429,46 +10543,82 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return obj
 
     @staticmethod
-    def _extract_ocr_word_boxes(page):
-        """Extract word bounding boxes and confidence ratings from a PyMuPDF page.
-        
-        Returns a list of OcrWordBox tuples: (x0, y0, x1, y1, word_text).
-        """
-        if page is None:
-            return []
-        
-        # 1. Check if cached from recent OCR run on document
-        doc = getattr(page, "parent", None)
-        p_num = getattr(page, "number", 0)
-        if doc and hasattr(doc, "_ocr_words_cache") and p_num in doc._ocr_words_cache:
-            cached_words = doc._ocr_words_cache[p_num]
-            res = []
-            for item in cached_words:
+    def _coerce_cached_ocr_boxes(cached_words) -> List[Any]:
+        """Convert cached OCR word dicts or OcrWordBox tuples into a list of OcrWordBox instances."""
+        res = []
+        for item in cached_words:
+            if isinstance(item, PdfEditorWindow.OcrWordBox):
+                res.append(item)
+            elif isinstance(item, dict):
                 bbox = item.get("bbox")
                 if bbox and len(bbox) >= 4:
                     text = str(item.get("text", "")).strip()
                     conf = float(item.get("confidence", 0.90))
                     res.append(PdfEditorWindow.OcrWordBox(bbox[0], bbox[1], bbox[2], bbox[3], text, conf))
-            if res:
-                return res
+        return res
 
-        # 2. Extract words directly from page text layer with heuristic confidence
+    @staticmethod
+    def _store_bounded_ocr_cache(doc, p_num: int, entries: List[Dict[str, Any]]) -> None:
+        """Store page OCR words in a bounded LRU `doc._ocr_words_cache`."""
+        if doc is None:
+            return
+        try:
+            cache = getattr(doc, "_ocr_words_cache", None)
+            if not isinstance(cache, dict):
+                cache = collections.OrderedDict()
+                doc._ocr_words_cache = cache
+            if p_num in cache:
+                del cache[p_num]
+            cache[p_num] = entries
+            while len(cache) > _OCR_WORDS_CACHE_MAX_PAGES:
+                oldest_key = next(iter(cache))
+                if oldest_key == p_num:
+                    break
+                del cache[oldest_key]
+        except Exception:
+            pass
+
+    @staticmethod
+    def _extract_ocr_word_boxes(page):
+        """Extract word bounding boxes and confidence ratings from a PyMuPDF page.
+
+        Returns a list of OcrWordBox tuples: (x0, y0, x1, y1, word_text).
+        Caches fallback `page.get_text("words")` results in a bounded `doc._ocr_words_cache`.
+        """
+        if page is None:
+            return []
+
+        # 1. Check if cached from recent OCR run or fallback text extraction on document
+        doc = getattr(page, "parent", None)
+        p_num = getattr(page, "number", 0)
+        cache = getattr(doc, "_ocr_words_cache", None) if doc is not None else None
+        if isinstance(cache, dict) and p_num in cache:
+            return PdfEditorWindow._coerce_cached_ocr_boxes(cache[p_num])
+
+        # 2. Extract words directly from page text layer with heuristic confidence and cache boundedly
         try:
             from .ocr_engine import estimate_word_confidence
             words = page.get_text("words")
             res = []
+            cache_entries: List[Dict[str, Any]] = []
             for w in words:
                 text = str(w[4])
-                conf = estimate_word_confidence(text)
+                conf = float(estimate_word_confidence(text))
                 res.append(PdfEditorWindow.OcrWordBox(w[0], w[1], w[2], w[3], text, conf))
+                cache_entries.append({
+                    "bbox": (float(w[0]), float(w[1]), float(w[2]), float(w[3])),
+                    "text": text,
+                    "confidence": conf,
+                })
+            if doc is not None:
+                PdfEditorWindow._store_bounded_ocr_cache(doc, p_num, cache_entries)
             return res
         except Exception:
             return []
 
     @staticmethod
-    def _draw_ocr_overlay(cr, page, zoom: float, offset_x: float = 0.0, offset_y: float = 0.0):
-        """Draw transparent bounding boxes and confidence heatmaps over recognized OCR words."""
-        boxes = PdfEditorWindow._extract_ocr_word_boxes(page)
+    def _draw_ocr_overlay_boxes(cr, boxes, zoom: float, offset_x: float = 0.0, offset_y: float = 0.0):
+        """Draw transparent bounding boxes and confidence heatmaps from pre-extracted word boxes."""
         if not boxes:
             return
 
@@ -10515,37 +10665,56 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         cr.restore()
 
+    @staticmethod
+    def _draw_ocr_overlay(cr, page, zoom: float, offset_x: float = 0.0, offset_y: float = 0.0):
+        """Draw transparent bounding boxes and confidence heatmaps over recognized OCR words."""
+        boxes = PdfEditorWindow._extract_ocr_word_boxes(page)
+        PdfEditorWindow._draw_ocr_overlay_boxes(cr, boxes, zoom, offset_x, offset_y)
+
+    @staticmethod
+    def _draw_ocr_overlay_for_doc(cr, doc, page_index: int, zoom: float, offset_x: float = 0.0, offset_y: float = 0.0):
+        """Draw OCR word overlay without calling `doc[page_index]` when `doc._ocr_words_cache` already has the page."""
+        cache = getattr(doc, "_ocr_words_cache", None) if doc is not None else None
+        if isinstance(cache, dict) and page_index in cache:
+            boxes = PdfEditorWindow._coerce_cached_ocr_boxes(cache[page_index])
+            PdfEditorWindow._draw_ocr_overlay_boxes(cr, boxes, zoom, offset_x, offset_y)
+            return
+        if doc is not None and 0 <= page_index < len(doc):
+            PdfEditorWindow._draw_ocr_overlay(cr, doc[page_index], zoom, offset_x, offset_y)
+
     def _visual_to_unrotated_page_coords(self, vis_x, vis_y, page_index=None):
         """Convert visual page coordinates to unrotated PDF cropbox coordinates."""
         p_idx = page_index if page_index is not None else self.current_page_index
-        if not self.doc or not (0 <= p_idx < len(self.doc)):
+        geom = PdfEditorWindow._get_page_geometry(self, p_idx)
+        if geom is None:
             return vis_x, vis_y
-        page = self.doc[p_idx]
-        if (page.rotation % 360) == 0:
+        rot, _rot_mat, inv_mat, _w, _h = geom
+        if rot == 0:
             return vis_x, vis_y
-        p = fitz.Point(vis_x, vis_y) * (~page.rotation_matrix)
+        p = fitz.Point(vis_x, vis_y) * inv_mat
         return p.x, p.y
 
     def _unrotated_to_visual_page_coords(self, unrot_x, unrot_y, page_index=None):
         """Convert unrotated PDF cropbox coordinates to visual page coordinates."""
         p_idx = page_index if page_index is not None else self.current_page_index
-        if not self.doc or not (0 <= p_idx < len(self.doc)):
+        geom = PdfEditorWindow._get_page_geometry(self, p_idx)
+        if geom is None:
             return unrot_x, unrot_y
-        page = self.doc[p_idx]
-        if (page.rotation % 360) == 0:
+        rot, rot_mat, _inv_mat, _w, _h = geom
+        if rot == 0:
             return unrot_x, unrot_y
-        p = fitz.Point(unrot_x, unrot_y) * page.rotation_matrix
+        p = fitz.Point(unrot_x, unrot_y) * rot_mat
         return p.x, p.y
 
     def _visual_to_unrotated_delta(self, dx, dy, page_index=None):
         """Convert a visual delta vector to an unrotated page delta vector."""
         p_idx = page_index if page_index is not None else self.current_page_index
-        if not self.doc or not (0 <= p_idx < len(self.doc)):
+        geom = PdfEditorWindow._get_page_geometry(self, p_idx)
+        if geom is None:
             return dx, dy
-        page = self.doc[p_idx]
-        if (page.rotation % 360) == 0:
+        rot, _rot_mat, inv_mat, _w, _h = geom
+        if rot == 0:
             return dx, dy
-        inv_mat = ~page.rotation_matrix
         p0 = fitz.Point(0, 0) * inv_mat
         p1 = fitz.Point(dx, dy) * inv_mat
         return p1.x - p0.x, p1.y - p0.y
@@ -10927,8 +11096,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             page_offset_y = max(0.0, (da_h - getattr(self, 'current_pdf_page_height', 0)) / 2.0)
 
         try:
-            page = self.doc[field.page_number]
-            vis_rect = (fitz.Rect(field.rect) * page.rotation_matrix).normalize()
+            geom = self._get_page_geometry(field.page_number)
+            rot_mat = geom[1] if geom is not None else self.doc[field.page_number].rotation_matrix
+            vis_rect = (fitz.Rect(field.rect) * rot_mat).normalize()
         except Exception:
             vis_rect = fitz.Rect(field.rect).normalize()
 
@@ -15453,20 +15623,52 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self.status_label.set_text(_("print_cancelled"))
 
+    def _get_named_cursor(self, name: Optional[str]):
+        """Return a cached `Gdk.Cursor` for `name` (or `None` for the default cursor)."""
+        if name is None:
+            return None
+        cache = self.__dict__.get("_cursor_cache")
+        if cache is None:
+            cache = {}
+            self.__dict__["_cursor_cache"] = cache
+        cursor = cache.get(name)
+        if cursor is None:
+            cursor = Gdk.Cursor.new_from_name(name)
+            cache[name] = cursor
+        return cursor
+
+    def _set_canvas_cursor(self, name: Optional[str]) -> None:
+        """Update `pdf_view` cursor only when the cursor name actually changes."""
+        if self.__dict__.get("_current_canvas_cursor_name", _UNSET_SENTINEL) == name:
+            return
+        pdf_view = getattr(self, "pdf_view", None)
+        if pdf_view is not None:
+            pdf_view.set_cursor(self._get_named_cursor(name))
+        self.__dict__["_current_canvas_cursor_name"] = name
+
+    def _set_canvas_tooltip(self, text: Optional[str]) -> None:
+        """Update `pdf_view` tooltip text only when it actually changes."""
+        if self.__dict__.get("_current_canvas_tooltip", _UNSET_SENTINEL) == text:
+            return
+        pdf_view = getattr(self, "pdf_view", None)
+        if pdf_view is not None:
+            pdf_view.set_tooltip_text(text)
+        self.__dict__["_current_canvas_tooltip"] = text
+
     def _update_cursor_for_tool(self):
         """Restore cursor based on active tool mode."""
         if getattr(self, 'view_mode', False):
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
+            self._set_canvas_cursor("text")
         elif self.tool_mode == "select":
-            self.pdf_view.set_cursor(None)
+            self._set_canvas_cursor(None)
         elif self.tool_mode in ("add_text", "add_ellipse", "add_rectangle", "add_checkmark", "add_cross", "pen", "highlighter", "form_builder", "calibrate", "place_signature"):
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+            self._set_canvas_cursor("crosshair")
         elif self.tool_mode == "add_image":
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("cell"))
+            self._set_canvas_cursor("cell")
         elif self.tool_mode == "drag":
-            self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("move"))
+            self._set_canvas_cursor("move")
         else:
-            self.pdf_view.set_cursor(None)
+            self._set_canvas_cursor(None)
 
     def _on_pointer_motion(self, controller, x, y):
         """Track last pointer position on pdf_view for focal zoom and update handle cursor."""
@@ -15488,41 +15690,41 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, 'view_mode', False):
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
                 self._set_hovered_link(None)
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
-                self.pdf_view.set_tooltip_text(None)
+                self._set_canvas_cursor("crosshair")
+                self._set_canvas_tooltip(None)
                 return
 
             hovered_note = self._find_sticky_note_at_pos(unrot_x, unrot_y) if hasattr(self, '_find_sticky_note_at_pos') else None
             if hovered_note:
                 self._set_hovered_link(None)
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+                self._set_canvas_cursor("pointer")
                 tip = f"{hovered_note.author or _('author_user')}: {hovered_note.content[:60]}" if hovered_note.content else _("sticky_note")
-                self.pdf_view.set_tooltip_text(tip)
+                self._set_canvas_tooltip(tip)
                 return
 
-            link_info = self._get_link_at_pos(target_page, vis_x, vis_y) if is_on_page else None
+            link_info = self._get_link_at_pos(target_page, vis_x, vis_y, unrot_coords=(unrot_x, unrot_y)) if is_on_page else None
             if link_info:
                 self._set_hovered_link(link_info)
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-                self.pdf_view.set_tooltip_text(link_info.get("tooltip"))
+                self._set_canvas_cursor("pointer")
+                self._set_canvas_tooltip(link_info.get("tooltip"))
             else:
                 self._set_hovered_link(None)
-                self.pdf_view.set_tooltip_text(None)
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
+                self._set_canvas_tooltip(None)
+                self._set_canvas_cursor("text")
             return
 
         modifiers = controller.get_current_event_state() if controller else 0
         ctrl_pressed = bool(modifiers & Gdk.ModifierType.CONTROL_MASK)
         if ctrl_pressed and is_on_page:
-            link_info = self._get_link_at_pos(target_page, vis_x, vis_y)
+            link_info = self._get_link_at_pos(target_page, vis_x, vis_y, unrot_coords=(unrot_x, unrot_y))
             if link_info:
                 self._set_hovered_link(link_info)
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-                self.pdf_view.set_tooltip_text(link_info.get("tooltip"))
+                self._set_canvas_cursor("pointer")
+                self._set_canvas_tooltip(link_info.get("tooltip"))
                 return
 
         self._set_hovered_link(None)
-        self.pdf_view.set_tooltip_text(None)
+        self._set_canvas_tooltip(None)
 
         if not getattr(self, 'view_mode', False) and getattr(self, 'tool_mode', None) == "measure_area" and len(getattr(self, 'temp_polygon_vertices', [])) > 0:
             self.last_mouse_page_pos = (unrot_x, unrot_y)
@@ -15534,25 +15736,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if selected_obj:
                 handle = self._find_resize_handle_at_pos(x, y, selected_obj)
                 if handle == "rotate":
-                    self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+                    self._set_canvas_cursor("crosshair")
                     return
                 elif handle in ("nw", "se"):
-                    self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("nwse-resize"))
+                    self._set_canvas_cursor("nwse-resize")
                     return
                 elif handle in ("ne", "sw"):
-                    self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("nesw-resize"))
+                    self._set_canvas_cursor("nesw-resize")
                     return
                 elif handle in ("n", "s"):
-                    self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("ns-resize"))
+                    self._set_canvas_cursor("ns-resize")
                     return
                 elif handle in ("w", "e"):
-                    self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("ew-resize"))
+                    self._set_canvas_cursor("ew-resize")
                     return
                 elif getattr(self, 'tool_mode', None) in ("form_builder", "drag", "select") and hasattr(selected_obj, 'bbox') and selected_obj.bbox:
                     bx1, by1, bx2, by2 = selected_obj.bbox
                     padding = 4.0 / max(self.zoom_level, 0.001)
                     if (min(bx1, bx2) - padding) <= unrot_x <= (max(bx1, bx2) + padding) and (min(by1, by2) - padding) <= unrot_y <= (max(by1, by2) + padding):
-                        self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("grab"))
+                        self._set_canvas_cursor("grab")
                         return
             self._update_cursor_for_tool()
 
@@ -15564,9 +15766,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not text_obj.bbox:
             return
         page_offset_x, page_offset_y, _, _ = self.get_page_canvas_rect(self.current_page_index)
-        page = self.doc[self.current_page_index]
+        geom = self._get_page_geometry(self.current_page_index)
+        rot_mat = geom[1] if geom is not None else self.doc[self.current_page_index].rotation_matrix
         target_box = getattr(self, '_inline_editor_target_rect', None) or text_obj.bbox
-        vis_rect = (fitz.Rect(target_box) * page.rotation_matrix).normalize()
+        vis_rect = (fitz.Rect(target_box) * rot_mat).normalize()
         ed_x = int(page_offset_x + vis_rect.x0 * self.zoom_level) - 2
         ed_y = int(page_offset_y + vis_rect.y0 * self.zoom_level) - 2
         scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
@@ -16254,6 +16457,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
              self.current_page_index = None
              self.document_modified = True
              self.status_label.set_text(message)
+             self._invalidate_continuous_layout()
              self._load_page(to_index)
              self._load_thumbnails(target_page=to_index)
              self._update_ui_state()
@@ -20740,12 +20944,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if button.get_active():
             self.view_tool_mode = "add_sticky_note"
             if hasattr(self, 'pdf_view'):
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
+                self._set_canvas_cursor("crosshair")
         else:
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
                 self.view_tool_mode = None
             if hasattr(self, 'pdf_view'):
-                self.pdf_view.set_cursor(Gdk.Cursor.new_from_name("text"))
+                self._set_canvas_cursor("text")
 
     def on_view_sticky_note_clicked(self, button=None):
         """Toggle sticky note placement mode when clicked (View Mode only)."""
@@ -23020,17 +23224,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         return None
 
-    def _get_link_at_pos(self, page_index: int, page_x: float, page_y: float) -> Optional[Dict[str, Any]]:
+    def _get_link_at_pos(
+        self,
+        page_index: int,
+        page_x: float,
+        page_y: float,
+        unrot_coords: Optional[Tuple[float, float]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Resolve any URI, internal GOTO, or NAMED PDF link at visual page coordinates `(page_x, page_y)`."""
         # 1. EditableText inline URI links (stored in unrotated page coords)
-        try:
-            unrot_x, unrot_y = (
-                self._visual_to_unrotated_page_coords(page_x, page_y, page_index=page_index)
-                if hasattr(self, '_visual_to_unrotated_page_coords')
-                else (page_x, page_y)
-            )
-        except Exception:
-            unrot_x, unrot_y = page_x, page_y
+        if unrot_coords is not None:
+            unrot_x, unrot_y = unrot_coords
+        else:
+            try:
+                unrot_x, unrot_y = (
+                    self._visual_to_unrotated_page_coords(page_x, page_y, page_index=page_index)
+                    if hasattr(self, '_visual_to_unrotated_page_coords')
+                    else (page_x, page_y)
+                )
+            except Exception:
+                unrot_x, unrot_y = page_x, page_y
 
         if hasattr(self, '_get_page_spatial_index') and hasattr(self, '_spatial_indices') and isinstance(getattr(self, '_spatial_indices', None), dict):
             grid = self._get_page_spatial_index(page_index, "text")

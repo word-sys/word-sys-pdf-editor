@@ -2014,6 +2014,8 @@ class DocumentSession:
     cached_inpage_toc_links: Dict[Any, Any] = field(default_factory=dict)
     spatial_indices: Dict[Any, Any] = field(default_factory=dict)
     doc_page_sizes_cache: Optional[Dict[int, Tuple[float, float]]] = None
+    page_geometry_cache: Dict[int, Tuple[int, Any, Any, float, float]] = field(default_factory=dict)
+    _page_geometry_cache_stamp: Optional[Tuple[int, int]] = None
     thumbnail_lru: Any = field(default_factory=collections.OrderedDict)
     thumb_generation_id: int = 0
 
@@ -2099,12 +2101,14 @@ class DocumentSession:
         self._file_monitor_retry_count = 0
 
     def clear_doc_caches(self):
-        """Clear all per-session document link, spatial, and page-size caches."""
+        """Clear all per-session document link, spatial, page-size, and geometry caches."""
         self.cached_page_links.clear()
         self.cached_named_dests.clear()
         self.cached_inpage_toc_links.clear()
         self.spatial_indices.clear()
         self.doc_page_sizes_cache = None
+        self.page_geometry_cache.clear()
+        self._page_geometry_cache_stamp = None
 
     def close(self, release_ui_refs: bool = False):
         """Cleanly close the underlying document and free session resources."""

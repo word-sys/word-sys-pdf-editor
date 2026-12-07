@@ -392,6 +392,15 @@ def invalidate_page_cache(doc=None, page_index=None, preserve_stale: bool = True
             doc._page_cache.clear()
         else:
             doc._page_cache.pop(page_index, None)
+    if hasattr(doc, '_ocr_words_cache') and isinstance(doc._ocr_words_cache, dict):
+        if page_index is None:
+            doc._ocr_words_cache.clear()
+        else:
+            doc._ocr_words_cache.pop(page_index, None)
+    try:
+        doc._ws_geom_rev = getattr(doc, '_ws_geom_rev', 0) + 1
+    except Exception:
+        pass
     doc_id = id(doc)
     with getattr(_cairo_page_cache, '_lock', threading.Lock()):
         if page_index is None:
@@ -575,56 +584,136 @@ def get_reading_mode_page_placeholder_rgb(mode: Optional[str] = None) -> Tuple[f
     return (1.0, 1.0, 1.0)
 
 
+_READING_FILTER_CHUNK_ROWS: int = 48
+
+_NIGHT_FILTER_LUT = np.array(
+    [26 + ((i * 206) // 255) for i in range(256)],
+    dtype=np.uint8,
+)
+_HIGH_CONTRAST_FILTER_LUT = np.array(
+    [max(8, min(255, 128 + (((i - 128) * 37) // 25))) for i in range(256)],
+    dtype=np.uint8,
+)
+
+# Precomputed fixed-point (Q8, scale=256) uint16 affine LUTs for Sepia mode.
+# Maximum per-channel sum at (255, 255, 255) is <= 62720 < 65535 (no uint16 overflow).
+_SEPIA_IDX = np.arange(256, dtype=np.float64)
+_SEPIA_KB = 196.0 / 255.0
+_SEPIA_KG = 211.0 / 255.0
+_SEPIA_KR = 213.0 / 255.0
+_SEPIA_BB_LUT = np.round((18.0 + _SEPIA_IDX * (0.8671 * _SEPIA_KB)) * 256.0).astype(np.uint16)
+_SEPIA_BG_LUT = np.round((_SEPIA_IDX * (0.08805 * _SEPIA_KB)) * 256.0).astype(np.uint16)
+_SEPIA_BR_LUT = np.round((_SEPIA_IDX * (0.04485 * _SEPIA_KB)) * 256.0).astype(np.uint16)
+_SEPIA_GB_LUT = np.round((24.0 + _SEPIA_IDX * (0.0171 * _SEPIA_KG)) * 256.0).astype(np.uint16)
+_SEPIA_GG_LUT = np.round((_SEPIA_IDX * (0.93805 * _SEPIA_KG)) * 256.0).astype(np.uint16)
+_SEPIA_GR_LUT = np.round((_SEPIA_IDX * (0.04485 * _SEPIA_KG)) * 256.0).astype(np.uint16)
+_SEPIA_RB_LUT = np.round((32.0 + _SEPIA_IDX * (0.0171 * _SEPIA_KR)) * 256.0).astype(np.uint16)
+_SEPIA_RG_LUT = np.round((_SEPIA_IDX * (0.08805 * _SEPIA_KR)) * 256.0).astype(np.uint16)
+_SEPIA_RR_LUT = np.round((_SEPIA_IDX * (0.89485 * _SEPIA_KR)) * 256.0).astype(np.uint16)
+
+
 def apply_reading_color_filter_bgra(dest_bgra: np.ndarray, mode: Optional[str]) -> None:
     """Apply a non-destructive display-only color filter in-place to a `(H, W, 4)` uint8 BGRA/BGRX array.
 
-    Strictly preserves the alpha/padding channel (`dest_bgra[..., 3]`).
+    Uses row-chunked uint8 modular arithmetic + 256-byte LUTs for Night and High-Contrast
+    (bit-exact, <0.7 MB transient RAM) and row-chunked uint16 9-LUT affine math for Sepia
+    (<1.3 MB transient RAM). Strictly preserves the alpha/padding channel (`dest_bgra[..., 3]`).
     """
     eff = normalize_reading_color_mode(mode)
     if eff == "normal" or dest_bgra is None or dest_bgra.size == 0:
         return
 
-    bgr = dest_bgra[..., :3]
+    h, w = int(dest_bgra.shape[0]), int(dest_bgra.shape[1])
+    if h <= 0 or w <= 0:
+        return
 
-    if eff == "night":
-        # Hue-preserving lightness inversion (HSL L -> 1 - L) mapped to comfortable charcoal paper [26..232]
-        bgr_i32 = bgr.astype(np.int32)
-        c_max = np.max(bgr_i32, axis=2, keepdims=True)
-        c_min = np.min(bgr_i32, axis=2, keepdims=True)
-        inv = bgr_i32 + (255 - (c_max + c_min))
-        np.clip(inv, 0, 255, out=inv)
-        # Soft dark-paper dynamic range: white -> #1a1a1a (26), black -> #e8e8e8 (232)
-        mapped = 26 + ((inv * 206) // 255)
-        bgr[...] = mapped.astype(np.uint8)
+    bgr = dest_bgra[..., :3]
+    chunk_rows = min(h, _READING_FILTER_CHUNK_ROWS)
+
+    if eff == "night" or eff == "high_contrast":
+        # Hue-preserving lightness inversion (HSL L -> 1 - L):
+        # For every channel c in [c_min, c_max], inv = 255 + c - c_max - c_min is
+        # guaranteed in [0, 255], so uint8 modular arithmetic is mathematically exact.
+        lut = _NIGHT_FILTER_LUT if eff == "night" else _HIGH_CONTRAST_FILTER_LUT
+        c_max = np.empty((chunk_rows, w), dtype=np.uint8)
+        c_min = np.empty((chunk_rows, w), dtype=np.uint8)
+        offset = np.empty((chunk_rows, w), dtype=np.uint8)
+        tmp = np.empty((chunk_rows, w), dtype=np.uint8)
+        u8_255 = np.uint8(255)
+
+        for y0 in range(0, h, chunk_rows):
+            y1 = min(h, y0 + chunk_rows)
+            rows = y1 - y0
+            ch = bgr[y0:y1]
+            cm = c_max[:rows]
+            cn = c_min[:rows]
+            of = offset[:rows]
+            tm = tmp[:rows]
+            b = ch[..., 0]
+            g = ch[..., 1]
+            r = ch[..., 2]
+
+            np.maximum(b, g, out=cm)
+            np.maximum(cm, r, out=cm)
+            np.minimum(b, g, out=cn)
+            np.minimum(cn, r, out=cn)
+            np.subtract(u8_255, cm, out=of)
+            of -= cn
+
+            np.add(b, of, out=tm)
+            np.take(lut, tm, out=b)
+            np.add(g, of, out=tm)
+            np.take(lut, tm, out=g)
+            np.add(r, of, out=tm)
+            np.take(lut, tm, out=r)
         return
 
     if eff == "sepia":
         # Warm parchment tint: black -> warm espresso (R=32,G=24,B=18), white -> warm cream (R=245,G=235,B=214)
         # Gently softens saturation by 15% toward luminance while preserving diagram readability.
-        b = bgr[..., 0].astype(np.float32)
-        g = bgr[..., 1].astype(np.float32)
-        r = bgr[..., 2].astype(np.float32)
-        lum = 0.114 * b + 0.587 * g + 0.299 * r
-        b_soft = b * 0.85 + lum * 0.15
-        g_soft = g * 0.85 + lum * 0.15
-        r_soft = r * 0.85 + lum * 0.15
-        # Linear paper mapping per channel
-        bgr[..., 0] = np.clip(18.0 + b_soft * (196.0 / 255.0), 0.0, 255.0).astype(np.uint8)
-        bgr[..., 1] = np.clip(24.0 + g_soft * (211.0 / 255.0), 0.0, 255.0).astype(np.uint8)
-        bgr[..., 2] = np.clip(32.0 + r_soft * (213.0 / 255.0), 0.0, 255.0).astype(np.uint8)
-        return
+        sb = np.empty((chunk_rows, w), dtype=np.uint8)
+        sg = np.empty((chunk_rows, w), dtype=np.uint8)
+        sr = np.empty((chunk_rows, w), dtype=np.uint8)
+        acc = np.empty((chunk_rows, w), dtype=np.uint16)
+        t16 = np.empty((chunk_rows, w), dtype=np.uint16)
 
-    if eff == "high_contrast":
-        # High-contrast dark accessibility transform: hue-preserving inversion + crisp midtone contrast boost
-        bgr_i32 = bgr.astype(np.int32)
-        c_max = np.max(bgr_i32, axis=2, keepdims=True)
-        c_min = np.min(bgr_i32, axis=2, keepdims=True)
-        inv = bgr_i32 + (255 - (c_max + c_min))
-        np.clip(inv, 0, 255, out=inv)
-        # Contrast boost (~1.48x around 128) mapped to [8..255] for WCAG AAA dark reading clarity
-        boosted = 128 + (((inv - 128) * 37) // 25)
-        np.clip(boosted, 8, 255, out=boosted)
-        bgr[...] = boosted.astype(np.uint8)
+        for y0 in range(0, h, chunk_rows):
+            y1 = min(h, y0 + chunk_rows)
+            rows = y1 - y0
+            ch = bgr[y0:y1]
+            cb = sb[:rows]
+            cg = sg[:rows]
+            cr_ = sr[:rows]
+            a16 = acc[:rows]
+            u16 = t16[:rows]
+
+            np.copyto(cb, ch[..., 0])
+            np.copyto(cg, ch[..., 1])
+            np.copyto(cr_, ch[..., 2])
+
+            np.take(_SEPIA_BB_LUT, cb, out=a16)
+            np.take(_SEPIA_BG_LUT, cg, out=u16)
+            a16 += u16
+            np.take(_SEPIA_BR_LUT, cr_, out=u16)
+            a16 += u16
+            a16 >>= 8
+            ch[..., 0] = a16
+
+            np.take(_SEPIA_GB_LUT, cb, out=a16)
+            np.take(_SEPIA_GG_LUT, cg, out=u16)
+            a16 += u16
+            np.take(_SEPIA_GR_LUT, cr_, out=u16)
+            a16 += u16
+            a16 >>= 8
+            ch[..., 1] = a16
+
+            np.take(_SEPIA_RB_LUT, cb, out=a16)
+            np.take(_SEPIA_RG_LUT, cg, out=u16)
+            a16 += u16
+            np.take(_SEPIA_RR_LUT, cr_, out=u16)
+            a16 += u16
+            a16 >>= 8
+            ch[..., 2] = a16
         return
 
 
@@ -5932,14 +6021,46 @@ def draw_rich_text_form_field_to_cairo(cr, field: AcroFormField) -> bool:
         base_size = float(field.text_fontsize) if field.text_fontsize and field.text_fontsize > 0 else 12.0
         base_color = normalize_color(field.text_color) if field.text_color is not None else (0.0, 0.0, 0.0)
         base_family = getattr(field, "font_family", None) or "Helvetica"
+        align = int(getattr(field, "text_align", 0) or 0)
+        is_multiline = bool(getattr(field, "is_multiline", False))
+        avail_w = max(2.0, w - 2.0 * pad_x)
+
+        runs = getattr(field, "rich_text_runs", None) or ()
+        cache_key = (
+            getattr(field, "_render_rev", 0),
+            field.value,
+            getattr(field, "rv_xhtml", ""),
+            id(runs),
+            len(runs),
+            base_family,
+            round(base_size, 3),
+            base_color,
+            align,
+            is_multiline,
+            round(avail_w, 2),
+        )
+        cached = getattr(field, "_rich_pango_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            _, font_desc, plain_text, attr_list, markup, text_h = cached
+        else:
+            font_desc = Pango.FontDescription()
+            font_desc.set_family(base_family)
+            font_desc.set_absolute_size(int(round(base_size * Pango.SCALE)))
+            markup = field.to_pango_markup()
+            plain_text = None
+            attr_list = None
+            try:
+                ok, parsed_attrs, parsed_text, _accel = Pango.parse_markup(markup, -1, "\x00")
+                if ok:
+                    plain_text = parsed_text
+                    attr_list = parsed_attrs
+            except Exception:
+                plain_text = None
+                attr_list = None
+            text_h = None
 
         layout = PangoCairo.create_layout(cr)
-        font_desc = Pango.FontDescription()
-        font_desc.set_family(base_family)
-        font_desc.set_absolute_size(int(round(base_size * Pango.SCALE)))
         layout.set_font_description(font_desc)
-
-        align = int(getattr(field, "text_align", 0) or 0)
         if align == 1:
             layout.set_alignment(Pango.Alignment.CENTER)
         elif align == 2:
@@ -5947,19 +6068,28 @@ def draw_rich_text_form_field_to_cairo(cr, field: AcroFormField) -> bool:
         else:
             layout.set_alignment(Pango.Alignment.LEFT)
 
-        avail_w = max(2.0, w - 2.0 * pad_x)
-        if getattr(field, "is_multiline", False):
+        if is_multiline:
             layout.set_width(int(round(avail_w * Pango.SCALE)))
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
         elif align in (1, 2):
             layout.set_width(int(round(avail_w * Pango.SCALE)))
 
-        markup = field.to_pango_markup()
-        layout.set_markup(markup, -1)
+        if plain_text is not None:
+            layout.set_text(plain_text, -1)
+            if attr_list is not None:
+                layout.set_attributes(attr_list)
+        else:
+            layout.set_markup(markup, -1)
 
-        _ink, logical = layout.get_extents()
-        text_h = float(logical.height) / float(Pango.SCALE)
-        if getattr(field, "is_multiline", False):
+        if text_h is None:
+            _ink, logical = layout.get_extents()
+            text_h = float(logical.height) / float(Pango.SCALE)
+            try:
+                field._rich_pango_cache = (cache_key, font_desc, plain_text, attr_list, markup, text_h)
+            except Exception:
+                pass
+
+        if is_multiline:
             draw_y = y1 + pad_y
         else:
             draw_y = y1 + max(pad_y, (h - text_h) / 2.0)

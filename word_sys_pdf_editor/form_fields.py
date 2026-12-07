@@ -826,6 +826,7 @@ class AcroFormField:
             if not self.default_style:
                 self.default_style = ds_str
         self.is_modified = True
+        self._render_rev = getattr(self, "_render_rev", 0) + 1
 
     def set_rich_text_runs(
         self,
@@ -854,6 +855,7 @@ class AcroFormField:
         else:
             self.rv_xhtml = ""
         self.is_modified = True
+        self._render_rev = getattr(self, "_render_rev", 0) + 1
 
     def to_pango_markup(self) -> str:
         """Return Pango markup for rendering this field's text on a Cairo/Pango layout."""
