@@ -474,7 +474,7 @@ class Command:
         """Redo the command by executing it again."""
         self.execute()
 
-    def estimated_bytes(self) -> int:
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
         """Estimate resident RAM bytes retained by this command for UndoManager budgeting."""
         return 2048
 
@@ -504,7 +504,7 @@ class UndoManager:
         self.window = window
         self.max_depth = max(1, int(max_depth))
         if max_memory_bytes is None:
-            is_eco = bool(getattr(window, "is_eco_mode", False))
+            is_eco = getattr(window, "is_eco_mode", False) is True
             self.max_memory_bytes = (
                 self.DEFAULT_MAX_MEMORY_ECO if is_eco else self.DEFAULT_MAX_MEMORY_NORMAL
             )
@@ -524,22 +524,31 @@ class UndoManager:
                 pass
 
     @staticmethod
-    def _command_bytes(cmd) -> int:
+    def _command_bytes(cmd, seen_ids: Optional[set] = None) -> int:
         if cmd is None:
             return 0
         fn = getattr(cmd, "estimated_bytes", None)
         if callable(fn):
             try:
+                if seen_ids is not None:
+                    try:
+                        return max(0, int(fn(seen_ids)))
+                    except TypeError:
+                        return max(0, int(fn()))
                 return max(0, int(fn()))
             except Exception:
                 return 2048
         return 2048
 
     def total_memory_bytes(self) -> int:
-        """Return estimated total resident RAM bytes across undo and redo stacks."""
-        return sum(self._command_bytes(c) for c in self.undo_stack) + sum(
-            self._command_bytes(c) for c in self.redo_stack
-        )
+        """Return estimated total resident RAM bytes across undo and redo stacks (deduplicating shared payloads)."""
+        seen_ids: set = set()
+        total = 0
+        for c in self.undo_stack:
+            total += self._command_bytes(c, seen_ids)
+        for c in self.redo_stack:
+            total += self._command_bytes(c, seen_ids)
+        return total
 
     def configure_for_eco_mode(self, enabled: bool) -> int:
         """Adjust byte budget for Eco Mode and immediately trim oldest history if needed."""
@@ -558,15 +567,12 @@ class UndoManager:
         if budget <= 0:
             return 0
         evicted = 0
-        total = self.total_memory_bytes()
-        while total > budget and len(self.redo_stack) > 0:
+        while len(self.redo_stack) > 0 and self.total_memory_bytes() > budget:
             old_cmd = self.redo_stack.popleft()
-            total -= self._command_bytes(old_cmd)
             self._cleanup_command(old_cmd)
             evicted += 1
-        while total > budget and len(self.undo_stack) > self.min_retained_commands:
+        while len(self.undo_stack) > self.min_retained_commands and self.total_memory_bytes() > budget:
             old_cmd = self.undo_stack.popleft()
-            total -= self._command_bytes(old_cmd)
             self._cleanup_command(old_cmd)
             evicted += 1
         return evicted
@@ -883,8 +889,8 @@ class EditObjectCommand(Command):
                 self.window.status_label.set_text(_("reverted"))
                 self.window.pdf_view.queue_draw()
 
-    def estimated_bytes(self) -> int:
-        seen: set = set()
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        seen = seen_ids if seen_ids is not None else set()
         return (
             4096
             + _estimate_bytes_in_mapping(self.old_properties, seen)
@@ -1003,8 +1009,8 @@ class AddObjectCommand(Command):
         elif doc is not None and page_num is not None:
             pdf_handler.invalidate_page_cache(doc, page_num)
 
-    def estimated_bytes(self) -> int:
-        return 4096 + _estimate_bytes_in_mapping(self.new_object)
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        return 4096 + _estimate_bytes_in_mapping(self.new_object, seen_ids)
 
 
 class ReorderObjectCommand(Command):
@@ -1234,8 +1240,8 @@ class DeleteObjectCommand(Command):
         elif doc is not None and page_num is not None:
             pdf_handler.invalidate_page_cache(doc, page_num)
 
-    def estimated_bytes(self) -> int:
-        return 4096 + _estimate_bytes_in_mapping(self.target_object)
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        return 4096 + _estimate_bytes_in_mapping(self.target_object, seen_ids)
 
 class CompositeCommand(Command):
     """Composite command executing multiple atomic actions in a single undo step."""
@@ -1253,9 +1259,9 @@ class CompositeCommand(Command):
         for command in reversed(self.commands):
             command.undo()
 
-    def estimated_bytes(self) -> int:
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
         return 1024 + sum(
-            c.estimated_bytes() if hasattr(c, "estimated_bytes") else 2048
+            UndoManager._command_bytes(c, seen_ids)
             for c in (self.commands or [])
         )
 
@@ -1501,8 +1507,8 @@ class ReplaceImageCommand(Command):
             show_error_dialog(self.window, _("err_during_op", err))
             return False
 
-    def estimated_bytes(self) -> int:
-        seen: set = set()
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        seen = seen_ids if seen_ids is not None else set()
         total = 4096
         for payload in (self.old_image_bytes, self.old_raw_bytes, self.new_raw_bytes, self.new_image_bytes):
             if isinstance(payload, (bytes, bytearray, memoryview)) and id(payload) not in seen:
@@ -2093,8 +2099,8 @@ class FlattenCommand(Command):
             self._pre_pdf_buffer.cleanup()
         self._pre_pdf_buffer = _SnapshotSpillBuffer(value)
 
-    def estimated_bytes(self) -> int:
-        seen: set = set()
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        seen = seen_ids if seen_ids is not None else set()
         img_bytes = sum(_estimate_bytes_in_mapping(img, seen) for img in (self.pre_editable_images or []))
         return 4096 + self._pre_pdf_buffer.ram_bytes() + img_bytes
 
@@ -3185,8 +3191,8 @@ class EditAttachmentsCommand(Command):
             else bool(getattr(window, "document_modified", False))
         )
 
-    def estimated_bytes(self) -> int:
-        seen: set = set()
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        seen = seen_ids if seen_ids is not None else set()
         total = 2048
         for entry in self.added_entries + self.removed_entries:
             total += _estimate_bytes_in_mapping(entry, seen)

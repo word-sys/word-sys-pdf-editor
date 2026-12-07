@@ -8471,8 +8471,8 @@ def restore_embedded_files(doc, snapshot: List[Dict[str, Any]]) -> Tuple[bool, s
     if not doc or getattr(doc, "is_closed", False):
         return False, "No active document."
     try:
-        for existing in list(doc.embfile_names()):
-            doc.embfile_del(existing)
+        while doc.embfile_count() > 0:
+            doc.embfile_del(0)
         for entry in snapshot or []:
             name = str(entry.get("name") or entry.get("filename") or "attachment")
             fname = str(entry.get("filename") or name)
@@ -8489,24 +8489,68 @@ def apply_embedded_file_delta(
     remove_names: List[str],
     add_entries: List[Dict[str, Any]],
 ) -> Tuple[bool, str]:
-    """Apply an attachment delta (removals + additions) without touching unchanged attachments."""
+    """Apply an attachment delta (removals + additions) without storing unchanged attachments on undo stack.
+
+    Note: PyMuPDF 1.28 has an off-by-one bug in `embfile_del(idx)` for `idx > 0` that
+    corrupts adjacent `/Names` entries. When removals/overwrites are required we therefore
+    delete from index 0 cleanly and re-attach remaining entries, keeping zero persistent
+    copies in `EditAttachmentsCommand`. Pure additions take a zero-read fast path.
+    """
     if not doc or getattr(doc, "is_closed", False):
         return False, "No active document."
     try:
-        existing_names = set(doc.embfile_names())
-        for name in remove_names or []:
-            if name in existing_names:
-                doc.embfile_del(name)
-                existing_names.discard(name)
-        for entry in add_entries or []:
+        existing_names = list(doc.embfile_names())
+        existing_set = set(existing_names)
+        add_list = list(add_entries or [])
+        add_names = {
+            str(e.get("name") or e.get("filename") or "attachment")
+            for e in add_list
+        }
+        remove_set = (set(remove_names or []) | add_names) & existing_set
+
+        if not remove_set:
+            for entry in add_list:
+                name = str(entry.get("name") or entry.get("filename") or "attachment")
+                fname = str(entry.get("filename") or name)
+                desc = str(entry.get("description") or "")
+                data = entry.get("data", b"")
+                doc.embfile_add(name, data, filename=fname, ufilename=fname, desc=desc)
+            return True, ""
+
+        kept_entries: List[Dict[str, Any]] = []
+        for ename in existing_names:
+            if ename in remove_set:
+                continue
+            try:
+                info = doc.embfile_info(ename) or {}
+            except Exception:
+                info = {}
+            kept_entries.append({
+                "name": ename,
+                "filename": str(info.get("filename") or ename),
+                "description": str(info.get("desc") or ""),
+                "data": doc.embfile_get(ename),
+            })
+
+        while doc.embfile_count() > 0:
+            doc.embfile_del(0)
+
+        for entry in kept_entries:
+            doc.embfile_add(
+                entry["name"],
+                entry["data"],
+                filename=entry["filename"],
+                ufilename=entry["filename"],
+                desc=entry["description"],
+            )
+        del kept_entries
+
+        for entry in add_list:
             name = str(entry.get("name") or entry.get("filename") or "attachment")
             fname = str(entry.get("filename") or name)
             desc = str(entry.get("description") or "")
             data = entry.get("data", b"")
-            if name in existing_names:
-                doc.embfile_del(name)
             doc.embfile_add(name, data, filename=fname, ufilename=fname, desc=desc)
-            existing_names.add(name)
         return True, ""
     except Exception as exc:
         return False, str(exc)
