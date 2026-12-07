@@ -100,12 +100,25 @@ def _otsu_threshold(im: Image.Image) -> int:
     return max(120, min(210, threshold))
 
 
-def _compress_monochrome_bw(doc: fitz.Document, options: CompressionOptions) -> bytes:
+def _shrink_mupdf_store_safe() -> None:
+    try:
+        fitz.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+
+
+def _compress_monochrome_bw(
+    doc: fitz.Document,
+    options: CompressionOptions,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> bytes:
     out_doc = fitz.open()
     dpi = options.target_dpi or 150
 
     try:
-        for page in doc:
+        for page_idx, page in enumerate(doc):
+            if cancel_check is not None and cancel_check():
+                return b""
             page_rect = page.rect
             words = []
             try:
@@ -115,16 +128,23 @@ def _compress_monochrome_bw(doc: fitz.Document, options: CompressionOptions) -> 
 
             pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
             pil_img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+            del pix
 
-            thresh = _otsu_threshold(pil_img)
-            bw_img = pil_img.point(lambda p: 255 if p > thresh else 0).convert("1")
-
-            buf = io.BytesIO()
-            bw_img.save(buf, format="PNG", optimize=True)
-            png_bytes = buf.getvalue()
+            bw_img = None
+            try:
+                thresh = _otsu_threshold(pil_img)
+                bw_img = pil_img.point(lambda p: 255 if p > thresh else 0).convert("1")
+                buf = io.BytesIO()
+                bw_img.save(buf, format="PNG", optimize=True)
+                png_bytes = buf.getvalue()
+            finally:
+                if bw_img is not None:
+                    bw_img.close()
+                pil_img.close()
 
             new_page = out_doc.new_page(width=page_rect.width, height=page_rect.height)
             new_page.insert_image(page_rect, stream=png_bytes)
+            del png_bytes
 
             for w in words:
                 x0, y0, x1, y1, text = w[0], w[1], w[2], w[3], w[4]
@@ -139,6 +159,9 @@ def _compress_monochrome_bw(doc: fitz.Document, options: CompressionOptions) -> 
                     render_mode=3,
                 )
 
+            if (page_idx + 1) % 10 == 0:
+                _shrink_mupdf_store_safe()
+
         out_bytes = out_doc.tobytes(
             deflate=options.deflate,
             garbage=options.garbage,
@@ -148,11 +171,16 @@ def _compress_monochrome_bw(doc: fitz.Document, options: CompressionOptions) -> 
         )
     finally:
         out_doc.close()
+        _shrink_mupdf_store_safe()
 
     return out_bytes
 
 
-def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions) -> None:
+def _recompress_embedded_images(
+    doc: fitz.Document,
+    options: CompressionOptions,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> None:
     mask_xrefs = set()
     for xref in range(1, doc.xref_length()):
         try:
@@ -167,6 +195,8 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
 
     rect_map: Dict[int, Tuple[float, float]] = {}
     for page in doc:
+        if cancel_check is not None and cancel_check():
+            return
         try:
             page_images = page.get_images()
         except Exception:
@@ -199,18 +229,27 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
     if not all_image_xrefs and rect_map:
         all_image_xrefs = rect_map
 
+    processed = 0
     for xref, (disp_w_pt, disp_h_pt) in all_image_xrefs.items():
+        if cancel_check is not None and cancel_check():
+            return
+        pil_img = None
+        im_rgb = None
         try:
             img_dict = doc.extract_image(xref)
             if not img_dict or "image" not in img_dict:
                 continue
             raw_bytes = img_dict["image"]
+            orig_ext = str(img_dict.get("ext", "")).lower()
             orig_img_len = len(raw_bytes)
             if orig_img_len < 512:
                 continue
 
             smask_xref = img_dict.get("smask", 0)
             if smask_xref > 0:
+                base_pix = None
+                mask_pix = None
+                combined_pix = None
                 try:
                     base_pix = fitz.Pixmap(doc, xref)
                     mask_pix = fitz.Pixmap(doc, smask_xref)
@@ -218,6 +257,8 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
                     pil_img = Image.frombytes("RGBA", (combined_pix.width, combined_pix.height), combined_pix.samples)
                 except Exception:
                     pil_img = Image.open(io.BytesIO(raw_bytes))
+                finally:
+                    del combined_pix, mask_pix, base_pix
             else:
                 pil_img = Image.open(io.BytesIO(raw_bytes))
 
@@ -246,10 +287,14 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
                         target_h = max(1, int(round(orig_h * scale)))
 
             if target_w != orig_w or target_h != orig_h:
-                pil_img = pil_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                resized = pil_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                pil_img.close()
+                pil_img = resized
 
             if options.grayscale and pil_img.mode not in ("1", "L"):
-                pil_img = pil_img.convert("L")
+                gray = pil_img.convert("L")
+                pil_img.close()
+                pil_img = gray
 
             has_alpha = pil_img.mode in ("RGBA", "LA") or ("transparency" in pil_img.info)
             candidates = []
@@ -259,7 +304,10 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
                 pil_img.save(buf_png, format="PNG", optimize=True)
                 candidates.append(buf_png.getvalue())
             else:
-                im_rgb = pil_img if pil_img.mode in ("L", "RGB") else pil_img.convert("RGB")
+                if pil_img.mode in ("L", "RGB"):
+                    im_rgb = pil_img
+                else:
+                    im_rgb = pil_img.convert("RGB")
                 buf_jpg = io.BytesIO()
                 im_rgb.save(
                     buf_jpg,
@@ -270,9 +318,14 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
                 )
                 candidates.append(buf_jpg.getvalue())
 
-                buf_png = io.BytesIO()
-                pil_img.save(buf_png, format="PNG", optimize=True)
-                candidates.append(buf_png.getvalue())
+                # Skip expensive PNG(optimize=True) on large photo / JPEG xrefs where lossy JPEG dominates
+                is_large_photo = (orig_ext in ("jpeg", "jpg")) or (
+                    (target_w * target_h) > 262144 and im_rgb.mode == "RGB"
+                )
+                if not is_large_photo:
+                    buf_png = io.BytesIO()
+                    pil_img.save(buf_png, format="PNG", optimize=True)
+                    candidates.append(buf_png.getvalue())
 
             if candidates:
                 best_bytes = min(candidates, key=len)
@@ -281,11 +334,26 @@ def _recompress_embedded_images(doc: fitz.Document, options: CompressionOptions)
 
         except Exception as img_exc:
             logging.debug("Could not recompress image xref %s: %s", xref, img_exc)
+        finally:
+            if im_rgb is not None and im_rgb is not pil_img:
+                try:
+                    im_rgb.close()
+                except Exception:
+                    pass
+            if pil_img is not None:
+                try:
+                    pil_img.close()
+                except Exception:
+                    pass
+            processed += 1
+            if processed % 15 == 0:
+                _shrink_mupdf_store_safe()
 
 
 def compress_pdf_bytes(
     pdf_bytes: bytes,
     options: Optional[CompressionOptions] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> CompressionResult:
     if options is None:
         options = get_preset_options(PRESET_BALANCED)
@@ -318,30 +386,49 @@ def compress_pdf_bytes(
         )
 
     try:
+        if cancel_check is not None and cancel_check():
+            return CompressionResult(
+                pdf_bytes=pdf_bytes,
+                original_size=orig_len,
+                compressed_size=orig_len,
+                savings_bytes=0,
+                savings_percent=0.0,
+                achieved_target=False,
+                options_used=options,
+                message="Cancelled",
+            )
         if options.monochrome_bw:
-            compressed_bytes = _compress_monochrome_bw(doc, options)
+            compressed_bytes = _compress_monochrome_bw(doc, options, cancel_check=cancel_check)
         else:
             if options.compress_images:
-                _recompress_embedded_images(doc, options)
-
-            out_c = doc.tobytes(
-                deflate=options.deflate,
-                garbage=options.garbage,
-                clean=True,
-                deflate_images=True,
-                deflate_fonts=True,
-            )
-            out_nc = doc.tobytes(
-                deflate=options.deflate,
-                garbage=options.garbage,
-                clean=False,
-                deflate_images=True,
-                deflate_fonts=True,
-            )
-            compressed_bytes = out_c if len(out_c) < len(out_nc) else out_nc
+                _recompress_embedded_images(doc, options, cancel_check=cancel_check)
+            if cancel_check is not None and cancel_check():
+                compressed_bytes = b""
+            else:
+                # Single serialization pass honoring options.clean (avoids +100% RAM and 2x latency)
+                compressed_bytes = doc.tobytes(
+                    deflate=options.deflate,
+                    garbage=options.garbage,
+                    clean=options.clean,
+                    deflate_images=True,
+                    deflate_fonts=True,
+                )
 
     finally:
         doc.close()
+        _shrink_mupdf_store_safe()
+
+    if not compressed_bytes:
+        return CompressionResult(
+            pdf_bytes=pdf_bytes,
+            original_size=orig_len,
+            compressed_size=orig_len,
+            savings_bytes=0,
+            savings_percent=0.0,
+            achieved_target=False,
+            options_used=options,
+            message="Cancelled",
+        )
 
     comp_len = len(compressed_bytes)
     if comp_len >= orig_len and not options.monochrome_bw:
@@ -386,6 +473,7 @@ def solve_target_size(
         lossless_res.iterations_count = 1
         lossless_res.message = "Target size achieved with lossless optimization."
         return lossless_res
+    del lossless_res
 
     floor_opts = CompressionOptions(target_dpi=72, jpeg_quality=15, compress_images=True)
     floor_res = compress_pdf_bytes(pdf_bytes, options=floor_opts)
@@ -402,13 +490,16 @@ def solve_target_size(
     for candidate_dpi in (300, 150, 72):
         test_opts = CompressionOptions(target_dpi=candidate_dpi, jpeg_quality=25, compress_images=True)
         test_res = compress_pdf_bytes(pdf_bytes, options=test_opts)
-        if test_res.compressed_size <= target_bytes:
+        fits = test_res.compressed_size <= target_bytes
+        del test_res
+        if fits:
             chosen_dpi = candidate_dpi
             break
 
     low_q = 15
     high_q = 92
     best_res: Optional[CompressionResult] = floor_res
+    floor_res = None
     best_opts = floor_opts
     iterations = 0
 
@@ -417,18 +508,20 @@ def solve_target_size(
         mid_q = (low_q + high_q) // 2
         cur_opts = CompressionOptions(target_dpi=chosen_dpi, jpeg_quality=mid_q, compress_images=True)
         cur_res = compress_pdf_bytes(pdf_bytes, options=cur_opts)
+        cur_size = cur_res.compressed_size
 
         if progress_callback:
             try:
-                progress_callback(iterations, max_iterations, cur_res.compressed_size)
+                progress_callback(iterations, max_iterations, cur_size)
             except Exception:
                 pass
 
-        if cur_res.compressed_size <= target_bytes:
+        if cur_size <= target_bytes:
             best_res = cur_res
             best_opts = cur_opts
             low_q = mid_q + 1
         else:
+            del cur_res
             high_q = mid_q - 1
 
     if best_res is not None:
@@ -440,4 +533,13 @@ def solve_target_size(
         )
         return best_res
 
-    return floor_res
+    return CompressionResult(
+        pdf_bytes=pdf_bytes,
+        original_size=orig_len,
+        compressed_size=orig_len,
+        savings_bytes=0,
+        savings_percent=0.0,
+        achieved_target=False,
+        options_used=best_opts,
+        iterations_count=iterations,
+    )

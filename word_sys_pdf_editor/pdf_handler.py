@@ -1936,8 +1936,10 @@ def save_wspdf_vault(doc, save_path: str, password: str) -> Tuple[bool, Optional
     try:
         pdf_bytes = doc.tobytes(garbage=4, deflate=True)
         vault_bytes = encrypt_to_wspdf(pdf_bytes, password)
+        del pdf_bytes
         with open(temp_path, "wb") as f:
             f.write(vault_bytes)
+        del vault_bytes
         os.replace(temp_path, save_path)
         invalidate_worker_doc_handles(doc=doc, filepath=save_path)
         return True, None
@@ -3955,6 +3957,7 @@ def save_document(doc, save_path, incremental=False):
     # unauthenticated (unusable) document ever takes the in-place fallback below.
     work_doc = doc
     copy_doc = None
+    stage_path = f"{temp_path}.stage"
     try:
         # Owner-protected / permission-restricted PDFs that open without a password report
         # is_encrypted=False but still carry an encryption dictionary. Keep it on save instead
@@ -3963,10 +3966,27 @@ def save_document(doc, save_path, incremental=False):
         if not (getattr(doc, 'is_encrypted', False) and not has_custom_encryption):
             try:
                 copy_enc = fitz.PDF_ENCRYPT_KEEP if keep_source_encryption else fitz.PDF_ENCRYPT_NONE
-                copy_doc = fitz.open("pdf", doc.tobytes(encryption=copy_enc))
+                # Stream throw-away staging copy to disk instead of doc.tobytes() to avoid +2x RAM spikes
+                doc.save(
+                    stage_path,
+                    garbage=0,
+                    deflate=False,
+                    clean=False,
+                    incremental=False,
+                    encryption=copy_enc,
+                )
+                copy_doc = fitz.open(stage_path)
+                if getattr(copy_doc, 'is_encrypted', False):
+                    auth_pw = owner_pw or pdf_pw or ""
+                    copy_doc.authenticate(auth_pw)
                 work_doc = copy_doc
             except Exception as copy_err:
                 print(f"Warning: could not snapshot document for safe rewrite: {copy_err}")
+                if copy_doc is not None:
+                    try:
+                        copy_doc.close()
+                    except Exception:
+                        pass
                 copy_doc = None
                 work_doc = doc
 
@@ -3999,6 +4019,11 @@ def save_document(doc, save_path, incremental=False):
         if copy_doc is not None:
             copy_doc.close()
             copy_doc = None
+        if os.path.exists(stage_path):
+            try:
+                os.remove(stage_path)
+            except OSError:
+                pass
 
         os.replace(temp_path, save_path)
         invalidate_worker_doc_handles(doc=doc, filepath=save_path)
@@ -4009,6 +4034,11 @@ def save_document(doc, save_path, incremental=False):
             try:
                 copy_doc.close()
             except Exception:
+                pass
+        if os.path.exists(stage_path):
+            try:
+                os.remove(stage_path)
+            except OSError:
                 pass
         if os.path.exists(temp_path):
             try:
@@ -4188,55 +4218,94 @@ def get_image_rgba_bytes(doc, xref):
             except Exception:
                 pass
 
-        # Fast-path for standard RGB/Grayscale images with no soft mask or alpha channel:
+        # Fast-path for standard RGB/Grayscale images with no soft mask, stencil mask, or alpha channel:
         # return compressed stream bytes directly without decoding a full-resolution fitz.Pixmap
         # (prevents 36–144 MB temporary allocations per 12–48 MP photo during page load).
+        has_mask = False
+        try:
+            mask_val = doc.xref_get_key(xref, "Mask")
+            if mask_val and mask_val[0] not in ("null", ""):
+                has_mask = True
+        except Exception:
+            pass
         cs_name = str(image_data.get("colorspace", "")).upper()
         n_comp = image_data.get("colorspace", 0)
         ext_lower = str(image_data.get("ext", "")).lower()
         is_cmyk = (n_comp == 4) or ("CMYK" in cs_name) or ("DEVICE_CMYK" in cs_name)
-        if not smask_xref and not is_cmyk and ext_lower in ("jpeg", "jpg"):
+        if not smask_xref and not has_mask and not is_cmyk and ext_lower in ("jpeg", "jpg", "png"):
             return image_data["image"]
 
         base_pix = fitz.Pixmap(doc, xref)
+        try:
+            # If soft mask (alpha transparency) is present
+            if smask_xref and smask_xref > 0:
+                mask_pix = None
+                rgba_pix = None
+                try:
+                    mask_pix = fitz.Pixmap(doc, smask_xref)
+                    if base_pix.n != 3:
+                        conv_base = fitz.Pixmap(fitz.csRGB, base_pix)
+                        del base_pix
+                        base_pix = conv_base
+                    if mask_pix.n != 1:
+                        conv_mask = fitz.Pixmap(fitz.csGRAY, mask_pix)
+                        del mask_pix
+                        mask_pix = conv_mask
+                    if base_pix.width == mask_pix.width and base_pix.height == mask_pix.height:
+                        rgba_pix = fitz.Pixmap(base_pix, mask_pix)
+                        del mask_pix
+                        mask_pix = None
+                        out_bytes = rgba_pix.tobytes("png")
+                        del rgba_pix
+                        rgba_pix = None
+                        return out_bytes
+                    else:
+                        from PIL import Image
+                        import io
+                        base_png = base_pix.tobytes("png")
+                        mask_png = mask_pix.tobytes("png")
+                        del mask_pix
+                        mask_pix = None
+                        with Image.open(io.BytesIO(base_png)) as b_raw:
+                            base_img = b_raw.convert("RGB")
+                        with Image.open(io.BytesIO(mask_png)) as m_raw:
+                            mask_img = m_raw.convert("L")
+                        try:
+                            resized_mask = mask_img.resize(base_img.size, Image.Resampling.LANCZOS)
+                            base_img.putalpha(resized_mask)
+                            resized_mask.close()
+                            out_buf = io.BytesIO()
+                            base_img.save(out_buf, format="PNG")
+                            return out_buf.getvalue()
+                        finally:
+                            mask_img.close()
+                            base_img.close()
+                except Exception as mask_err:
+                    print(f"Warning: smask compositing failed for xref {xref}: {mask_err}")
+                finally:
+                    mask_pix = None
+                    rgba_pix = None
 
-        # If soft mask (alpha transparency) is present
-        if smask_xref and smask_xref > 0:
-            try:
-                mask_pix = fitz.Pixmap(doc, smask_xref)
-                if base_pix.n != 3:
-                    base_pix = fitz.Pixmap(fitz.csRGB, base_pix)
-                if mask_pix.n != 1:
-                    mask_pix = fitz.Pixmap(fitz.csGRAY, mask_pix)
-                if base_pix.width == mask_pix.width and base_pix.height == mask_pix.height:
-                    rgba_pix = fitz.Pixmap(base_pix, mask_pix)
-                    return rgba_pix.tobytes("png")
-                else:
-                    from PIL import Image
-                    import io
-                    base_img = Image.open(io.BytesIO(base_pix.tobytes("png"))).convert("RGB")
-                    mask_img = Image.open(io.BytesIO(mask_pix.tobytes("png"))).convert("L")
-                    mask_img = mask_img.resize(base_img.size, Image.Resampling.LANCZOS)
-                    base_img.putalpha(mask_img)
-                    out_buf = io.BytesIO()
-                    base_img.save(out_buf, format="PNG")
-                    return out_buf.getvalue()
-            except Exception as mask_err:
-                print(f"Warning: smask compositing failed for xref {xref}: {mask_err}")
+            # If base pixmap itself has alpha channel
+            if base_pix.alpha:
+                if base_pix.n != 4:
+                    conv_base = fitz.Pixmap(fitz.csRGB, base_pix)
+                    del base_pix
+                    base_pix = conv_base
+                return base_pix.tobytes("png")
 
-        # If base pixmap itself has alpha channel
-        if base_pix.alpha:
-            if base_pix.n != 4:
-                base_pix = fitz.Pixmap(fitz.csRGB, base_pix)
-            return base_pix.tobytes("png")
+            # If CMYK without alpha, convert to standard RGB PNG
+            if base_pix.n >= 4:
+                rgb_pix = fitz.Pixmap(fitz.csRGB, base_pix)
+                try:
+                    return rgb_pix.tobytes("png")
+                finally:
+                    del rgb_pix
 
-        # If CMYK without alpha, convert to standard RGB PNG
-        if base_pix.n >= 4:
-            rgb_pix = fitz.Pixmap(fitz.csRGB, base_pix)
-            return rgb_pix.tobytes("png")
-
-        # Standard image (JPEG, non-transparent PNG, etc.)
-        return image_data["image"]
+            # Standard image (JPEG, non-transparent PNG, etc.)
+            return image_data["image"]
+        finally:
+            base_pix = None
     except Exception as e:
         print(f"Warning: get_image_rgba_bytes failed for xref {xref}: {e}")
         try:
@@ -7220,16 +7289,12 @@ def copy_pages_between_docs(
     temp_source_doc = None
     try:
         if src_doc is dst_doc:
-            # PyMuPDF insert_pdf requires distinct source and target documents
+            # PyMuPDF insert_pdf requires distinct source and target documents;
+            # extract only the requested pages directly into a fresh temp_source_doc
+            # without ever calling src_doc.tobytes().
             temp_source_doc = fitz.open()
             for p in page_list:
-                # Extract single page via a lightweight in-memory stream
-                single_bytes = src_doc.tobytes()
-                mem_src = fitz.open(stream=single_bytes, filetype="pdf")
-                try:
-                    temp_source_doc.insert_pdf(mem_src, from_page=p, to_page=p)
-                finally:
-                    mem_src.close()
+                temp_source_doc.insert_pdf(src_doc, from_page=p, to_page=p)
             effective_src = temp_source_doc
             effective_indices = list(range(num_inserted))
         else:
@@ -8419,6 +8484,34 @@ def restore_embedded_files(doc, snapshot: List[Dict[str, Any]]) -> Tuple[bool, s
         return False, str(exc)
 
 
+def apply_embedded_file_delta(
+    doc,
+    remove_names: List[str],
+    add_entries: List[Dict[str, Any]],
+) -> Tuple[bool, str]:
+    """Apply an attachment delta (removals + additions) without touching unchanged attachments."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, "No active document."
+    try:
+        existing_names = set(doc.embfile_names())
+        for name in remove_names or []:
+            if name in existing_names:
+                doc.embfile_del(name)
+                existing_names.discard(name)
+        for entry in add_entries or []:
+            name = str(entry.get("name") or entry.get("filename") or "attachment")
+            fname = str(entry.get("filename") or name)
+            desc = str(entry.get("description") or "")
+            data = entry.get("data", b"")
+            if name in existing_names:
+                doc.embfile_del(name)
+            doc.embfile_add(name, data, filename=fname, ufilename=fname, desc=desc)
+            existing_names.add(name)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
 def add_embedded_file(
     doc,
     name: str,
@@ -9394,36 +9487,66 @@ def apply_text_watermark(
         return False, 0, str(exc)
 
 
+MAX_WATERMARK_IMAGE_DIMENSION: int = 1600
+
+
 def _prepare_image_watermark_png(
     image_path: str,
     opacity: float = 0.3,
     angle: float = 0.0,
+    max_dimension: int = MAX_WATERMARK_IMAGE_DIMENSION,
 ) -> Tuple[Optional[bytes], int, int, str]:
-    """Load an image via PyMuPDF, apply RGBA alpha opacity & arbitrary Cairo rotation, return PNG bytes."""
+    """Load an image, cap oversized dimensions, apply RGBA opacity & Cairo rotation, return PNG bytes."""
     if not image_path or not os.path.isfile(image_path):
         return None, 0, 0, "Watermark image file not found."
     op = max(0.05, min(1.0, float(opacity)))
     ang = float(angle) % 360.0
+    max_dim = max(64, int(max_dimension or MAX_WATERMARK_IMAGE_DIMENSION))
 
     try:
-        raw_pix = fitz.Pixmap(image_path)
-        if raw_pix.n != 4 or raw_pix.colorspace != fitz.csRGB:
-            rgb_pix = fitz.Pixmap(fitz.csRGB, raw_pix) if raw_pix.colorspace != fitz.csRGB else raw_pix
-            rgba_pix = fitz.Pixmap(rgb_pix, 1) if not rgb_pix.alpha else rgb_pix
-        else:
-            rgba_pix = raw_pix
+        rgba = None
+        w = 0
+        h = 0
+        try:
+            from PIL import Image
+            with Image.open(image_path) as raw_im:
+                im_rgba = raw_im.convert("RGBA")
+            try:
+                ow, oh = im_rgba.size
+                if max(ow, oh) > max_dim and ow > 0 and oh > 0:
+                    scale_f = float(max_dim) / float(max(ow, oh))
+                    nw = max(1, int(round(ow * scale_f)))
+                    nh = max(1, int(round(oh * scale_f)))
+                    resized = im_rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+                    im_rgba.close()
+                    im_rgba = resized
+                w, h = im_rgba.size
+                rgba = np.asarray(im_rgba, dtype=np.uint8).copy()
+            finally:
+                im_rgba.close()
+        except Exception:
+            raw_pix = fitz.Pixmap(image_path)
+            if raw_pix.n != 4 or raw_pix.colorspace != fitz.csRGB:
+                rgb_pix = fitz.Pixmap(fitz.csRGB, raw_pix) if raw_pix.colorspace != fitz.csRGB else raw_pix
+                rgba_pix = fitz.Pixmap(rgb_pix, 1) if not rgb_pix.alpha else rgb_pix
+            else:
+                rgba_pix = raw_pix
+            w, h = int(rgba_pix.width), int(rgba_pix.height)
+            rgba = np.frombuffer(rgba_pix.samples, dtype=np.uint8).reshape((h, w, 4)).copy()
+            del rgba_pix, raw_pix
 
-        w, h = int(rgba_pix.width), int(rgba_pix.height)
-        if w <= 0 or h <= 0:
+        if w <= 0 or h <= 0 or rgba is None:
             return None, 0, 0, "Invalid watermark image dimensions."
 
-        rgba = np.frombuffer(rgba_pix.samples, dtype=np.uint8).reshape((h, w, 4)).copy()
         alpha_f = (rgba[..., 3].astype(np.float32) * op) / 255.0
         rgba[..., 3] = np.clip(np.round(alpha_f * 255.0), 0, 255).astype(np.uint8)
 
         if abs(ang) <= 0.01 or abs(ang - 360.0) <= 0.01:
             out_pix = fitz.Pixmap(fitz.csRGB, w, h, rgba.tobytes(), True)
-            return out_pix.tobytes("png"), w, h, ""
+            try:
+                return out_pix.tobytes("png"), w, h, ""
+            finally:
+                del out_pix
 
         # Premultiply RGBA -> Cairo ARGB32 (little-endian BGRA) and rotate cleanly with bilinear filter
         import sys as _sys
@@ -9442,28 +9565,42 @@ def _prepare_image_watermark_png(
             argb[..., 2] = rgb_pre[..., 1]
             argb[..., 3] = rgb_pre[..., 2]
 
-        src_surf = cairo.ImageSurface.create_for_data(
-            memoryview(argb), cairo.FORMAT_ARGB32, w, h, w * 4
-        )
+        src_surf = None
+        dst_surf = None
+        try:
+            src_surf = cairo.ImageSurface.create_for_data(
+                memoryview(argb), cairo.FORMAT_ARGB32, w, h, w * 4
+            )
 
-        rad = math.radians(ang)
-        cos_a = abs(math.cos(rad))
-        sin_a = abs(math.sin(rad))
-        out_w = max(1, int(math.ceil(w * cos_a + h * sin_a)))
-        out_h = max(1, int(math.ceil(w * sin_a + h * cos_a)))
+            rad = math.radians(ang)
+            cos_a = abs(math.cos(rad))
+            sin_a = abs(math.sin(rad))
+            out_w = max(1, int(math.ceil(w * cos_a + h * sin_a)))
+            out_h = max(1, int(math.ceil(w * sin_a + h * cos_a)))
 
-        dst_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, out_w, out_h)
-        ctx = cairo.Context(dst_surf)
-        ctx.translate(out_w / 2.0, out_h / 2.0)
-        ctx.rotate(-rad)
-        ctx.translate(-w / 2.0, -h / 2.0)
-        ctx.set_source_surface(src_surf, 0.0, 0.0)
-        ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
-        ctx.paint()
+            dst_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, out_w, out_h)
+            ctx = cairo.Context(dst_surf)
+            ctx.translate(out_w / 2.0, out_h / 2.0)
+            ctx.rotate(-rad)
+            ctx.translate(-w / 2.0, -h / 2.0)
+            ctx.set_source_surface(src_surf, 0.0, 0.0)
+            ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+            ctx.paint()
 
-        buf = io.BytesIO()
-        dst_surf.write_to_png(buf)
-        return buf.getvalue(), out_w, out_h, ""
+            buf = io.BytesIO()
+            dst_surf.write_to_png(buf)
+            return buf.getvalue(), out_w, out_h, ""
+        finally:
+            if dst_surf is not None:
+                try:
+                    dst_surf.finish()
+                except Exception:
+                    pass
+            if src_surf is not None:
+                try:
+                    src_surf.finish()
+                except Exception:
+                    pass
     except Exception as exc:
         return None, 0, 0, str(exc)
 
@@ -9478,7 +9615,7 @@ def apply_image_watermark(
     angle: float = 0.0,
     overlay: bool = True,
 ) -> Tuple[bool, int, str]:
-    """Stamp a scaled, rotated, semi-transparent image watermark across `page_indices`."""
+    """Stamp a scaled, rotated, semi-transparent image watermark across `page_indices` reusing one XObject xref."""
     if not doc or getattr(doc, "is_closed", False):
         return False, 0, "No active document."
     valid = sorted(set(int(p) for p in (page_indices or []) if 0 <= int(p) < doc.page_count))
@@ -9497,6 +9634,7 @@ def apply_image_watermark(
     aspect = float(img_w) / float(max(1, img_h))
 
     try:
+        shared_xref = 0
         for p_idx in valid:
             page = doc.load_page(p_idx)
             rect = page.rect
@@ -9511,7 +9649,12 @@ def apply_image_watermark(
             cx = rect.x0 + rect.width / 2.0
             cy = rect.y0 + rect.height / 2.0
             target = fitz.Rect(cx - box_w / 2.0, cy - box_h / 2.0, cx + box_w / 2.0, cy + box_h / 2.0)
-            page.insert_image(target, stream=png_bytes, keep_proportion=True, overlay=bool(overlay))
+            if shared_xref > 0:
+                page.insert_image(target, xref=shared_xref, keep_proportion=True, overlay=bool(overlay))
+            else:
+                inserted_xref = page.insert_image(target, stream=png_bytes, keep_proportion=True, overlay=bool(overlay))
+                if isinstance(inserted_xref, int) and inserted_xref > 0:
+                    shared_xref = inserted_xref
 
         try:
             doc._is_modified = True

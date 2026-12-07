@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import io
 import math
 import os
@@ -63,8 +64,9 @@ class CompressionCompareDialog(Adw.Window):
         self.compressed_doc: Optional[fitz.Document] = None
         self.compressed_result: Optional[CompressionResult] = None
         self._calc_token = 0
+        self._recomp_debounce_id: Optional[int] = None
         self._closed = False
-        self._pixbuf_cache: Dict[Tuple, GdkPixbuf.Pixbuf] = {}
+        self._pixbuf_cache: "collections.OrderedDict[Tuple, GdkPixbuf.Pixbuf]" = collections.OrderedDict()
 
         self._build_ui()
         self._setup_key_controller()
@@ -73,7 +75,7 @@ class CompressionCompareDialog(Adw.Window):
         self.stack.set_visible_child_name("side")
         self._update_views()
         self.connect("map", lambda w: GLib.idle_add(self._fit_to_window))
-        self._trigger_recompression()
+        self._trigger_recompression(immediate=True)
 
     def _build_ui(self):
         root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -451,37 +453,59 @@ class CompressionCompareDialog(Adw.Window):
         self.zoom_label.set_text(f"{int(round(self.zoom_level * 100))}%")
         self._update_views()
 
-    def _trigger_recompression(self):
+    RECOMP_DEBOUNCE_MS: int = 250
+    MAX_PIXBUF_CACHE_ENTRIES: int = 8
+
+    def _trigger_recompression(self, immediate: bool = False):
+        if self._closed:
+            return
         self._calc_token += 1
         cur_token = self._calc_token
+
+        if self._recomp_debounce_id is not None:
+            try:
+                GLib.source_remove(self._recomp_debounce_id)
+            except Exception:
+                pass
+            self._recomp_debounce_id = None
 
         self.stats_spinner.set_visible(True)
         self.stats_spinner.start()
         self.stats_label.set_text(_("compress_calculating"))
 
-        opts = get_preset_options(self.active_preset)
-        if self.active_preset != PRESET_MAX_BW:
-            opts.grayscale = self.grayscale_enabled
+        def _launch_worker() -> bool:
+            self._recomp_debounce_id = None
+            if self._closed or cur_token != self._calc_token:
+                return False
+            opts = get_preset_options(self.active_preset)
+            if self.active_preset != PRESET_MAX_BW:
+                opts.grayscale = self.grayscale_enabled
+            pdf_snapshot = self.pdf_bytes
+            thread = threading.Thread(
+                target=self._worker_compress,
+                args=(cur_token, opts, pdf_snapshot),
+                daemon=True,
+            )
+            thread.start()
+            return False
 
-        pdf_snapshot = self.pdf_bytes
-        thread = threading.Thread(
-            target=self._worker_compress,
-            args=(cur_token, opts, pdf_snapshot),
-            daemon=True,
-        )
-        thread.start()
+        if immediate:
+            _launch_worker()
+        else:
+            self._recomp_debounce_id = GLib.timeout_add(self.RECOMP_DEBOUNCE_MS, _launch_worker)
 
     def _worker_compress(self, token: int, opts: CompressionOptions, pdf_bytes: bytes = b""):
         src_bytes = pdf_bytes if pdf_bytes else self.pdf_bytes
-        if not src_bytes or self._closed:
+        if not src_bytes or self._closed or token != self._calc_token:
             return
+        cancel_fn = lambda: self._closed or token != self._calc_token
         try:
-            res = compress_pdf_bytes(src_bytes, options=opts)
-            if self._closed:
+            res = compress_pdf_bytes(src_bytes, options=opts, cancel_check=cancel_fn)
+            if self._closed or token != self._calc_token:
                 return
             c_doc = fitz.open(stream=res.pdf_bytes, filetype="pdf")
         except Exception as exc:
-            if self._closed:
+            if self._closed or token != self._calc_token:
                 return
             res = CompressionResult(
                 pdf_bytes=src_bytes,
@@ -493,7 +517,7 @@ class CompressionCompareDialog(Adw.Window):
             )
             c_doc = fitz.open(stream=src_bytes, filetype="pdf")
 
-        if self._closed:
+        if self._closed or token != self._calc_token:
             try:
                 c_doc.close()
             except Exception:
@@ -537,27 +561,34 @@ class CompressionCompareDialog(Adw.Window):
         return False
 
     def _render_page_pixbuf(self, doc: fitz.Document, page_idx: int) -> Optional[GdkPixbuf.Pixbuf]:
-        if not doc or page_idx >= len(doc):
+        if not doc or getattr(doc, "is_closed", False) or page_idx >= len(doc):
             return None
 
         cache_key = (id(doc), page_idx, int(round(self.zoom_level * 100)))
         if cache_key in self._pixbuf_cache:
+            self._pixbuf_cache.move_to_end(cache_key)
             return self._pixbuf_cache[cache_key]
 
         try:
             page = doc[page_idx]
             mat = fitz.Matrix(self.zoom_level, self.zoom_level)
             pix = page.get_pixmap(matrix=mat, alpha=False)
-            pb = GdkPixbuf.Pixbuf.new_from_data(
-                pix.samples,
+            raw_bytes = GLib.Bytes.new(bytes(pix.samples_mv))
+            w, h, stride = pix.width, pix.height, pix.stride
+            del pix
+            pb = GdkPixbuf.Pixbuf.new_from_bytes(
+                raw_bytes,
                 GdkPixbuf.Colorspace.RGB,
                 False,
                 8,
-                pix.width,
-                pix.height,
-                pix.stride,
+                w,
+                h,
+                stride,
             )
             self._pixbuf_cache[cache_key] = pb
+            self._pixbuf_cache.move_to_end(cache_key)
+            while len(self._pixbuf_cache) > self.MAX_PIXBUF_CACHE_ENTRIES:
+                self._pixbuf_cache.popitem(last=False)
             return pb
         except Exception:
             return None
@@ -730,6 +761,12 @@ class CompressionCompareDialog(Adw.Window):
             return
         self._closed = True
         self._calc_token += 1
+        if self._recomp_debounce_id is not None:
+            try:
+                GLib.source_remove(self._recomp_debounce_id)
+            except Exception:
+                pass
+            self._recomp_debounce_id = None
         if self.compressed_doc is not None:
             try:
                 if not getattr(self.compressed_doc, "is_closed", False):

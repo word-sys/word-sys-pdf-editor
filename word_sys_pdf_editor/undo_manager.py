@@ -1,7 +1,11 @@
+import atexit
 import copy
 import collections
+import os
 import re
 import math
+import tempfile
+import threading
 from typing import Any, Optional, List, Dict, Tuple, Union
 try:
     import pymupdf as fitz
@@ -17,6 +21,134 @@ from .models import (
     SHARED_STATE_KEYS, snapshot_object_state,
 )
 from .i18n import _
+
+
+SNAPSHOT_SPILL_THRESHOLD_BYTES: int = 16 * 1024 * 1024  # 16 MiB
+_ACTIVE_SPILL_PATHS: set = set()
+_SPILL_PATHS_LOCK = threading.Lock()
+
+
+def _cleanup_all_spill_files() -> None:
+    with _SPILL_PATHS_LOCK:
+        paths = list(_ACTIVE_SPILL_PATHS)
+        _ACTIVE_SPILL_PATHS.clear()
+    for p in paths:
+        try:
+            if os.path.exists(p):
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_all_spill_files)
+
+
+class _SnapshotSpillBuffer:
+    """Stores undo PDF snapshots in RAM up to `threshold`, spilling larger payloads to a private temp file."""
+
+    def __init__(self, data: Optional[bytes], threshold: Optional[int] = None):
+        self._data: Optional[bytes] = None
+        self._path: Optional[str] = None
+        self._size: int = 0
+        if not data:
+            return
+        limit = SNAPSHOT_SPILL_THRESHOLD_BYTES if threshold is None else max(0, int(threshold))
+        self._size = len(data)
+        if self._size > limit:
+            fd = -1
+            tmp_path = None
+            try:
+                fd, tmp_path = tempfile.mkstemp(prefix="wordsys_undo_", suffix=".bin")
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
+                with os.fdopen(fd, "wb") as fh:
+                    fd = -1
+                    fh.write(data)
+                self._path = tmp_path
+                with _SPILL_PATHS_LOCK:
+                    _ACTIVE_SPILL_PATHS.add(tmp_path)
+                return
+            except Exception:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+        self._data = bytes(data)
+
+    @property
+    def is_spilled(self) -> bool:
+        return self._path is not None
+
+    @property
+    def total_bytes(self) -> int:
+        return self._size
+
+    def ram_bytes(self) -> int:
+        return len(self._data) if self._data is not None else 0
+
+    def read(self) -> Optional[bytes]:
+        if self._data is not None:
+            return self._data
+        if self._path and os.path.isfile(self._path):
+            try:
+                with open(self._path, "rb") as fh:
+                    return fh.read()
+            except OSError:
+                return None
+        return None
+
+    def cleanup(self) -> None:
+        self._data = None
+        self._size = 0
+        path = self._path
+        self._path = None
+        if path:
+            with _SPILL_PATHS_LOCK:
+                _ACTIVE_SPILL_PATHS.discard(path)
+            try:
+                if os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                pass
+
+    def __bool__(self) -> bool:
+        return self._size > 0
+
+    def __del__(self):
+        try:
+            self.cleanup()
+        except Exception:
+            pass
+
+
+def _estimate_bytes_in_mapping(mapping: Any, seen_ids: Optional[set] = None) -> int:
+    """Estimate bytes held by binary payloads in a property dict or object."""
+    if mapping is None:
+        return 0
+    if seen_ids is None:
+        seen_ids = set()
+    total = 0
+    if isinstance(mapping, dict):
+        for k in ("image_bytes", "raw_image_bytes", "data"):
+            val = mapping.get(k)
+            if isinstance(val, (bytes, bytearray, memoryview)) and id(val) not in seen_ids:
+                seen_ids.add(id(val))
+                total += len(val)
+    else:
+        for attr in ("image_bytes", "raw_image_bytes"):
+            val = getattr(mapping, attr, None)
+            if isinstance(val, (bytes, bytearray, memoryview)) and id(val) not in seen_ids:
+                seen_ids.add(id(val))
+                total += len(val)
+    return total
 
 def _perform_ghost_erasure(window, target_object, page_num, properties_to_clear=None, session=None):
     """Redact original object strictly from snapshot without affecting any other objects."""
@@ -342,22 +474,105 @@ class Command:
         """Redo the command by executing it again."""
         self.execute()
 
+    def estimated_bytes(self) -> int:
+        """Estimate resident RAM bytes retained by this command for UndoManager budgeting."""
+        return 2048
+
+    def cleanup(self) -> None:
+        """Release any external resources (e.g. spilled snapshot temp files) held by this command."""
+        return None
+
     def _erase_ghost_if_needed(self, target_object, page_num, properties_to_clear=None):
         """Redact original object from snapshot if edited/moved."""
         _perform_ghost_erasure(self.window, target_object, page_num, properties_to_clear=properties_to_clear, session=self._get_target_session())
 
 class UndoManager:
-    """Manager class that stores bounded undo and redo action stacks."""
-    def __init__(self, window, max_depth: int = 50):
-        """Initialise undo and redo stacks with bounded capacity."""
+    """Manager class that stores count- and byte-bounded undo and redo action stacks."""
+
+    DEFAULT_MAX_MEMORY_NORMAL: int = 256 * 1024 * 1024  # 256 MiB
+    DEFAULT_MAX_MEMORY_ECO: int = 96 * 1024 * 1024      # 96 MiB
+    MIN_RETAINED_COMMANDS: int = 2
+
+    def __init__(
+        self,
+        window,
+        max_depth: int = 50,
+        max_memory_bytes: Optional[int] = None,
+        min_retained_commands: int = MIN_RETAINED_COMMANDS,
+    ):
+        """Initialise undo and redo stacks with bounded count and byte-budget capacities."""
         self.window = window
-        self.max_depth = max_depth
-        self.undo_stack = collections.deque(maxlen=max_depth)
-        self.redo_stack = collections.deque(maxlen=max_depth)
+        self.max_depth = max(1, int(max_depth))
+        if max_memory_bytes is None:
+            is_eco = bool(getattr(window, "is_eco_mode", False))
+            self.max_memory_bytes = (
+                self.DEFAULT_MAX_MEMORY_ECO if is_eco else self.DEFAULT_MAX_MEMORY_NORMAL
+            )
+        else:
+            self.max_memory_bytes = max(0, int(max_memory_bytes))
+        self.min_retained_commands = max(1, int(min_retained_commands))
+        self.undo_stack = collections.deque(maxlen=self.max_depth)
+        self.redo_stack = collections.deque(maxlen=self.max_depth)
         self._update_ui_callback = self.window._update_undo_redo_buttons
 
+    @staticmethod
+    def _cleanup_command(cmd) -> None:
+        if cmd is not None and hasattr(cmd, "cleanup"):
+            try:
+                cmd.cleanup()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _command_bytes(cmd) -> int:
+        if cmd is None:
+            return 0
+        fn = getattr(cmd, "estimated_bytes", None)
+        if callable(fn):
+            try:
+                return max(0, int(fn()))
+            except Exception:
+                return 2048
+        return 2048
+
+    def total_memory_bytes(self) -> int:
+        """Return estimated total resident RAM bytes across undo and redo stacks."""
+        return sum(self._command_bytes(c) for c in self.undo_stack) + sum(
+            self._command_bytes(c) for c in self.redo_stack
+        )
+
+    def configure_for_eco_mode(self, enabled: bool) -> int:
+        """Adjust byte budget for Eco Mode and immediately trim oldest history if needed."""
+        self.max_memory_bytes = (
+            self.DEFAULT_MAX_MEMORY_ECO if enabled else self.DEFAULT_MAX_MEMORY_NORMAL
+        )
+        return self._enforce_memory_budget()
+
+    def _enforce_memory_budget(self) -> int:
+        """Evict oldest redo then oldest undo commands until within `max_memory_bytes`.
+
+        Always preserves at least `min_retained_commands` recent undo entries so undo
+        never becomes unexpectedly empty after a large operation.
+        """
+        budget = self.max_memory_bytes
+        if budget <= 0:
+            return 0
+        evicted = 0
+        total = self.total_memory_bytes()
+        while total > budget and len(self.redo_stack) > 0:
+            old_cmd = self.redo_stack.popleft()
+            total -= self._command_bytes(old_cmd)
+            self._cleanup_command(old_cmd)
+            evicted += 1
+        while total > budget and len(self.undo_stack) > self.min_retained_commands:
+            old_cmd = self.undo_stack.popleft()
+            total -= self._command_bytes(old_cmd)
+            self._cleanup_command(old_cmd)
+            evicted += 1
+        return evicted
+
     def add_command(self, command):
-        """Add a command to the undo stack and clear redo stack."""
+        """Add a command to the undo stack, clear redo stack, and enforce count + byte budgets."""
         if self.undo_stack and isinstance(command, EditObjectCommand):
             prev = self.undo_stack[-1]
             if isinstance(prev, EditObjectCommand) and prev.target_object is command.target_object:
@@ -377,8 +592,13 @@ class UndoManager:
                         command.old_properties['char_boxes'] = prev.new_properties['char_boxes']
                         if shared_New:
                             command.new_properties['char_boxes'] = command.old_properties['char_boxes']
+        if self.undo_stack.maxlen and len(self.undo_stack) >= self.undo_stack.maxlen:
+            dropped = self.undo_stack.popleft()
+            self._cleanup_command(dropped)
         self.undo_stack.append(command)
-        self.redo_stack.clear()
+        while self.redo_stack:
+            self._cleanup_command(self.redo_stack.pop())
+        self._enforce_memory_budget()
         try:
             target_page = self._get_command_page(command)
             if target_page is not None:
@@ -460,9 +680,11 @@ class UndoManager:
         self.window.pdf_view.queue_draw()
 
     def clear(self):
-        """Clear all undo and redo history."""
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        """Clear all undo and redo history and clean up any spilled snapshot files."""
+        while self.undo_stack:
+            self._cleanup_command(self.undo_stack.pop())
+        while self.redo_stack:
+            self._cleanup_command(self.redo_stack.pop())
         cb = getattr(self, "_update_ui_callback", None)
         if callable(cb):
             try:
@@ -472,8 +694,10 @@ class UndoManager:
 
     def dispose(self):
         """Clear history and release window/callback references on tab teardown."""
-        self.undo_stack.clear()
-        self.redo_stack.clear()
+        while self.undo_stack:
+            self._cleanup_command(self.undo_stack.pop())
+        while self.redo_stack:
+            self._cleanup_command(self.redo_stack.pop())
         self._update_ui_callback = None
         self.window = None
 
@@ -659,6 +883,14 @@ class EditObjectCommand(Command):
                 self.window.status_label.set_text(_("reverted"))
                 self.window.pdf_view.queue_draw()
 
+    def estimated_bytes(self) -> int:
+        seen: set = set()
+        return (
+            4096
+            + _estimate_bytes_in_mapping(self.old_properties, seen)
+            + _estimate_bytes_in_mapping(self.new_properties, seen)
+        )
+
 class AddObjectCommand(Command):
     """Command for newly added canvas objects."""
     def __init__(self, window, new_object):
@@ -770,6 +1002,9 @@ class AddObjectCommand(Command):
             self.window.pdf_view.queue_draw()
         elif doc is not None and page_num is not None:
             pdf_handler.invalidate_page_cache(doc, page_num)
+
+    def estimated_bytes(self) -> int:
+        return 4096 + _estimate_bytes_in_mapping(self.new_object)
 
 
 class ReorderObjectCommand(Command):
@@ -999,6 +1234,9 @@ class DeleteObjectCommand(Command):
         elif doc is not None and page_num is not None:
             pdf_handler.invalidate_page_cache(doc, page_num)
 
+    def estimated_bytes(self) -> int:
+        return 4096 + _estimate_bytes_in_mapping(self.target_object)
+
 class CompositeCommand(Command):
     """Composite command executing multiple atomic actions in a single undo step."""
     def __init__(self, window, commands):
@@ -1014,6 +1252,20 @@ class CompositeCommand(Command):
         """Undo the command."""
         for command in reversed(self.commands):
             command.undo()
+
+    def estimated_bytes(self) -> int:
+        return 1024 + sum(
+            c.estimated_bytes() if hasattr(c, "estimated_bytes") else 2048
+            for c in (self.commands or [])
+        )
+
+    def cleanup(self) -> None:
+        for command in (self.commands or []):
+            if hasattr(command, "cleanup"):
+                try:
+                    command.cleanup()
+                except Exception:
+                    pass
 
 class RotatePageCommand(Command):
     """Command to rotate a page 90 degrees clockwise or counterclockwise with undo/redo."""
@@ -1248,6 +1500,15 @@ class ReplaceImageCommand(Command):
             from .ui_components import show_error_dialog
             show_error_dialog(self.window, _("err_during_op", err))
             return False
+
+    def estimated_bytes(self) -> int:
+        seen: set = set()
+        total = 4096
+        for payload in (self.old_image_bytes, self.old_raw_bytes, self.new_raw_bytes, self.new_image_bytes):
+            if isinstance(payload, (bytes, bytearray, memoryview)) and id(payload) not in seen:
+                seen.add(id(payload))
+                total += len(payload)
+        return total
 
 
 class EditFormFieldCommand(Command):
@@ -1808,9 +2069,11 @@ class FlattenCommand(Command):
         self.page_indices = list(page_indices)
         self.include_forms = include_forms
 
-        # Snapshot full state before flattening
+        # Snapshot full state before flattening (spilling >16 MiB payloads to a private temp file)
         doc = self._get_doc()
-        self.pre_pdf_bytes = doc.tobytes() if doc else None
+        raw_pre_pdf = doc.tobytes() if doc else None
+        self._pre_pdf_buffer = _SnapshotSpillBuffer(raw_pre_pdf)
+        del raw_pre_pdf
         self.pre_editable_strokes = copy.deepcopy(self._get_collection('editable_strokes'))
         self.pre_editable_shapes = copy.deepcopy(self._get_collection('editable_shapes'))
         self.pre_measurement_objects = copy.deepcopy(self._get_collection('measurement_objects'))
@@ -1819,6 +2082,25 @@ class FlattenCommand(Command):
         self.pre_form_fields = copy.deepcopy(self._get_collection('form_fields'))
         sess = self._get_target_session()
         self.pre_document_modified = getattr(sess, 'document_modified', getattr(self.window, 'document_modified', False))
+
+    @property
+    def pre_pdf_bytes(self) -> Optional[bytes]:
+        return self._pre_pdf_buffer.read()
+
+    @pre_pdf_bytes.setter
+    def pre_pdf_bytes(self, value: Optional[bytes]) -> None:
+        if getattr(self, "_pre_pdf_buffer", None) is not None:
+            self._pre_pdf_buffer.cleanup()
+        self._pre_pdf_buffer = _SnapshotSpillBuffer(value)
+
+    def estimated_bytes(self) -> int:
+        seen: set = set()
+        img_bytes = sum(_estimate_bytes_in_mapping(img, seen) for img in (self.pre_editable_images or []))
+        return 4096 + self._pre_pdf_buffer.ram_bytes() + img_bytes
+
+    def cleanup(self) -> None:
+        if getattr(self, "_pre_pdf_buffer", None) is not None:
+            self._pre_pdf_buffer.cleanup()
 
     def execute(self):
         """Execute flattening on targeted pages."""
@@ -1895,8 +2177,10 @@ class FlattenCommand(Command):
     def undo(self):
         """Revert flattening by restoring exact pre-flatten document state and objects."""
         doc = self._get_doc()
-        if self.pre_pdf_bytes and doc:
-            restore_doc = fitz.open(stream=self.pre_pdf_bytes, filetype="pdf")
+        pre_bytes = self._pre_pdf_buffer.read()
+        if pre_bytes and doc:
+            restore_doc = fitz.open(stream=pre_bytes, filetype="pdf")
+            del pre_bytes
             try:
                 for i in range(doc.page_count - 1, -1, -1):
                     doc.delete_page(i)
@@ -1998,6 +2282,14 @@ class EmbedOCRTextCommand(Command):
         self.pre_document_modified = getattr(
             sess, 'is_modified', getattr(self.window, 'document_modified', False)
         )
+
+    def estimated_bytes(self) -> int:
+        snap_bytes = sum(
+            len(v) for v in (self.pre_snapshots or {}).values()
+            if isinstance(v, (bytes, bytearray, memoryview))
+        )
+        words_est = sum(len(w) * 96 for w in (self.ocr_words_by_page or {}).values())
+        return 4096 + snap_bytes + words_est
 
     def _invalidate_objects_cache(self, pages: List[int]):
         sess = self._get_target_session()
@@ -2243,17 +2535,12 @@ class InsertCopiedPagesCommand(Command):
         elif src_doc is not None and page_list:
             temp_doc = fitz.open()
             try:
-                src_bytes = src_doc.tobytes()
-                mem_src = fitz.open(stream=src_bytes, filetype="pdf")
-                try:
-                    for p in page_list:
-                        if 0 <= p < len(mem_src):
-                            temp_doc.insert_pdf(mem_src, from_page=p, to_page=p)
-                            self.copied_snapshots.append(
-                                pdf_handler._page_snapshots.get((id(src_doc), p))
-                            )
-                finally:
-                    mem_src.close()
+                for p in page_list:
+                    if 0 <= p < len(src_doc):
+                        temp_doc.insert_pdf(src_doc, from_page=p, to_page=p)
+                        self.copied_snapshots.append(
+                            pdf_handler._page_snapshots.get((id(src_doc), p))
+                        )
                 self.copied_pdf_bytes = temp_doc.tobytes() if len(temp_doc) > 0 else None
             finally:
                 temp_doc.close()
@@ -2284,6 +2571,15 @@ class InsertCopiedPagesCommand(Command):
         self.pre_document_modified: bool = bool(
             getattr(sess, "is_modified", getattr(self.window, "document_modified", False))
         )
+
+    def estimated_bytes(self) -> int:
+        total = 4096
+        if isinstance(self.copied_pdf_bytes, (bytes, bytearray, memoryview)):
+            total += len(self.copied_pdf_bytes)
+        for snap in (self.copied_snapshots or []):
+            if isinstance(snap, (bytes, bytearray, memoryview)):
+                total += len(snap)
+        return total
 
     @staticmethod
     def _stash_session_current_page(target: Any) -> None:
@@ -2834,28 +3130,67 @@ class EditMetadataCommand(Command):
 
 
 class EditAttachmentsCommand(Command):
-    """Undoable command snapshotting before/after embedded file attachments in a PDF document."""
+    """Undoable command storing only added/removed/modified attachment deltas."""
+
+    @staticmethod
+    def _entry_key(entry: Dict[str, Any]) -> str:
+        return str(entry.get("name") or entry.get("filename") or "attachment")
+
+    @staticmethod
+    def _entry_signature(entry: Dict[str, Any]) -> Tuple[str, str, bytes]:
+        name = str(entry.get("name") or entry.get("filename") or "attachment")
+        fname = str(entry.get("filename") or name)
+        desc = str(entry.get("description") or "")
+        data = entry.get("data", b"")
+        return (fname, desc, bytes(data) if not isinstance(data, bytes) else data)
 
     def __init__(
         self,
         window,
-        old_snapshot: List[Dict[str, Any]],
-        new_snapshot: List[Dict[str, Any]],
+        old_snapshot: Optional[List[Dict[str, Any]]] = None,
+        new_snapshot: Optional[List[Dict[str, Any]]] = None,
         description: Optional[str] = None,
         session=None,
+        *,
+        added_entries: Optional[List[Dict[str, Any]]] = None,
+        removed_entries: Optional[List[Dict[str, Any]]] = None,
     ):
         super().__init__(window)
         if session is not None:
             self.session = session
         sess = self._get_target_session()
-        self.old_snapshot: List[Dict[str, Any]] = [dict(e) for e in (old_snapshot or [])]
-        self.new_snapshot: List[Dict[str, Any]] = [dict(e) for e in (new_snapshot or [])]
+
+        if added_entries is not None or removed_entries is not None:
+            self.added_entries: List[Dict[str, Any]] = [dict(e) for e in (added_entries or [])]
+            self.removed_entries: List[Dict[str, Any]] = [dict(e) for e in (removed_entries or [])]
+        else:
+            old_map = {self._entry_key(e): dict(e) for e in (old_snapshot or [])}
+            new_map = {self._entry_key(e): dict(e) for e in (new_snapshot or [])}
+            self.removed_entries = []
+            self.added_entries = []
+            for name, old_e in old_map.items():
+                if name not in new_map:
+                    self.removed_entries.append(old_e)
+                elif self._entry_signature(old_e) != self._entry_signature(new_map[name]):
+                    self.removed_entries.append(old_e)
+                    self.added_entries.append(new_map[name])
+            for name, new_e in new_map.items():
+                if name not in old_map:
+                    self.added_entries.append(new_e)
+
         self.description: str = description or "Edit Embedded Attachments"
         self.pre_document_modified: bool = (
             bool(getattr(sess, "is_modified", False))
             if sess is not None
             else bool(getattr(window, "document_modified", False))
         )
+
+    def estimated_bytes(self) -> int:
+        seen: set = set()
+        total = 2048
+        for entry in self.added_entries + self.removed_entries:
+            total += _estimate_bytes_in_mapping(entry, seen)
+        return total
 
     def _refresh_after_attachments(self, doc_modified: bool) -> None:
         doc = self._get_doc()
@@ -2887,7 +3222,8 @@ class EditAttachmentsCommand(Command):
         doc = self._get_doc()
         if doc is None or getattr(doc, "is_closed", False):
             return False
-        ok, _err = pdf_handler.restore_embedded_files(doc, self.new_snapshot)
+        remove_names = [self._entry_key(e) for e in self.removed_entries]
+        ok, _err = pdf_handler.apply_embedded_file_delta(doc, remove_names, self.added_entries)
         if not ok:
             return False
         self._refresh_after_attachments(doc_modified=True)
@@ -2897,7 +3233,8 @@ class EditAttachmentsCommand(Command):
         doc = self._get_doc()
         if doc is None or getattr(doc, "is_closed", False):
             return False
-        ok, _err = pdf_handler.restore_embedded_files(doc, self.old_snapshot)
+        remove_names = [self._entry_key(e) for e in self.added_entries]
+        ok, _err = pdf_handler.apply_embedded_file_delta(doc, remove_names, self.removed_entries)
         if not ok:
             return False
         self._refresh_after_attachments(doc_modified=self.pre_document_modified)
@@ -2910,7 +3247,8 @@ class EditAttachmentsCommand(Command):
 class BatchStampOverlayCommand(Command):
     """Undoable command for batch watermarks, headers/footers, page numbers, and Bates numbering.
 
-    Snapshots only the affected pages before mutation so large documents stay memory-efficient.
+    Snapshots only the affected pages before mutation and spills large snapshots (>16 MiB)
+    to a private temporary file so repeated batch overlays do not exhaust RAM.
     """
 
     def __init__(
@@ -2940,16 +3278,35 @@ class BatchStampOverlayCommand(Command):
         self.description: str = description or "Apply Batch Overlay"
         self.affected_count: int = 0
         self.last_error: str = ""
-        self.pre_pages_bytes: Optional[bytes] = (
+        raw_pre_pages = (
             pdf_handler.snapshot_pdf_pages(doc, self.page_indices)
             if (doc is not None and self.page_indices)
             else None
         )
+        self._pre_pages_buffer = _SnapshotSpillBuffer(raw_pre_pages)
+        del raw_pre_pages
         self.pre_document_modified: bool = (
             bool(getattr(sess, "is_modified", False))
             if sess is not None
             else bool(getattr(window, "document_modified", False))
         )
+
+    @property
+    def pre_pages_bytes(self) -> Optional[bytes]:
+        return self._pre_pages_buffer.read()
+
+    @pre_pages_bytes.setter
+    def pre_pages_bytes(self, value: Optional[bytes]) -> None:
+        if getattr(self, "_pre_pages_buffer", None) is not None:
+            self._pre_pages_buffer.cleanup()
+        self._pre_pages_buffer = _SnapshotSpillBuffer(value)
+
+    def estimated_bytes(self) -> int:
+        return 4096 + self._pre_pages_buffer.ram_bytes()
+
+    def cleanup(self) -> None:
+        if getattr(self, "_pre_pages_buffer", None) is not None:
+            self._pre_pages_buffer.cleanup()
 
     def _refresh_after_stamp(self, doc_modified: bool) -> None:
         doc = self._get_doc()
@@ -3003,6 +3360,12 @@ class BatchStampOverlayCommand(Command):
                 except Exception:
                     pass
 
+        sec_vp = getattr(self.window, "secondary_pdf_viewport", None)
+        if sec_vp is not None and getattr(self.window, "split_view_enabled", False):
+            try:
+                sec_vp.queue_redraw()
+            except Exception:
+                pass
         split_panel = getattr(self.window, "split_view_panel", None)
         if split_panel is not None and getattr(split_panel, "is_active", False):
             try:
@@ -3082,9 +3445,11 @@ class BatchStampOverlayCommand(Command):
 
     def undo(self) -> bool:
         doc = self._get_doc()
-        if doc is None or getattr(doc, "is_closed", False) or not self.pre_pages_bytes:
+        pre_bytes = self._pre_pages_buffer.read()
+        if doc is None or getattr(doc, "is_closed", False) or not pre_bytes:
             return False
-        ok = pdf_handler.restore_pdf_pages(doc, self.page_indices, self.pre_pages_bytes)
+        ok = pdf_handler.restore_pdf_pages(doc, self.page_indices, pre_bytes)
+        del pre_bytes
         if not ok:
             return False
         self._refresh_after_stamp(doc_modified=self.pre_document_modified)

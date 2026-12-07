@@ -41,6 +41,7 @@ class CompressionDialog(Adw.Window):
 
         self.compressed_result: Optional[CompressionResult] = None
         self._calc_token = 0
+        self._recalc_debounce_id: Optional[int] = None
         self._pending_save = False
         self._closed = False
 
@@ -53,7 +54,7 @@ class CompressionDialog(Adw.Window):
         self._build_ui()
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._on_destroy_cleanup)
-        self._trigger_recalculation()
+        self._trigger_recalculation(immediate=True)
 
     def close(self) -> None:
         self._cleanup()
@@ -75,6 +76,12 @@ class CompressionDialog(Adw.Window):
             return
         self._closed = True
         self._calc_token += 1
+        if self._recalc_debounce_id is not None:
+            try:
+                GLib.source_remove(self._recalc_debounce_id)
+            except Exception:
+                pass
+            self._recalc_debounce_id = None
         self.pdf_bytes = b""
         self.compressed_result = None
         self.parent_window = None
@@ -221,15 +228,15 @@ class CompressionDialog(Adw.Window):
         self.grayscale_row.set_activatable_widget(self.grayscale_switch)
         options_group.add(self.grayscale_row)
 
+        # Default selection: Balanced (set before connecting toggled signals to avoid duplicate startup thread)
+        self.radio_bal.set_active(True)
+
         # Connect Radio Toggles
         self.radio_bal.connect("toggled", self._on_preset_toggled)
         self.radio_max.connect("toggled", self._on_preset_toggled)
         self.radio_max_bw.connect("toggled", self._on_preset_toggled)
         self.radio_high.connect("toggled", self._on_preset_toggled)
         self.radio_lossless.connect("toggled", self._on_preset_toggled)
-
-        # Default selection: Balanced
-        self.radio_bal.set_active(True)
 
     def _get_active_preset(self) -> str:
         if self.radio_max_bw.get_active():
@@ -250,9 +257,20 @@ class CompressionDialog(Adw.Window):
         self.grayscale_switch.set_sensitive(not is_bw)
         self._trigger_recalculation()
 
-    def _trigger_recalculation(self):
+    RECALC_DEBOUNCE_MS: int = 250
+
+    def _trigger_recalculation(self, immediate: bool = False):
+        if self._closed:
+            return
         self._calc_token += 1
         current_token = self._calc_token
+
+        if self._recalc_debounce_id is not None:
+            try:
+                GLib.source_remove(self._recalc_debounce_id)
+            except Exception:
+                pass
+            self._recalc_debounce_id = None
 
         self.spinner.start()
         self.spinner.set_visible(True)
@@ -260,25 +278,35 @@ class CompressionDialog(Adw.Window):
         self.status_row.set_subtitle(_("compress_calculating"))
         self.size_badge.set_text("")
 
-        preset = self._get_active_preset()
-        grayscale = self.grayscale_switch.get_active() if hasattr(self, 'grayscale_switch') else False
+        def _launch_worker() -> bool:
+            self._recalc_debounce_id = None
+            if self._closed or current_token != self._calc_token:
+                return False
+            preset = self._get_active_preset()
+            grayscale = self.grayscale_switch.get_active() if hasattr(self, 'grayscale_switch') else False
+            pdf_snapshot = self.pdf_bytes
+            thread = threading.Thread(
+                target=self._worker_calculate,
+                args=(current_token, preset, grayscale, pdf_snapshot),
+                daemon=True,
+            )
+            thread.start()
+            return False
 
-        pdf_snapshot = self.pdf_bytes
-        thread = threading.Thread(
-            target=self._worker_calculate,
-            args=(current_token, preset, grayscale, pdf_snapshot),
-            daemon=True,
-        )
-        thread.start()
+        if immediate:
+            _launch_worker()
+        else:
+            self._recalc_debounce_id = GLib.timeout_add(self.RECALC_DEBOUNCE_MS, _launch_worker)
 
     def _worker_calculate(self, token: int, preset: str, grayscale: bool, pdf_bytes: bytes = b""):
         src_bytes = pdf_bytes if pdf_bytes else self.pdf_bytes
-        if not src_bytes or self._closed:
+        if not src_bytes or self._closed or token != self._calc_token:
             return
+        cancel_fn = lambda: self._closed or token != self._calc_token
         try:
             opts = get_preset_options(preset)
             opts.grayscale = grayscale
-            res = compress_pdf_bytes(src_bytes, options=opts)
+            res = compress_pdf_bytes(src_bytes, options=opts, cancel_check=cancel_fn)
         except Exception as exc:
             res = CompressionResult(
                 pdf_bytes=src_bytes,
@@ -290,7 +318,7 @@ class CompressionDialog(Adw.Window):
                 message=str(exc),
             )
 
-        if not self._closed:
+        if not self._closed and token == self._calc_token:
             GLib.idle_add(self._on_calculation_finished, token, res)
 
     def _on_calculation_finished(self, token: int, res: CompressionResult):

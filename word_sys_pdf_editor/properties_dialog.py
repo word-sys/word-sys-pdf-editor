@@ -426,17 +426,28 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         except Exception:
             return False
 
-        old_snap = pdf_handler.snapshot_embedded_files(self.doc)
         fname = os.path.basename(filepath)
-        ok, _actual_name, _err = pdf_handler.add_embedded_file(
-            self.doc, fname, payload, filename=fname, desc=description
+        existing_names = set(self.doc.embfile_names())
+        final_name = fname
+        if final_name in existing_names:
+            stem, ext = os.path.splitext(fname)
+            counter = 2
+            while f"{stem}_{counter}{ext}" in existing_names:
+                counter += 1
+            final_name = f"{stem}_{counter}{ext}"
+
+        entry = {
+            "name": final_name,
+            "filename": fname,
+            "description": str(description or ""),
+            "data": payload,
+        }
+        cmd = EditAttachmentsCommand(
+            self.editor_window,
+            added_entries=[entry],
+            removed_entries=[],
+            description=f"Attach {fname}",
         )
-        if not ok:
-            return False
-        new_snap = pdf_handler.snapshot_embedded_files(self.doc)
-        # Restore old snapshot momentarily and commit cleanly through Undoable command
-        pdf_handler.restore_embedded_files(self.doc, old_snap)
-        cmd = EditAttachmentsCommand(self.editor_window, old_snap, new_snap, description=f"Attach {fname}")
         if cmd.execute():
             undo_mgr = getattr(self.editor_window, "undo_manager", None)
             if undo_mgr is not None:
@@ -463,11 +474,27 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             return False
         if not self.doc or getattr(self.doc, "is_closed", False):
             return False
-        old_snap = pdf_handler.snapshot_embedded_files(self.doc)
-        new_snap = [entry for entry in old_snap if entry.get("name") != name]
-        if len(new_snap) == len(old_snap):
+        if name not in set(self.doc.embfile_names()):
             return False
-        cmd = EditAttachmentsCommand(self.editor_window, old_snap, new_snap, description=f"Remove {name}")
+        ok, data, _err = pdf_handler.extract_embedded_file(self.doc, name)
+        if not ok:
+            return False
+        try:
+            info = self.doc.embfile_info(name) or {}
+        except Exception:
+            info = {}
+        removed_entry = {
+            "name": name,
+            "filename": str(info.get("filename") or name),
+            "description": str(info.get("desc") or ""),
+            "data": data,
+        }
+        cmd = EditAttachmentsCommand(
+            self.editor_window,
+            added_entries=[],
+            removed_entries=[removed_entry],
+            description=f"Remove {name}",
+        )
         if cmd.execute():
             undo_mgr = getattr(self.editor_window, "undo_manager", None)
             if undo_mgr is not None:

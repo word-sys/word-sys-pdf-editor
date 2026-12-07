@@ -7499,6 +7499,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cache = getattr(sess, 'page_objects_cache', None)
             if cache is not None and hasattr(cache, 'configure_for_eco_mode'):
                 cache.configure_for_eco_mode(self.is_eco_mode)
+            undo_mgr = getattr(sess, 'undo_manager', None)
+            if undo_mgr is not None and hasattr(undo_mgr, 'configure_for_eco_mode'):
+                undo_mgr.configure_for_eco_mode(self.is_eco_mode)
             if hasattr(self, '_trim_session_thumbnails'):
                 self._trim_session_thumbnails(sess)
             if self.is_eco_mode:
@@ -14096,14 +14099,33 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._compress_dialog.present()
             return
 
-        try:
-            pdf_bytes = self.doc.tobytes()
-        except Exception:
-            if self.current_file_path and os.path.exists(self.current_file_path):
+        sess = getattr(self, "_active_session", None)
+        is_mod = bool(
+            getattr(self, "document_modified", False)
+            or (sess is not None and getattr(sess, "is_modified", False))
+            or getattr(self.doc, "_is_modified", False)
+        )
+        is_vault = bool(
+            (sess is not None and getattr(sess, "is_vault", False))
+            or getattr(self.doc, "_is_vault", False)
+            or (self.current_file_path and str(self.current_file_path).lower().endswith(".wspdf"))
+        )
+        pdf_bytes = None
+        if not is_mod and not is_vault and self.current_file_path and os.path.isfile(self.current_file_path):
+            try:
                 with open(self.current_file_path, "rb") as f:
                     pdf_bytes = f.read()
-            else:
-                return
+            except Exception:
+                pdf_bytes = None
+        if not pdf_bytes:
+            try:
+                pdf_bytes = self.doc.tobytes()
+            except Exception:
+                if self.current_file_path and os.path.exists(self.current_file_path):
+                    with open(self.current_file_path, "rb") as f:
+                        pdf_bytes = f.read()
+                else:
+                    return
 
         def _on_saved(saved_path: str):
             self._compress_dialog = None
