@@ -8,10 +8,28 @@ case "$1" in
     configure)
         echo "word-sys-pdf-editor: Setting up Python virtual environment..."
 
-        python3 -m venv --system-site-packages "${VENV_DIR}"
+        # Don't mess with system python
+        /usr/bin/python3 -Im venv "${VENV_DIR}"
+        python="${VENV_DIR}/bin/python3"
+        site_packages=$("$python" -Ic 'import sysconfig; print(sysconfig.get_path("purelib"))')
+
+        # Use system packages
+        for binding in gi cairo; do
+            ln -sfnT "/usr/lib/python3/dist-packages/$binding" "$site_packages/$binding"
+        done
+        "$python" -IB - <<'PY'
+import cairo
+import gi
+
+gi.require_foreign("cairo")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk, Adw
+PY
 
         echo "word-sys-pdf-editor: Installing PyMuPDF, numpy, anyconvert, OCR, and security dependencies..."
-        "${VENV_DIR}/bin/pip" install --upgrade --quiet --prefer-binary "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" "Pillow>=9.0.0" certifi
+        "$python" -Im pip install --quiet --prefer-binary "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" "Pillow>=9.0.0" certifi
+        "$python" -Im pip check
 
         echo "word-sys-pdf-editor: Setup complete."
         ;;
