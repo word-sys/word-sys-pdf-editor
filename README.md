@@ -144,6 +144,19 @@ This method is the easiest installation path for Debian, Ubuntu, and Pardus dist
     ```
 5.  Once installation is complete, you can launch word-sys's PDF Editor from your application menu.
 
+#### 2.1. Build `.deb` package yourself
+
+```sh
+sudo apt install build-essential debhelper
+
+build_dir=$(mktemp -d)
+mkdir "$build_dir/src"
+git archive HEAD | tar -x -C "$build_dir/src"
+
+(cd "$build_dir/src" && dpkg-buildpackage -b -us -uc)
+ls -lh "$build_dir"/*.deb
+```
+
 ---
 
 ### 3. AppImage and Binary Release
