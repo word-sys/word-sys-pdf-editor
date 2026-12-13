@@ -16,6 +16,9 @@ _NAME_TO_CODE = {
     "STRINGS_ES": "es",
     "STRINGS_IT": "it",
     "STRINGS_RU": "ru",
+    "STRINGS_JA": "ja",
+    "STRINGS_ZH": "zh",
+    "STRINGS_KO": "ko",
 }
 
 _CACHE: Dict[str, Dict[str, Any]] = {}

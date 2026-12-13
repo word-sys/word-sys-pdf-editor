@@ -16,6 +16,9 @@ SUPPORTED_LANGUAGES = [
     ("es", "Español"),
     ("it", "Italiano"),
     ("ru", "Русский"),
+    ("ja", "日本語"),
+    ("zh", "简体中文"),
+    ("ko", "한국어"),
 ]
 
 _UNLOADED = object()

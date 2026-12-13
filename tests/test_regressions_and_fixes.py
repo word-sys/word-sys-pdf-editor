@@ -2662,8 +2662,8 @@ class TestPreferencesWindowGeneralAndWorkflow:
         prefs = PreferencesWindow(editor_window=mock_win, settings_manager=mgr)
         try:
             # Verify Page 1 controls
-            assert len(prefs._lang_codes) == 7
-            assert set(prefs._lang_codes) == {"en", "tr", "de", "fr", "es", "it", "ru"}
+            assert len(prefs._lang_codes) == 10
+            assert set(prefs._lang_codes) == {"en", "tr", "de", "fr", "es", "it", "ru", "ja", "zh", "ko"}
 
             prefs.continuous_scroll_switch.set_active(False)
             assert mgr.get("continuous_scroll") is False
@@ -4893,7 +4893,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
 
         with patch("word_sys_pdf_editor.i18n._save_settings"):
             try:
-                for lang_code in ("en", "de", "fr", "tr", "es", "it", "ru"):
+                for lang_code in ("en", "de", "fr", "tr", "es", "it", "ru", "ja", "zh", "ko"):
                     set_language(lang_code, restart=False)
                     cfg_path = tmp_path / f"settings_{lang_code}.json"
                     mgr = SettingsManager(config_file=cfg_path)

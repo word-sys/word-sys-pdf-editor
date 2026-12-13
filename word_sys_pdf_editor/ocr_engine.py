@@ -23,6 +23,10 @@ SUPPORTED_LANGUAGES = {
     "spa": {"name": "Spanish", "native": "Español", "size_mb": 1.2},
     "ita": {"name": "Italian", "native": "Italiano", "size_mb": 1.6},
     "rus": {"name": "Russian", "native": "Русский", "size_mb": 3.5},
+    "jpn": {"name": "Japanese", "native": "日本語", "size_mb": 2.5},
+    "chi_sim": {"name": "Chinese (Simplified)", "native": "简体中文", "size_mb": 2.4},
+    "chi_tra": {"name": "Chinese (Traditional)", "native": "繁體中文", "size_mb": 2.3},
+    "kor": {"name": "Korean", "native": "한국어", "size_mb": 1.7},
 }
 
 DEFAULT_TESSDATA_REPO_URL = (

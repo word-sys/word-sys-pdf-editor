@@ -452,9 +452,15 @@ class TestOcrOptimizationAndLazyLocales(unittest.TestCase):
         # Locale JSON package supports legacy STRINGS_<LANG> attribute lookups lazily
         fr_table = locales.STRINGS_FR
         self.assertIn("sig_hw_unlock", fr_table)
+        self.assertIn("sig_hw_unlock", locales.STRINGS_JA)
+        self.assertIn("sig_hw_unlock", locales.STRINGS_ZH)
+        self.assertIn("sig_hw_unlock", locales.STRINGS_KO)
         self.assertIn("properties_loading", i18n._STRINGS["de"])
         self.assertIn("compare_working", i18n._STRINGS["es"])
         self.assertIn("ocr_scanning_pages", i18n._STRINGS["ru"])
+        self.assertIn("ocr_scanning_pages", i18n._STRINGS["ja"])
+        self.assertIn("ocr_scanning_pages", i18n._STRINGS["zh"])
+        self.assertIn("ocr_scanning_pages", i18n._STRINGS["ko"])
 
         hardware.detect_hardware_spec.cache_clear()
         spec1 = hardware.detect_hardware_spec()

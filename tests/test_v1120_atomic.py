@@ -224,14 +224,14 @@ class TestDeleteConfirmationSuppression(unittest.TestCase):
 
 class TestLanguageSupport(unittest.TestCase):
     def test_supported_languages_list(self):
-        """Test that get_supported_languages returns 7 defined languages."""
+        """Test that get_supported_languages returns all defined languages."""
         from word_sys_pdf_editor.i18n import get_supported_languages
         langs = get_supported_languages()
         codes = [code for code, _ in langs]
-        self.assertEqual(codes, ["en", "tr", "fr", "de", "es", "it", "ru"])
+        self.assertEqual(codes, ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"])
 
     def test_all_locales_present_and_complete(self):
-        """Test that all 7 locales have complete dictionary translations matching en keys."""
+        """Test that all locales have complete dictionary translations matching en keys."""
         from word_sys_pdf_editor.i18n import _STRINGS, _
         import word_sys_pdf_editor.i18n as i18n_mod
         
@@ -239,7 +239,7 @@ class TestLanguageSupport(unittest.TestCase):
         orig_lang = i18n_mod._active_lang
 
         try:
-            for lang in ["en", "tr", "fr", "de", "es", "it", "ru"]:
+            for lang in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
                 self.assertIn(lang, _STRINGS)
                 table = _STRINGS[lang]
                 missing = en_keys - set(table.keys())

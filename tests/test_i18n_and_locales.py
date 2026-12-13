@@ -14,7 +14,7 @@ from word_sys_pdf_editor.i18n import _STRINGS, get_supported_languages
 class TestI18n(unittest.TestCase):
     def test_all_7_languages_supported(self):
         langs = dict(get_supported_languages())
-        expected = ["en", "tr", "fr", "de", "es", "it", "ru"]
+        expected = ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]
         for code in expected:
             self.assertIn(code, langs)
             self.assertIn(code, _STRINGS)
@@ -26,7 +26,7 @@ class TestI18n(unittest.TestCase):
             "tool_select", "tool_add_text", "tool_add_image", "tool_drag",
             "btn_guide", "add_page_tip", "color_tip", "bold_tip", "italic_tip",
         ]
-        for code in ["en", "tr", "fr", "de", "es", "it", "ru"]:
+        for code in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
             d = _STRINGS[code]
             for key in core_keys:
                 self.assertIn(key, d, f"Key '{key}' missing from language '{code}'")
@@ -43,7 +43,7 @@ class TestI18n(unittest.TestCase):
             "merge_page_count", "merge_remove_page_tip", "merge_move_up_tip",
             "merge_move_down_tip",
         ]
-        for code in ["en", "tr", "fr", "de", "es", "it", "ru"]:
+        for code in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
             d = _STRINGS[code]
             for key in merge_keys:
                 self.assertIn(key, d, f"Merge key '{key}' missing from language '{code}'")
@@ -878,6 +878,9 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertEqual(_normalize_lang_code("es_ES"), "es")
         self.assertEqual(_normalize_lang_code("it_IT.UTF-8"), "it")
         self.assertEqual(_normalize_lang_code("ru_RU.CP1251"), "ru")
+        self.assertEqual(_normalize_lang_code("ja_JP.UTF-8"), "ja")
+        self.assertEqual(_normalize_lang_code("zh_CN.UTF-8"), "zh")
+        self.assertEqual(_normalize_lang_code("ko_KR.UTF-8"), "ko")
         self.assertEqual(_normalize_lang_code("en_US.UTF-8"), "en")
         self.assertIsNone(_normalize_lang_code("C"))
         self.assertIsNone(_normalize_lang_code("POSIX"))
@@ -897,6 +900,15 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         with patch("gi.repository.GLib.get_language_names", return_value=["ru_RU.UTF-8", "ru"]):
             self.assertEqual(_detect_system_language(), "ru")
 
+        with patch("gi.repository.GLib.get_language_names", return_value=["ja_JP.UTF-8", "ja"]):
+            self.assertEqual(_detect_system_language(), "ja")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["zh_CN.UTF-8", "zh"]):
+            self.assertEqual(_detect_system_language(), "zh")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["ko_KR.UTF-8", "ko"]):
+            self.assertEqual(_detect_system_language(), "ko")
+
     def test_detect_system_language_env_vars(self):
         with patch("gi.repository.GLib.get_language_names", side_effect=Exception("No GLib")):
             with patch.dict(os.environ, {"LC_ALL": "es_ES.UTF-8", "LANG": "C"}, clear=False):
@@ -909,7 +921,7 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
                 self.assertEqual(_detect_system_language(), "de")
 
     def test_detect_system_language_unsupported_fallback(self):
-        with patch("gi.repository.GLib.get_language_names", return_value=["ja_JP.UTF-8", "ja", "C"]):
+        with patch("gi.repository.GLib.get_language_names", return_value=["sv_SE.UTF-8", "sv", "C"]):
             with patch.dict(os.environ, {"LC_ALL": "C", "LANG": "C", "LANGUAGE": ""}, clear=False):
                 self.assertEqual(_detect_system_language(), "en")
 
@@ -975,7 +987,7 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertIsNotNone(view.lang_menu_btn)
         self.assertIsNotNone(view._lang_dropdown)
         self.assertTrue(view.lang_menu_btn.has_css_class("pill"))
-        self.assertEqual(len(view._languages), 7)
+        self.assertEqual(len(view._languages), 10)
 
         # Update display
         view.update_language_display("tr")
@@ -983,6 +995,15 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
 
         view.update_language_display("de")
         self.assertEqual(view.lang_btn_label.get_text(), "Deutsch")
+
+        view.update_language_display("ja")
+        self.assertEqual(view.lang_btn_label.get_text(), "日本語")
+
+        view.update_language_display("zh")
+        self.assertEqual(view.lang_btn_label.get_text(), "简体中文")
+
+        view.update_language_display("ko")
+        self.assertEqual(view.lang_btn_label.get_text(), "한국어")
 
         view.update_language_display("en")
         self.assertEqual(view.lang_btn_label.get_text(), "English")
@@ -1147,7 +1168,7 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
         en_keys = set(en.keys())
         self.assertGreater(len(en_keys), 1100)
 
-        for lang_code in ("tr", "fr", "de", "es", "it", "ru"):
+        for lang_code in ("tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
             table = i18n._STRINGS[lang_code]
             missing = sorted(en_keys - set(table.keys()))
             self.assertEqual(missing, [], f"Missing keys in '{lang_code}': {missing[:10]}")
@@ -1178,7 +1199,7 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
                     if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                         used_keys.add(node.args[0].value)
 
-        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru"):
+        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
             missing = sorted(used_keys - set(i18n._STRINGS[lang_code].keys()))
             self.assertEqual(missing, [], f"Code uses undefined keys in '{lang_code}': {missing}")
 
@@ -1250,7 +1271,7 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
             "compare_export_report",
         )
 
-        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru"):
+        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
             table = i18n._STRINGS[lang_code]
             extra = sorted(set(table.keys()) - en_keys)
             missing = sorted(en_keys - set(table.keys()))

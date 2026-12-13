@@ -30,7 +30,11 @@ Suggests: opensc,
           tesseract-ocr-fra,
           tesseract-ocr-spa,
           tesseract-ocr-ita,
-          tesseract-ocr-rus
+          tesseract-ocr-rus,
+          tesseract-ocr-jpn,
+          tesseract-ocr-chi-sim,
+          tesseract-ocr-chi-tra,
+          tesseract-ocr-kor
 Description: word-sys PDF Editor - Modern GTK4/Libadwaita PDF Editor
  word-sys PDF Editor allows users to open PDF files, view pages with
  hardware-accelerated continuous scrolling, edit existing text blocks,

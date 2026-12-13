@@ -524,6 +524,10 @@ def test_available_languages_discovery():
     assert "spa" in langs
     assert "ita" in langs
     assert "rus" in langs
+    assert "jpn" in langs
+    assert "chi_sim" in langs
+    assert "chi_tra" in langs
+    assert "kor" in langs
 
     assert langs["eng"]["is_installed"] is True
     assert langs["eng"]["source"] in ("system", "user", "bundle")
@@ -2011,6 +2015,10 @@ def test_debian_and_appimage_packaging_ocr_and_runtime_configuration(tmp_path, m
         "tesseract-ocr-spa",
         "tesseract-ocr-ita",
         "tesseract-ocr-rus",
+        "tesseract-ocr-jpn",
+        "tesseract-ocr-chi-sim",
+        "tesseract-ocr-chi-tra",
+        "tesseract-ocr-kor",
     ):
         assert lang_pkg in control_text
 
