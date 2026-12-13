@@ -11,7 +11,6 @@ from gi.repository import Gtk, Gio, GLib, Adw
 
 from .constants import APP_VERSION
 from .synctex_engine import parse_synctex_forward_arg
-from .window import PdfEditorWindow
 
 
 CLI_HELP_TEXT = (
@@ -116,6 +115,7 @@ class PdfEditorApplication(Adw.Application):
     def do_activate(self):
         """Activate the main application window."""
         if not self.window:
+            from .window import PdfEditorWindow
             self.window = PdfEditorWindow(application=self)
         self.window.present()
 

@@ -1298,9 +1298,6 @@ class TargetDocumentPanel(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_vexpand(True)
-        v_adj = self.scroll.get_vadjustment()
-        if v_adj is not None:
-            v_adj.connect("value-changed", self._on_scroll_changed)
 
         scroll_drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
         scroll_drop.connect("drop", lambda _t, val, _x, _y: self.handle_drop(val, target_index=None))

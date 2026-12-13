@@ -1,12 +1,14 @@
 """Hardware auto-detection and adaptive system resource profiling."""
 
+from functools import lru_cache
 import os
 from typing import Dict, Any, Optional
 from .i18n import get_setting, set_setting
 
 
-def detect_hardware_spec() -> Dict[str, Any]:
-    """Detect system RAM and CPU core count, classifying low-spec vs high-performance hardware."""
+@lru_cache(maxsize=1)
+def _detect_hardware_spec_cached() -> Dict[str, Any]:
+    """Internal cached system hardware spec probe."""
     total_ram_bytes = 0
     cpu_cores = os.cpu_count() or 1
 
@@ -49,6 +51,14 @@ def detect_hardware_spec() -> Dict[str, Any]:
         "cpu_cores": cpu_cores,
         "is_low_spec_hardware": is_low_spec,
     }
+
+
+def detect_hardware_spec() -> Dict[str, Any]:
+    """Detect system RAM and CPU core count, classifying low-spec vs high-performance hardware."""
+    return dict(_detect_hardware_spec_cached())
+
+
+detect_hardware_spec.cache_clear = _detect_hardware_spec_cached.cache_clear
 
 
 def is_eco_mode_enabled() -> bool:

@@ -669,51 +669,47 @@ class SettingsManager:
 
         return default
 
-    def set(self, key: str, value: Any, notify: bool = True) -> Any:
-        """Validate, persist, and broadcast a setting update."""
-        store = self._get_backing_store()
+    def _apply_setting_in_memory(
+        self,
+        store: Dict[str, Any],
+        key: str,
+        value: Any,
+    ) -> Tuple[Any, List[Tuple[str, Any]]]:
+        """Validate `key` and update `store` in memory without flushing to disk."""
         validated = validate_setting_value(key, value)
+        notifications: List[Tuple[str, Any]] = []
 
         if key in ("confirm_delete", "confirm_delete_objects"):
             store["confirm_delete"] = validated
             store["confirm_delete_objects"] = validated
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("confirm_delete", validated)
-                if key != "confirm_delete":
-                    self._notify_listeners("confirm_delete_objects", validated)
-            return validated
+            notifications.append(("confirm_delete", validated))
+            if key != "confirm_delete":
+                notifications.append(("confirm_delete_objects", validated))
+            return validated, notifications
 
         if key == "continuous_scroll":
             store["continuous_scroll"] = validated
             store["view_mode"] = "continuous" if validated else "single"
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("continuous_scroll", validated)
-            return validated
+            notifications.append(("continuous_scroll", validated))
+            return validated, notifications
 
         if key == "is_eco_mode":
             store["is_eco_mode"] = validated
             store["eco_mode"] = validated
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("is_eco_mode", validated)
-            return validated
+            notifications.append(("is_eco_mode", validated))
+            return validated, notifications
 
         if key == "hamburger_menu_preset":
             store["hamburger_menu_preset"] = validated
             if validated in HAMBURGER_MENU_PRESETS:
                 preset_items = copy.deepcopy(HAMBURGER_MENU_PRESETS[validated])
                 store["hamburger_visible_items"] = preset_items
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("hamburger_menu_preset", validated)
-                if validated in HAMBURGER_MENU_PRESETS:
-                    self._notify_listeners(
-                        "hamburger_visible_items",
-                        copy.deepcopy(store["hamburger_visible_items"]),
-                    )
-            return validated
+            notifications.append(("hamburger_menu_preset", validated))
+            if validated in HAMBURGER_MENU_PRESETS:
+                notifications.append(
+                    ("hamburger_visible_items", copy.deepcopy(store["hamburger_visible_items"]))
+                )
+            return validated, notifications
 
         if key == "hamburger_visible_items":
             store["hamburger_visible_items"] = copy.deepcopy(validated)
@@ -723,44 +719,59 @@ class SettingsManager:
                     matched_preset = preset_name
                     break
             store["hamburger_menu_preset"] = matched_preset
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("hamburger_visible_items", copy.deepcopy(validated))
-                self._notify_listeners("hamburger_menu_preset", matched_preset)
-            return validated
+            notifications.append(("hamburger_visible_items", copy.deepcopy(validated)))
+            notifications.append(("hamburger_menu_preset", matched_preset))
+            return validated, notifications
 
         if key == "synctex_editor_preset":
             store["synctex_editor_preset"] = validated
             if validated in SYNCTEX_EDITOR_PRESETS:
-                cmd = SYNCTEX_EDITOR_PRESETS[validated]
-                store["synctex_editor_command"] = cmd
-            self._save_backing_store()
-            if notify:
-                self._notify_listeners("synctex_editor_preset", validated)
-                if validated in SYNCTEX_EDITOR_PRESETS:
-                    self._notify_listeners("synctex_editor_command", store["synctex_editor_command"])
-            return validated
+                store["synctex_editor_command"] = SYNCTEX_EDITOR_PRESETS[validated]
+            notifications.append(("synctex_editor_preset", validated))
+            if validated in SYNCTEX_EDITOR_PRESETS:
+                notifications.append(("synctex_editor_command", store["synctex_editor_command"]))
+            return validated, notifications
 
         store[key] = copy.deepcopy(validated)
+        notifications.append((key, copy.deepcopy(validated)))
+        return validated, notifications
+
+    def set(self, key: str, value: Any, notify: bool = True) -> Any:
+        """Validate, persist, and broadcast a setting update."""
+        store = self._get_backing_store()
+        validated, notifications = self._apply_setting_in_memory(store, key, value)
         self._save_backing_store()
         if notify:
-            self._notify_listeners(key, copy.deepcopy(validated))
+            for n_key, n_val in notifications:
+                self._notify_listeners(n_key, n_val)
         return validated
 
     def update(self, mapping: Dict[str, Any], notify: bool = True) -> None:
-        """Batch-update multiple settings atomically."""
-        if not isinstance(mapping, dict):
+        """Batch-update multiple settings atomically with a single disk flush."""
+        if not isinstance(mapping, dict) or not mapping:
             return
+        store = self._get_backing_store()
+        all_notifications: List[Tuple[str, Any]] = []
         for k, v in mapping.items():
-            self.set(k, v, notify=notify)
+            _val, pending = self._apply_setting_in_memory(store, k, v)
+            all_notifications.extend(pending)
+        self._save_backing_store()
+        if notify:
+            for n_key, n_val in all_notifications:
+                self._notify_listeners(n_key, n_val)
 
     def apply_toolbar_preset(self, preset_name: str, notify: bool = True) -> bool:
         """Apply one of the named toolbar layout presets ('default', 'essential', 'annotation', 'forms_signing')."""
         if preset_name not in TOOLBAR_LAYOUT_PRESETS:
             return False
         preset = TOOLBAR_LAYOUT_PRESETS[preset_name]
-        self.set("toolbar_tools_order", list(preset["order"]), notify=notify)
-        self.set("toolbar_visible_tools", dict(preset["visible"]), notify=notify)
+        self.update(
+            {
+                "toolbar_tools_order": list(preset["order"]),
+                "toolbar_visible_tools": dict(preset["visible"]),
+            },
+            notify=notify,
+        )
         return True
 
     def reset_toolbar_to_default(self, notify: bool = True) -> None:

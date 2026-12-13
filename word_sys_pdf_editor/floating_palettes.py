@@ -520,14 +520,13 @@ class PaletteDockManager:
         def_w, def_h = spec.default_size if spec is not None else FLOATING_PALETTE_DEFAULT_SIZES.get(panel_id, (240, 320))
         return {"floating": False, "width": def_w, "height": def_h}
 
-    def _save_palette_state(
+    def _merge_palette_state_entry(
         self,
+        all_states: Dict[str, Any],
         panel_id: str,
         floating: Optional[bool] = None,
         size: Optional[Tuple[int, int]] = None,
     ) -> None:
-        mgr = self._get_settings_manager()
-        all_states = validate_floating_palettes(mgr.get("floating_palettes", {}))
         entry = all_states.get(panel_id)
         if entry is None:
             spec = self._panels.get(panel_id)
@@ -539,6 +538,16 @@ class PaletteDockManager:
             entry["width"] = max(FLOATING_PALETTE_MIN_WIDTH, min(FLOATING_PALETTE_MAX_WIDTH, int(size[0])))
             entry["height"] = max(FLOATING_PALETTE_MIN_HEIGHT, min(FLOATING_PALETTE_MAX_HEIGHT, int(size[1])))
         all_states[panel_id] = entry
+
+    def _save_palette_state(
+        self,
+        panel_id: str,
+        floating: Optional[bool] = None,
+        size: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        mgr = self._get_settings_manager()
+        all_states = validate_floating_palettes(mgr.get("floating_palettes", {}))
+        self._merge_palette_state_entry(all_states, panel_id, floating=floating, size=size)
         mgr.set("floating_palettes", all_states)
 
     def _on_palette_size_changed(self, panel_id: str, width: int, height: int) -> None:
@@ -654,13 +663,30 @@ class PaletteDockManager:
         return win is not None
 
     def redock_all(self, persist: bool = True) -> int:
-        """Re-dock every currently floating palette back into the main window."""
-        floating_ids = list(self._floating_windows.keys())
-        count = 0
-        for pid in floating_ids:
-            if self.redock_panel(pid, persist=persist):
-                count += 1
-        return count
+        """Re-dock every currently floating palette back into the main window with a single settings write."""
+        floating_items = list(self._floating_windows.items())
+        if not floating_items:
+            return 0
+        sizes: Dict[str, Tuple[int, int]] = {}
+        for pid, win in floating_items:
+            try:
+                sizes[pid] = win.get_current_size()
+            except Exception:
+                sizes[pid] = (FLOATING_PALETTE_MIN_WIDTH, FLOATING_PALETTE_MIN_HEIGHT)
+
+        redocked_ids: List[str] = []
+        for pid, _win in floating_items:
+            if self.redock_panel(pid, persist=False):
+                redocked_ids.append(pid)
+
+        if persist and redocked_ids:
+            mgr = self._get_settings_manager()
+            all_states = validate_floating_palettes(mgr.get("floating_palettes", {}))
+            for pid in redocked_ids:
+                self._merge_palette_state_entry(all_states, pid, floating=False, size=sizes.get(pid))
+            mgr.set("floating_palettes", all_states)
+
+        return len(redocked_ids)
 
     def restore_persisted_state(self, present: bool = True) -> List[str]:
         """Detach any registered panels whose persisted `SettingsManager` state is floating."""

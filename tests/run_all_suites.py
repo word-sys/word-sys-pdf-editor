@@ -87,6 +87,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_repaint_lut_filters_and_print.py",
         "test_rasterizer_pool_open_and_split_view.py",
         "test_sidebar_extraction_font_and_forms_perf.py",
+        "test_dialogs_ocr_and_startup_perf.py",
     ],
     "benchmarks": [
         "test_performance_benchmarks.py",

@@ -1,6 +1,7 @@
 import gi
-import random
 import os
+import random
+import threading
 from pathlib import Path
 
 gi.require_version('Gtk', '4.0')
@@ -190,11 +191,15 @@ class WelcomeView(Adw.Bin):
 
         if len(valid_files) != len(recent_files):
             set_setting("recent_opened_files", valid_files)
-            try:
-                from .pdf_handler import get_disk_thumbnail_cache
-                get_disk_thumbnail_cache().prune_orphaned_thumbnails()
-            except Exception:
-                pass
+
+            def _prune_bg():
+                try:
+                    from .pdf_handler import get_disk_thumbnail_cache
+                    get_disk_thumbnail_cache().prune_orphaned_thumbnails()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_prune_bg, daemon=True).start()
 
         displayed_count = 0
         for file_path_str in valid_files[:15]:

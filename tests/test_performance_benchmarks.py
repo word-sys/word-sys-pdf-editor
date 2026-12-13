@@ -762,5 +762,127 @@ class TestLargeScannedOcrPdfBenchmarks(unittest.TestCase):
         self.assertEqual(pdf_handler.get_worker_doc_pool().active_handle_count(), 0)
 
 
+class TestOcrStartupAndBatchBenchmarks(unittest.TestCase):
+    """Performance and lazy-import benchmarks for OCR preprocessing, startup, and batched settings."""
+
+    def test_vectorized_ocr_preprocessing_speed_and_block_inversion(self):
+        """Vectorized dark-block inversion runs quickly on full-page rasters and preserves light blocks."""
+        from PIL import Image
+        from word_sys_pdf_editor.ocr_engine import preprocess_image_for_ocr
+
+        arr = np.full((2338, 1654, 3), 245, dtype=np.uint8)
+        arr[:512, :512] = 20  # Dark flowchart/code block region
+        img = Image.fromarray(arr, mode="RGB")
+
+        t0 = time.perf_counter()
+        out = preprocess_image_for_ocr(
+            img,
+            auto_invert=True,
+            enhance_contrast=False,
+            block_size=64,
+            threshold=120,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        out_arr = np.asarray(out)
+
+        self.assertGreater(int(out_arr[64, 64, 0]), 220)
+        self.assertGreater(int(out_arr[1500, 1200, 0]), 230)
+        self.assertLess(elapsed_ms, 800.0, f"Vectorized preprocess_image_for_ocr took {elapsed_ms:.1f} ms")
+
+    def test_detect_page_skew_angle_speed_and_accuracy(self):
+        """Hoisted binary skew projection runs cleanly and recovers page skew."""
+        from PIL import Image, ImageDraw
+        from word_sys_pdf_editor.ocr_engine import detect_page_skew_angle
+
+        img = Image.new("L", (900, 1200), 255)
+        draw = ImageDraw.Draw(img)
+        for y in range(120, 1000, 36):
+            draw.line((100, y, 800, y), fill=0, width=4)
+        skewed = img.rotate(-3.0, resample=Image.Resampling.BILINEAR, fillcolor=255)
+
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=595, height=842)
+            import io
+            buf = io.BytesIO()
+            skewed.convert("RGB").save(buf, format="PNG")
+            page.insert_image(page.rect, stream=buf.getvalue())
+
+            t0 = time.perf_counter()
+            angle = detect_page_skew_angle(page, dpi=100, max_angle=8.0)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertAlmostEqual(abs(angle), 3.0, delta=0.8)
+            self.assertLess(elapsed_ms, 2500.0, f"detect_page_skew_angle took {elapsed_ms:.1f} ms")
+        finally:
+            doc.close()
+
+    def test_cold_import_defers_heavy_modules_and_locales(self):
+        """Importing i18n, pdf_handler, print_handler, and main avoids eager numpy/cryptography/window/all-locale loads."""
+        import subprocess
+        import sys
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "import json, sys\n"
+            "from word_sys_pdf_editor import i18n, pdf_handler, print_handler, main\n"
+            "print(json.dumps({\n"
+            "    'has_numpy': 'numpy' in sys.modules,\n"
+            "    'has_crypto': 'cryptography' in sys.modules,\n"
+            "    'has_window': 'word_sys_pdf_editor.window' in sys.modules,\n"
+            "    'loaded_locales': sorted(i18n.get_loaded_locale_codes()),\n"
+            "    'active_lang': i18n.get_language(),\n"
+            "}))\n"
+        )
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        import json as _json
+        info = _json.loads(proc.stdout.strip().splitlines()[-1])
+
+        self.assertFalse(info["has_numpy"], "numpy should not be eagerly imported on cold startup")
+        self.assertFalse(info["has_crypto"], "cryptography should not be eagerly imported on cold startup")
+        self.assertFalse(info["has_window"], "window module should wait for do_activate()")
+        self.assertTrue(
+            set(info["loaded_locales"]).issubset({"en", info["active_lang"]}),
+            f"Unexpected eagerly loaded locales: {info['loaded_locales']}",
+        )
+        self.assertLess(elapsed_ms, 4000.0, f"Cold subprocess import took {elapsed_ms:.1f} ms")
+
+    def test_settings_manager_update_and_preset_single_atomic_flush(self):
+        """SettingsManager.update() and apply_toolbar_preset() flush to disk only once per call."""
+        from word_sys_pdf_editor.settings_manager import SettingsManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mgr = SettingsManager(config_file=os.path.join(tmpdir, "settings.json"))
+            flush_count = 0
+            orig_save = mgr._save_backing_store
+
+            def _counting_save():
+                nonlocal flush_count
+                flush_count += 1
+                orig_save()
+
+            mgr._save_backing_store = _counting_save
+
+            mgr.update(
+                {
+                    "default_font_size": 14,
+                    "default_font_family": "Liberation Sans",
+                    "continuous_scroll": True,
+                }
+            )
+            self.assertEqual(flush_count, 1)
+
+            flush_count = 0
+            ok = mgr.apply_toolbar_preset("essential")
+            self.assertTrue(ok)
+            self.assertEqual(flush_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

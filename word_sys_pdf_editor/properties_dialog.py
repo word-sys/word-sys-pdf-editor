@@ -361,19 +361,19 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             bd = {"file_size_bytes": 0, "total_streams": 0}
             fonts: List[Dict[str, Any]] = []
             try:
-                wdoc, needs_lock = pdf_handler.acquire_worker_doc(doc_ref)
-                if wdoc is None:
-                    wdoc, needs_lock = doc_ref, True
-                lock = pdf_handler.get_doc_lock(doc_ref) if needs_lock else None
-                if lock is not None:
-                    with lock:
+                with pdf_handler.acquire_worker_doc(doc_ref) as (wdoc, needs_lock):
+                    if wdoc is None:
+                        wdoc, needs_lock = doc_ref, True
+                    lock = pdf_handler.get_doc_lock(doc_ref) if needs_lock else None
+                    if lock is not None:
+                        with lock:
+                            geom = pdf_handler.get_document_page_geometry_summary(wdoc)
+                            bd = pdf_handler.get_document_size_breakdown(wdoc, file_path=fpath)
+                            fonts = pdf_handler.get_document_fonts_summary(wdoc)
+                    else:
                         geom = pdf_handler.get_document_page_geometry_summary(wdoc)
                         bd = pdf_handler.get_document_size_breakdown(wdoc, file_path=fpath)
                         fonts = pdf_handler.get_document_fonts_summary(wdoc)
-                else:
-                    geom = pdf_handler.get_document_page_geometry_summary(wdoc)
-                    bd = pdf_handler.get_document_size_breakdown(wdoc, file_path=fpath)
-                    fonts = pdf_handler.get_document_fonts_summary(wdoc)
             except Exception:
                 pass
 

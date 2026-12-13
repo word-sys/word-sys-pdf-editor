@@ -34,7 +34,7 @@ Issues = "https://github.com/word-sys/word-sys-pdf-editor/issues"
 Releases = "https://github.com/word-sys/word-sys-pdf-editor/releases"
 
 [tool.setuptools]
-packages = ["word_sys_pdf_editor"]
+packages = ["word_sys_pdf_editor", "word_sys_pdf_editor.locales"]
 
 [tool.setuptools.package-data]
 word_sys_pdf_editor = ["img/*", "icons/**", "locales/*.json", "LICENSE*"]

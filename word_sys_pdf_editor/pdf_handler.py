@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 try:
     import pymupdf as fitz
 except ImportError:
     import fitz
-import numpy as np
+import importlib.util
 import cairo
 import copy
 import ctypes
@@ -21,12 +23,33 @@ import re
 import uuid
 import json
 import hashlib
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    HAS_CRYPTOGRAPHY = True
-except ImportError:
-    AESGCM = None
-    HAS_CRYPTOGRAPHY = False
+AESGCM = None
+HAS_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
+
+_NUMPY = None
+
+
+def _np():
+    global _NUMPY
+    if _NUMPY is None:
+        import numpy as np_mod
+        _NUMPY = np_mod
+    return _NUMPY
+
+
+def _get_aesgcm():
+    global AESGCM, HAS_CRYPTOGRAPHY
+    if AESGCM is not None:
+        return AESGCM
+    if not HAS_CRYPTOGRAPHY:
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+        AESGCM = _AESGCM
+        return AESGCM
+    except ImportError:
+        HAS_CRYPTOGRAPHY = False
+        return None
 
 WSPDF_MAGIC = b"WSPDF01"
 WSPDF_SALT_LEN = 16
@@ -606,33 +629,53 @@ def get_reading_mode_page_placeholder_rgb(mode: Optional[str] = None) -> Tuple[f
 
 _READING_FILTER_CHUNK_ROWS: int = 48
 
-_NIGHT_FILTER_LUT = np.array(
-    [26 + ((i * 206) // 255) for i in range(256)],
-    dtype=np.uint8,
-)
-_HIGH_CONTRAST_FILTER_LUT = np.array(
-    [max(8, min(255, 128 + (((i - 128) * 37) // 25))) for i in range(256)],
-    dtype=np.uint8,
-)
-
-# Precomputed fixed-point (Q8, scale=256) uint16 affine LUTs for Sepia mode.
-# Maximum per-channel sum at (255, 255, 255) is <= 62720 < 65535 (no uint16 overflow).
-_SEPIA_IDX = np.arange(256, dtype=np.float64)
-_SEPIA_KB = 196.0 / 255.0
-_SEPIA_KG = 211.0 / 255.0
-_SEPIA_KR = 213.0 / 255.0
-_SEPIA_BB_LUT = np.round((18.0 + _SEPIA_IDX * (0.8671 * _SEPIA_KB)) * 256.0).astype(np.uint16)
-_SEPIA_BG_LUT = np.round((_SEPIA_IDX * (0.08805 * _SEPIA_KB)) * 256.0).astype(np.uint16)
-_SEPIA_BR_LUT = np.round((_SEPIA_IDX * (0.04485 * _SEPIA_KB)) * 256.0).astype(np.uint16)
-_SEPIA_GB_LUT = np.round((24.0 + _SEPIA_IDX * (0.0171 * _SEPIA_KG)) * 256.0).astype(np.uint16)
-_SEPIA_GG_LUT = np.round((_SEPIA_IDX * (0.93805 * _SEPIA_KG)) * 256.0).astype(np.uint16)
-_SEPIA_GR_LUT = np.round((_SEPIA_IDX * (0.04485 * _SEPIA_KG)) * 256.0).astype(np.uint16)
-_SEPIA_RB_LUT = np.round((32.0 + _SEPIA_IDX * (0.0171 * _SEPIA_KR)) * 256.0).astype(np.uint16)
-_SEPIA_RG_LUT = np.round((_SEPIA_IDX * (0.08805 * _SEPIA_KR)) * 256.0).astype(np.uint16)
-_SEPIA_RR_LUT = np.round((_SEPIA_IDX * (0.89485 * _SEPIA_KR)) * 256.0).astype(np.uint16)
+_NIGHT_FILTER_LUT = None
+_HIGH_CONTRAST_FILTER_LUT = None
+_SEPIA_BB_LUT = None
+_SEPIA_BG_LUT = None
+_SEPIA_BR_LUT = None
+_SEPIA_GB_LUT = None
+_SEPIA_GG_LUT = None
+_SEPIA_GR_LUT = None
+_SEPIA_RB_LUT = None
+_SEPIA_RG_LUT = None
+_SEPIA_RR_LUT = None
 
 
-def apply_reading_color_filter_bgra(dest_bgra: np.ndarray, mode: Optional[str]) -> None:
+def _ensure_reading_filter_luts() -> None:
+    global _NIGHT_FILTER_LUT, _HIGH_CONTRAST_FILTER_LUT
+    global _SEPIA_BB_LUT, _SEPIA_BG_LUT, _SEPIA_BR_LUT
+    global _SEPIA_GB_LUT, _SEPIA_GG_LUT, _SEPIA_GR_LUT
+    global _SEPIA_RB_LUT, _SEPIA_RG_LUT, _SEPIA_RR_LUT
+    if _NIGHT_FILTER_LUT is not None:
+        return
+    np = _np()
+    _NIGHT_FILTER_LUT = np.array(
+        [26 + ((i * 206) // 255) for i in range(256)],
+        dtype=np.uint8,
+    )
+    _HIGH_CONTRAST_FILTER_LUT = np.array(
+        [max(8, min(255, 128 + (((i - 128) * 37) // 25))) for i in range(256)],
+        dtype=np.uint8,
+    )
+    # Precomputed fixed-point (Q8, scale=256) uint16 affine LUTs for Sepia mode.
+    # Maximum per-channel sum at (255, 255, 255) is <= 62720 < 65535 (no uint16 overflow).
+    sepia_idx = np.arange(256, dtype=np.float64)
+    kb = 196.0 / 255.0
+    kg = 211.0 / 255.0
+    kr = 213.0 / 255.0
+    _SEPIA_BB_LUT = np.round((18.0 + sepia_idx * (0.8671 * kb)) * 256.0).astype(np.uint16)
+    _SEPIA_BG_LUT = np.round((sepia_idx * (0.08805 * kb)) * 256.0).astype(np.uint16)
+    _SEPIA_BR_LUT = np.round((sepia_idx * (0.04485 * kb)) * 256.0).astype(np.uint16)
+    _SEPIA_GB_LUT = np.round((24.0 + sepia_idx * (0.0171 * kg)) * 256.0).astype(np.uint16)
+    _SEPIA_GG_LUT = np.round((sepia_idx * (0.93805 * kg)) * 256.0).astype(np.uint16)
+    _SEPIA_GR_LUT = np.round((sepia_idx * (0.04485 * kg)) * 256.0).astype(np.uint16)
+    _SEPIA_RB_LUT = np.round((32.0 + sepia_idx * (0.0171 * kr)) * 256.0).astype(np.uint16)
+    _SEPIA_RG_LUT = np.round((sepia_idx * (0.08805 * kr)) * 256.0).astype(np.uint16)
+    _SEPIA_RR_LUT = np.round((sepia_idx * (0.89485 * kr)) * 256.0).astype(np.uint16)
+
+
+def apply_reading_color_filter_bgra(dest_bgra: Any, mode: Optional[str]) -> None:
     """Apply a non-destructive display-only color filter in-place to a `(H, W, 4)` uint8 BGRA/BGRX array.
 
     Uses row-chunked uint8 modular arithmetic + 256-byte LUTs for Night and High-Contrast
@@ -643,6 +686,8 @@ def apply_reading_color_filter_bgra(dest_bgra: np.ndarray, mode: Optional[str]) 
     if eff == "normal" or dest_bgra is None or dest_bgra.size == 0:
         return
 
+    _ensure_reading_filter_luts()
+    np = _np()
     h, w = int(dest_bgra.shape[0]), int(dest_bgra.shape[1])
     if h <= 0 or w <= 0:
         return
@@ -750,6 +795,7 @@ def apply_reading_color_filter_to_surface(surface: Optional[cairo.ImageSurface],
             return surface
         surface.flush()
         buf = surface.get_data()
+        np = _np()
         arr = np.frombuffer(buf, dtype=np.uint8)
         if stride == w * 4:
             bgra = arr.reshape((h, w, 4))
@@ -790,6 +836,7 @@ def pixmap_to_cairo_surface(pix, device_scale: float = 1.0, color_mode: Optional
         return None, None
 
     try:
+        np = _np()
         samples_buf = pix.samples_mv if hasattr(pix, 'samples_mv') else pix.samples
         w, h, n, stride = pix.width, pix.height, pix.n, pix.stride
         raw_arr = np.frombuffer(samples_buf, dtype=np.uint8)
@@ -2129,7 +2176,8 @@ def is_wspdf_file(filepath_or_bytes: Union[str, bytes, Path]) -> bool:
 
 def encrypt_to_wspdf(pdf_bytes: bytes, password: str) -> bytes:
     """Encrypt raw PDF bytes into a word-sys Exclusive Vault container (.wspdf)."""
-    if not HAS_CRYPTOGRAPHY or AESGCM is None:
+    aesgcm_cls = _get_aesgcm()
+    if not HAS_CRYPTOGRAPHY or aesgcm_cls is None:
         raise RuntimeError("Cryptography library is required for word-sys Vault encryption.")
     if not password:
         raise ValueError("Password cannot be empty.")
@@ -2137,13 +2185,14 @@ def encrypt_to_wspdf(pdf_bytes: bytes, password: str) -> bytes:
     salt = os.urandom(WSPDF_SALT_LEN)
     nonce = os.urandom(WSPDF_NONCE_LEN)
     key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, WSPDF_PBKDF2_ROUNDS, dklen=32)
-    aesgcm = AESGCM(key)
+    aesgcm = aesgcm_cls(key)
     ciphertext_and_tag = aesgcm.encrypt(nonce, pdf_bytes, associated_data=WSPDF_MAGIC)
     return WSPDF_MAGIC + salt + nonce + ciphertext_and_tag
 
 def decrypt_wspdf(vault_bytes: bytes, password: str) -> Tuple[Optional[bytes], Optional[str]]:
     """Decrypt a word-sys Exclusive Vault container (.wspdf) into raw PDF bytes."""
-    if not HAS_CRYPTOGRAPHY or AESGCM is None:
+    aesgcm_cls = _get_aesgcm()
+    if not HAS_CRYPTOGRAPHY or aesgcm_cls is None:
         return None, "Cryptography library is required for word-sys Vault decryption."
     if not vault_bytes.startswith(WSPDF_MAGIC):
         return None, "Invalid file format: missing word-sys Vault header."
@@ -2161,7 +2210,7 @@ def decrypt_wspdf(vault_bytes: bytes, password: str) -> Tuple[Optional[bytes], O
     
     try:
         key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, WSPDF_PBKDF2_ROUNDS, dklen=32)
-        aesgcm = AESGCM(key)
+        aesgcm = aesgcm_cls(key)
         pdf_bytes = aesgcm.decrypt(nonce, ciphertext_and_tag, associated_data=WSPDF_MAGIC)
         return pdf_bytes, None
     except Exception:
@@ -8486,6 +8535,7 @@ def auto_detect_content_margins(
         try:
             scale = min(1.0, 600.0 / max(pw, ph, 1.0))
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+            np = _np()
             arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width))
             h_px, w_px = arr.shape
             # Mask out thin outer scanner border strip (up to 4% on each edge) when dark border pixels touch the edge
@@ -8694,6 +8744,24 @@ def get_document_fonts_summary(doc, max_pages: int = 200) -> List[Dict[str, Any]
     return sorted(seen.values(), key=lambda f: (f["name"].lower(), f["type"]))
 
 
+def _resolve_xref_stream_length(doc, xref: int) -> int:
+    """Resolve stream `/Length` (inline int or indirect xref) without decoding full raw stream bytes."""
+    t_len, v_len = doc.xref_get_key(xref, "Length")
+    if t_len == "int":
+        return max(0, int(v_len))
+    if t_len == "xref" and v_len:
+        try:
+            len_xref = int(str(v_len).split()[0])
+            if len_xref > 0:
+                obj_txt = (doc.xref_object(len_xref, compressed=False) or "").strip()
+                if obj_txt.isdigit():
+                    return max(0, int(obj_txt))
+        except Exception:
+            pass
+    raw = doc.xref_stream_raw(xref)
+    return len(raw) if raw else 0
+
+
 def get_document_size_breakdown(doc, file_path: Optional[str] = None) -> Dict[str, int]:
     """Compute lightweight xref stream size breakdown (images, fonts, content, attachments, other)."""
     result = {
@@ -8738,24 +8806,6 @@ def get_document_size_breakdown(doc, file_path: Optional[str] = None) -> Dict[st
                             page_content_xrefs.add(int(tok))
         except Exception:
             pass
-
-def _resolve_xref_stream_length(doc, xref: int) -> int:
-    """Resolve stream `/Length` (inline int or indirect xref) without decoding full raw stream bytes."""
-    t_len, v_len = doc.xref_get_key(xref, "Length")
-    if t_len == "int":
-        return max(0, int(v_len))
-    if t_len == "xref" and v_len:
-        try:
-            len_xref = int(str(v_len).split()[0])
-            if len_xref > 0:
-                obj_txt = (doc.xref_object(len_xref, compressed=False) or "").strip()
-                if obj_txt.isdigit():
-                    return max(0, int(obj_txt))
-        except Exception:
-            pass
-    raw = doc.xref_stream_raw(xref)
-    return len(raw) if raw else 0
-
 
     for xref in range(1, xref_len):
         try:
@@ -9919,6 +9969,7 @@ def _prepare_image_watermark_png(
     max_dim = max(64, int(max_dimension or MAX_WATERMARK_IMAGE_DIMENSION))
 
     try:
+        np = _np()
         rgba = None
         w = 0
         h = 0

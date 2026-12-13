@@ -6,7 +6,6 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk
 import cairo
-import numpy as np
 try:
     import pymupdf as fitz
 except ImportError:
@@ -66,6 +65,7 @@ def pixmap_rgb_to_cairo_surface(pix) -> Optional[cairo.ImageSurface]:
     """Convert an opaque PyMuPDF Pixmap to a Cairo RGB24 ImageSurface via vectorized NumPy."""
     if pix is None or pix.width <= 0 or pix.height <= 0:
         return None
+    import numpy as np
     img_w = int(pix.width)
     img_h = int(pix.height)
     n = int(pix.n)
