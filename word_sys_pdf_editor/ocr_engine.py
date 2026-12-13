@@ -407,19 +407,25 @@ def is_scanned_page(
     )
 
 
-def analyze_document_scans(doc: fitz.Document) -> dict:
+def analyze_document_scans(
+    doc: fitz.Document,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> dict:
     """Analyze all pages in a document and return scan statistics."""
     pages_analysis = []
     scanned_pages = []
+    total_pages = len(doc)
 
-    for i in range(len(doc)):
+    for i in range(total_pages):
+        if cancel_check is not None and cancel_check():
+            break
         analysis = is_scanned_page(doc[i])
         pages_analysis.append(analysis)
         if analysis.is_scanned:
             scanned_pages.append(i)
 
     return {
-        "total_pages": len(doc),
+        "total_pages": total_pages,
         "scanned_count": len(scanned_pages),
         "scanned_pages": scanned_pages,
         "analyses": pages_analysis,
@@ -461,36 +467,60 @@ def preprocess_image_for_ocr(
     auto_invert: bool = True,
     enhance_contrast: bool = True,
     block_size: int = 64,
+    threshold: int = 120,
 ) -> Image.Image:
     """Preprocess PIL Image for maximum OCR recognition accuracy.
-    
+
     1. Adaptive Dark-Background Inversion:
        Detects dark regions or inverted colors (e.g. white text on black background in
-       flowcharts, diagrams, code blocks, night-mode documents) and adaptively inverts
-       dark blocks to light background so Tesseract can recognize characters cleanly.
+       flowcharts, diagrams, code blocks, night-mode documents) using vectorized NumPy
+       block means and adaptively inverts dark blocks to light background.
     2. Dynamic Contrast Enhancement:
        Sharpens character edges and widens dynamic range for fine diagram stems and text.
     """
     try:
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
-        arr = np.array(img)
+        arr = np.array(img, copy=True)
         h, w = arr.shape[:2]
+        if h == 0 or w == 0:
+            return img
         is_rgb = (len(arr.shape) == 3)
 
         if auto_invert:
-            gray = np.array(img.convert("L"))
-            bs = max(32, min(block_size, min(h, w)))
-            for y in range(0, h, bs):
-                for x in range(0, w, bs):
-                    by1 = min(y + bs, h)
-                    bx1 = min(x + bs, w)
-                    block_gray = gray[y:by1, x:bx1]
-                    if np.mean(block_gray) < 120:
-                        if is_rgb:
-                            arr[y:by1, x:bx1] = 255 - arr[y:by1, x:bx1]
-                        else:
-                            arr[y:by1, x:bx1] = 255 - block_gray
+            if is_rgb:
+                # BT.601 integer luminance avoids a redundant PIL .convert("L") allocation.
+                gray = (
+                    (
+                        77 * arr[:, :, 0].astype(np.uint16)
+                        + 150 * arr[:, :, 1].astype(np.uint16)
+                        + 29 * arr[:, :, 2].astype(np.uint16)
+                    )
+                    >> 8
+                ).astype(np.uint8)
+            else:
+                gray = arr
+
+            bs = max(32, min(int(block_size), min(h, w)))
+            ny = (h + bs - 1) // bs
+            nx = (w + bs - 1) // bs
+            pad_h = ny * bs
+            pad_w = nx * bs
+
+            if pad_h == h and pad_w == w:
+                block_means = gray.reshape(ny, bs, nx, bs).mean(axis=(1, 3))
+            else:
+                padded_gray = np.zeros((pad_h, pad_w), dtype=np.uint32)
+                padded_gray[:h, :w] = gray
+                padded_mask = np.zeros((pad_h, pad_w), dtype=np.uint32)
+                padded_mask[:h, :w] = 1
+                counts = np.maximum(padded_mask.reshape(ny, bs, nx, bs).sum(axis=(1, 3)), 1)
+                block_means = padded_gray.reshape(ny, bs, nx, bs).sum(axis=(1, 3)) / counts
+
+            dark_blocks = block_means < float(threshold)
+            if np.any(dark_blocks):
+                dark_mask = np.repeat(np.repeat(dark_blocks, bs, axis=0), bs, axis=1)[:h, :w]
+                arr[dark_mask] = 255 - arr[dark_mask]
 
         res_img = Image.fromarray(arr)
         if enhance_contrast:
@@ -506,6 +536,7 @@ def preprocess_pixmap_for_ocr(
     pix: fitz.Pixmap,
     auto_invert: bool = True,
     enhance_contrast: bool = True,
+    threshold: int = 120,
 ) -> fitz.Pixmap:
     """Preprocess a PyMuPDF pixmap for optimal OCR text recognition."""
     if not auto_invert and not enhance_contrast:
@@ -514,7 +545,12 @@ def preprocess_pixmap_for_ocr(
         if getattr(pix, "alpha", 0):
             pix = fitz.Pixmap(pix, 0)
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-        preprocessed = preprocess_image_for_ocr(img, auto_invert=auto_invert, enhance_contrast=enhance_contrast)
+        preprocessed = preprocess_image_for_ocr(
+            img,
+            auto_invert=auto_invert,
+            enhance_contrast=enhance_contrast,
+            threshold=threshold,
+        )
         return fitz.Pixmap(fitz.csRGB, preprocessed.width, preprocessed.height, preprocessed.tobytes(), False)
     except Exception as e:
         print(f"Warning: preprocess_pixmap_for_ocr failed: {e}")
@@ -523,7 +559,7 @@ def preprocess_pixmap_for_ocr(
 
 def auto_invert_dark_background(pix: fitz.Pixmap, threshold: int = 120) -> fitz.Pixmap:
     """Invert dark backgrounds or inverted scans for optimal OCR text recognition."""
-    return preprocess_pixmap_for_ocr(pix, auto_invert=True, enhance_contrast=False)
+    return preprocess_pixmap_for_ocr(pix, auto_invert=True, enhance_contrast=False, threshold=threshold)
 
 
 def perform_ocr_on_pixmap(
@@ -565,11 +601,22 @@ def perform_ocr_on_page(
     enhance_contrast: bool = True,
 ) -> fitz.Document:
     """Execute OCR on a specific page of a document and return a 1-page fitz.Document containing recognized text layer."""
-    if page_num < 0 or page_num >= len(doc):
-        raise IndexError(f"Page index {page_num} out of bounds (total: {len(doc)})")
+    from . import pdf_handler
 
-    page = doc[page_num]
-    pix = page.get_pixmap(dpi=dpi)
+    doc_lock = pdf_handler.get_doc_lock(doc)
+    with pdf_handler.acquire_worker_doc(doc) as (render_doc, needs_main_lock):
+        if needs_main_lock and doc_lock is not None:
+            with doc_lock:
+                if page_num < 0 or page_num >= len(render_doc):
+                    raise IndexError(f"Page index {page_num} out of bounds (total: {len(render_doc)})")
+                page = render_doc[page_num]
+                pix = page.get_pixmap(dpi=dpi)
+        else:
+            if page_num < 0 or page_num >= len(render_doc):
+                raise IndexError(f"Page index {page_num} out of bounds (total: {len(render_doc)})")
+            page = render_doc[page_num]
+            pix = page.get_pixmap(dpi=dpi)
+
     ocr_bytes = perform_ocr_on_pixmap(
         pix,
         language=language,
@@ -724,7 +771,12 @@ def check_ocr_support() -> tuple[bool, str]:
     return True, f"OCR engine ready. Installed languages: {', '.join(installed_langs)}"
 
 
-def detect_page_skew_angle(page: fitz.Page, dpi: int = 100, max_angle: float = 12.0) -> float:
+def detect_page_skew_angle(
+    page: Optional[fitz.Page],
+    dpi: int = 100,
+    max_angle: float = 12.0,
+    pix: Optional[fitz.Pixmap] = None,
+) -> float:
     """Detect skew angle of text on a scanned page using horizontal projection profile variance.
 
     Returns the angle in degrees needed to straighten the page (positive or negative).
@@ -732,7 +784,8 @@ def detect_page_skew_angle(page: fitz.Page, dpi: int = 100, max_angle: float = 1
     returns 0.0 (indicating already straight).
     """
     try:
-        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        if pix is None:
+            pix = page.get_pixmap(dpi=dpi, alpha=False)
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
         w, h = img.size
         scale = min(1.0, 600.0 / max(w, h))
@@ -740,20 +793,21 @@ def detect_page_skew_angle(page: fitz.Page, dpi: int = 100, max_angle: float = 1
             img = img.resize((int(w * scale), int(h * scale)), resample=Image.Resampling.BILINEAR)
 
         arr = np.array(img)
-        binary = (arr < 190).astype(np.float32)
-        if np.sum(binary) < 50:
+        binary_u8 = np.where(arr < 190, np.uint8(255), np.uint8(0))
+        if int(np.count_nonzero(binary_u8)) < 50:
             return 0.0
 
+        binary_img = Image.fromarray(binary_u8, mode="L")
         best_angle = 0.0
         max_score = -1.0
 
         # Coarse sweep: -max_angle to +max_angle in 1.0 deg steps
         for angle in np.arange(-max_angle, max_angle + 0.5, 1.0):
-            rot = Image.fromarray((binary * 255).astype(np.uint8)).rotate(
+            rot = binary_img.rotate(
                 angle, resample=Image.Resampling.NEAREST, fillcolor=0
             )
-            proj = np.sum(np.array(rot) > 0, axis=1)
-            score = float(np.sum(np.diff(proj) ** 2))
+            proj = np.count_nonzero(np.asarray(rot), axis=1)
+            score = float(np.sum(np.diff(proj.astype(np.int64)) ** 2))
             if score > max_score:
                 max_score = score
                 best_angle = angle
@@ -761,11 +815,11 @@ def detect_page_skew_angle(page: fitz.Page, dpi: int = 100, max_angle: float = 1
         # Fine sweep: +-1.0 deg around best_angle in 0.1 deg steps
         coarse_best = best_angle
         for angle in np.arange(coarse_best - 1.0, coarse_best + 1.05, 0.1):
-            rot = Image.fromarray((binary * 255).astype(np.uint8)).rotate(
+            rot = binary_img.rotate(
                 angle, resample=Image.Resampling.NEAREST, fillcolor=0
             )
-            proj = np.sum(np.array(rot) > 0, axis=1)
-            score = float(np.sum(np.diff(proj) ** 2))
+            proj = np.count_nonzero(np.asarray(rot), axis=1)
+            score = float(np.sum(np.diff(proj.astype(np.int64)) ** 2))
             if score > max_score:
                 max_score = score
                 best_angle = angle
@@ -802,10 +856,17 @@ def deskew_scanned_page(doc: fitz.Document, page_num: int, angle: float, dpi: in
         return False
 
 
-def detect_page_orientation(page: fitz.Page, dpi: int = 100, language: str = "eng", tessdata_dir: Optional[str] = None) -> int:
+def detect_page_orientation(
+    page: Optional[fitz.Page],
+    dpi: int = 100,
+    language: str = "eng",
+    tessdata_dir: Optional[str] = None,
+    pix: Optional[fitz.Pixmap] = None,
+) -> int:
     """Detect coarse orientation (0, 90, 180, 270) needed to make page text upright."""
     try:
-        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        if pix is None:
+            pix = page.get_pixmap(dpi=dpi, alpha=False)
         img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
         img_std = img.resize((400, 400))
         arr = (np.array(img_std) < 180).astype(np.float32)
@@ -1012,9 +1073,17 @@ class StreamingOCRPipeline:
             for idx, p_num in enumerate(self.target_pages):
                 if self._wait_if_paused():
                     break
-                if self.doc is None or getattr(self.doc, "is_closed", False):
-                    break
-                if p_num < 0 or p_num >= len(self.doc):
+                doc_lock = pdf_handler.get_doc_lock(self.doc) if self.doc is not None else None
+                if doc_lock is not None:
+                    with doc_lock:
+                        if self.doc is None or getattr(self.doc, "is_closed", False):
+                            break
+                        page_total = len(self.doc)
+                else:
+                    if self.doc is None or getattr(self.doc, "is_closed", False):
+                        break
+                    page_total = len(self.doc)
+                if p_num < 0 or p_num >= page_total:
                     continue
 
                 pre_progress = {
@@ -1038,46 +1107,85 @@ class StreamingOCRPipeline:
                 page_mutated_by_prep = False
 
                 try:
-                    doc_lock = pdf_handler.get_doc_lock(self.doc)
+                    orient_pix = None
                     if doc_lock is not None:
                         with doc_lock:
                             if getattr(self.doc, "is_closed", False):
                                 break
                             pdf_handler.save_page_snapshot(self.doc, p_num, force=True)
                             pre_snapshot = pdf_handler._page_snapshots.get((id(self.doc), p_num))
-                            p_obj = self.doc[p_num]
-
                             if self.auto_rotate and not self.is_cancelled:
-                                try:
-                                    rot_angle = detect_page_orientation(
-                                        p_obj,
-                                        dpi=100,
-                                        language=self.language,
-                                        tessdata_dir=tessdata_dir,
-                                    )
-                                    if rot_angle in (90, 180, 270):
-                                        p_obj.set_rotation((p_obj.rotation + rot_angle) % 360)
-                                        page_mutated_by_prep = True
-                                except Exception as ro_err:
-                                    print(f"Warning: auto-rotate failed on page {p_num}: {ro_err}")
-
-                            if self.auto_deskew and not self.is_cancelled:
-                                try:
-                                    if is_scanned_page(p_obj).is_scanned:
-                                        skew = detect_page_skew_angle(p_obj, dpi=100)
-                                        if abs(skew) >= 0.35:
-                                            deskew_scanned_page(self.doc, p_num, skew, dpi=self.dpi)
-                                            page_mutated_by_prep = True
-                                except Exception as sk_err:
-                                    print(f"Warning: auto-deskew failed on page {p_num}: {sk_err}")
+                                orient_pix = self.doc[p_num].get_pixmap(dpi=100, alpha=False)
                     else:
                         pdf_handler.save_page_snapshot(self.doc, p_num, force=True)
                         pre_snapshot = pdf_handler._page_snapshots.get((id(self.doc), p_num))
+                        if self.auto_rotate and not self.is_cancelled:
+                            orient_pix = self.doc[p_num].get_pixmap(dpi=100, alpha=False)
+
+                    # Release doc_lock during CPU/OCR orientation detection.
+                    if self.auto_rotate and not self.is_cancelled and orient_pix is not None:
+                        try:
+                            rot_angle = detect_page_orientation(
+                                None,
+                                dpi=100,
+                                language=self.language,
+                                tessdata_dir=tessdata_dir,
+                                pix=orient_pix,
+                            )
+                            if rot_angle in (90, 180, 270):
+                                if doc_lock is not None:
+                                    with doc_lock:
+                                        if not getattr(self.doc, "is_closed", False):
+                                            p_obj = self.doc[p_num]
+                                            p_obj.set_rotation((p_obj.rotation + rot_angle) % 360)
+                                            page_mutated_by_prep = True
+                                else:
+                                    p_obj = self.doc[p_num]
+                                    p_obj.set_rotation((p_obj.rotation + rot_angle) % 360)
+                                    page_mutated_by_prep = True
+                        except Exception as ro_err:
+                            print(f"Warning: auto-rotate failed on page {p_num}: {ro_err}")
+                    del orient_pix
+
+                    if self.auto_deskew and not self.is_cancelled:
+                        try:
+                            skew_pix = None
+                            if doc_lock is not None:
+                                with doc_lock:
+                                    if not getattr(self.doc, "is_closed", False):
+                                        p_obj = self.doc[p_num]
+                                        if is_scanned_page(p_obj).is_scanned:
+                                            skew_pix = p_obj.get_pixmap(dpi=100, alpha=False)
+                            else:
+                                p_obj = self.doc[p_num]
+                                if is_scanned_page(p_obj).is_scanned:
+                                    skew_pix = p_obj.get_pixmap(dpi=100, alpha=False)
+
+                            if skew_pix is not None and not self.is_cancelled:
+                                skew = detect_page_skew_angle(None, dpi=100, pix=skew_pix)
+                                del skew_pix
+                                if abs(skew) >= 0.35:
+                                    if doc_lock is not None:
+                                        with doc_lock:
+                                            if not getattr(self.doc, "is_closed", False):
+                                                deskew_scanned_page(self.doc, p_num, skew, dpi=self.dpi)
+                                                page_mutated_by_prep = True
+                                    else:
+                                        deskew_scanned_page(self.doc, p_num, skew, dpi=self.dpi)
+                                        page_mutated_by_prep = True
+                        except Exception as sk_err:
+                            print(f"Warning: auto-deskew failed on page {p_num}: {sk_err}")
 
                     if self.is_cancelled:
                         if page_mutated_by_prep and pre_snapshot is not None:
-                            pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
-                            pdf_handler.restore_page_from_snapshot(self.doc, p_num)
+                            if doc_lock is not None:
+                                with doc_lock:
+                                    if not getattr(self.doc, "is_closed", False):
+                                        pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
+                                        pdf_handler.restore_page_from_snapshot(self.doc, p_num)
+                            else:
+                                pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
+                                pdf_handler.restore_page_from_snapshot(self.doc, p_num)
                         break
 
                     ocr_doc = perform_ocr_on_page(
@@ -1097,8 +1205,14 @@ class StreamingOCRPipeline:
                             except Exception:
                                 pass
                         if page_mutated_by_prep and pre_snapshot is not None:
-                            pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
-                            pdf_handler.restore_page_from_snapshot(self.doc, p_num)
+                            if doc_lock is not None:
+                                with doc_lock:
+                                    if not getattr(self.doc, "is_closed", False):
+                                        pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
+                                        pdf_handler.restore_page_from_snapshot(self.doc, p_num)
+                            else:
+                                pdf_handler._page_snapshots[(id(self.doc), p_num)] = pre_snapshot
+                                pdf_handler.restore_page_from_snapshot(self.doc, p_num)
                         break
 
                     try:
@@ -1115,6 +1229,9 @@ class StreamingOCRPipeline:
                             except Exception:
                                 pass
                         ocr_doc = None
+
+                    if (idx + 1) % 4 == 0:
+                        pdf_handler.shrink_mupdf_store(100)
 
                     elapsed = max(0.0005, time.perf_counter() - t0)
                     self.page_durations.append(elapsed)
@@ -1147,6 +1264,10 @@ class StreamingOCRPipeline:
                 except Exception as err:
                     print(f"Error executing streaming OCR on page {p_num}: {err}")
         finally:
+            try:
+                pdf_handler.shrink_mupdf_store(100)
+            except Exception:
+                pass
             self._is_running = False
             summary = {
                 "target_pages": list(self.target_pages),

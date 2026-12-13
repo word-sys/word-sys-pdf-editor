@@ -11,6 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from . import pdf_handler
 from .i18n import _
 from .ocr_engine import (
     SUPPORTED_LANGUAGES,
@@ -32,12 +33,15 @@ def _safe_markup(text: str) -> str:
 class OCRDialog(Adw.Window):
     """Modern Libadwaita dialog for executing OCR and managing language models."""
 
+    ASYNC_SCAN_PAGE_THRESHOLD = 25
+
     def __init__(
         self,
         parent_window,
         doc: fitz.Document,
         current_page_num: int = 0,
         on_completed_callback: Optional[Callable[[list[int], dict], None]] = None,
+        async_scan: Optional[bool] = None,
     ):
         super().__init__()
         self.parent_window = parent_window
@@ -50,6 +54,10 @@ class OCRDialog(Adw.Window):
         self._is_ocr_running = False
         self._closing_after_handoff = False
         self._ocr_pipeline = None
+        self._destroyed = False
+        self._scan_gen = 0
+        self._scan_cancel_event = threading.Event()
+        self.connect("destroy", self._on_dialog_destroy)
 
         self.set_transient_for(parent_window)
         self.set_modal(True)
@@ -57,11 +65,32 @@ class OCRDialog(Adw.Window):
         self.set_default_size(560, 660)
         self.set_resizable(False)
 
-        # Analyze document for scanned pages
-        self.scan_stats = analyze_document_scans(self.doc)
+        total_pages = len(self.doc) if (self.doc is not None and not getattr(self.doc, "is_closed", False)) else 0
+        use_async_scan = (async_scan is True) or (
+            async_scan is None and total_pages > self.ASYNC_SCAN_PAGE_THRESHOLD
+        )
 
-        self._build_ui()
+        if use_async_scan:
+            self.scan_stats = {
+                "total_pages": total_pages,
+                "scanned_count": 0,
+                "scanned_pages": [],
+                "analyses": [],
+            }
+            self._build_ui()
+            self._set_scanning_ui_pending()
+            self._start_async_scan()
+        else:
+            # Analyze document synchronously for small docs and synchronous callers/tests
+            self.scan_stats = analyze_document_scans(self.doc)
+            self._build_ui()
+
         self._refresh_languages()
+
+    def _on_dialog_destroy(self, *_args) -> None:
+        self._destroyed = True
+        self._scan_gen += 1
+        self._scan_cancel_event.set()
 
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -110,21 +139,7 @@ class OCRDialog(Adw.Window):
         run_box.append(analysis_group)
 
         self.analysis_row = Adw.ActionRow()
-        scanned_count = self.scan_stats["scanned_count"]
-        if scanned_count > 0:
-            scanned_pages_str = ", ".join(
-                str(p + 1) for p in self.scan_stats["scanned_pages"]
-            )
-            self.analysis_row.set_title(
-                _safe_markup(_("ocr_scans_detected", scanned_count, scanned_pages_str))
-            )
-            self.analysis_row.add_css_class("accent")
-            icon_name = "scanner-symbolic"
-        else:
-            self.analysis_row.set_title(_safe_markup(_("ocr_no_scans_detected")))
-            icon_name = "document-properties-symbolic"
-
-        self.analysis_icon = Gtk.Image.new_from_icon_name(icon_name)
+        self.analysis_icon = Gtk.Image.new_from_icon_name("document-properties-symbolic")
         self.analysis_row.add_prefix(self.analysis_icon)
         analysis_group.add(self.analysis_row)
 
@@ -159,28 +174,12 @@ class OCRDialog(Adw.Window):
         self.scope_model = Gtk.StringList()
         self.scope_options: list[str] = []
 
-        # Current page
-        curr_label = _("ocr_pages_current", self.current_page_num + 1)
-        self.scope_model.append(curr_label)
-        self.scope_options.append("current")
-
-        # Scanned pages only (if any exist)
-        if scanned_count > 0:
-            scanned_label = _("ocr_pages_scanned_only", scanned_count)
-            self.scope_model.append(scanned_label)
-            self.scope_options.append("scanned_only")
-
-        # All pages
-        all_label = _("ocr_pages_all", len(self.doc))
-        self.scope_model.append(all_label)
-        self.scope_options.append("all")
-
         self.scope_row = Adw.ComboRow(
             title=_("ocr_pages_label"),
             model=self.scope_model,
         )
-        self.scope_row.set_selected(0)  # Default to current page
         settings_group.add(self.scope_row)
+        self._apply_scan_stats_to_ui()
 
         # Quality / DPI ComboRow
         self.dpi_model = Gtk.StringList()
@@ -498,11 +497,90 @@ class OCRDialog(Adw.Window):
             except Exception:
                 pass
 
+    def _set_scanning_ui_pending(self) -> None:
+        self.analysis_row.remove_css_class("accent")
+        self.analysis_row.set_title(_safe_markup(_("ocr_scanning_pages")))
+        self.analysis_icon.set_from_icon_name("content-loading-symbolic")
+
+    def _apply_scan_stats_to_ui(self) -> None:
+        scanned_count = int(self.scan_stats.get("scanned_count", 0))
+        scanned_pages = list(self.scan_stats.get("scanned_pages", []))
+
+        if scanned_count > 0:
+            scanned_pages_str = ", ".join(str(p + 1) for p in scanned_pages)
+            self.analysis_row.set_title(
+                _safe_markup(_("ocr_scans_detected", scanned_count, scanned_pages_str))
+            )
+            self.analysis_row.add_css_class("accent")
+            self.analysis_icon.set_from_icon_name("scanner-symbolic")
+        else:
+            self.analysis_row.remove_css_class("accent")
+            self.analysis_row.set_title(_safe_markup(_("ocr_no_scans_detected")))
+            self.analysis_icon.set_from_icon_name("document-properties-symbolic")
+
+        prev_sel = int(self.scope_row.get_selected()) if self.scope_options else 0
+        prev_opt = self.scope_options[prev_sel] if 0 <= prev_sel < len(self.scope_options) else "current"
+
+        while self.scope_model.get_n_items() > 0:
+            self.scope_model.remove(0)
+        self.scope_options.clear()
+
+        self.scope_model.append(_("ocr_pages_current", self.current_page_num + 1))
+        self.scope_options.append("current")
+
+        if scanned_count > 0:
+            self.scope_model.append(_("ocr_pages_scanned_only", scanned_count))
+            self.scope_options.append("scanned_only")
+
+        total_pages = len(self.doc) if (self.doc is not None and not getattr(self.doc, "is_closed", False)) else 0
+        self.scope_model.append(_("ocr_pages_all", total_pages))
+        self.scope_options.append("all")
+
+        target_idx = self.scope_options.index(prev_opt) if prev_opt in self.scope_options else 0
+        self.scope_row.set_selected(target_idx)
+
+    def _start_async_scan(self) -> None:
+        self._scan_gen += 1
+        gen = self._scan_gen
+        self._scan_cancel_event.clear()
+        scan_fn = analyze_document_scans
+
+        def _is_cancelled() -> bool:
+            return self._destroyed or gen != self._scan_gen or self._scan_cancel_event.is_set()
+
+        def _worker():
+            stats = None
+            try:
+                if self.doc is not None and not getattr(self.doc, "is_closed", False):
+                    doc_lock = pdf_handler.get_doc_lock(self.doc)
+                    with pdf_handler.acquire_worker_doc(self.doc) as (worker_doc, needs_main_lock):
+                        if needs_main_lock and doc_lock is not None:
+                            with doc_lock:
+                                stats = scan_fn(worker_doc, cancel_check=_is_cancelled)
+                        else:
+                            stats = scan_fn(worker_doc, cancel_check=_is_cancelled)
+            except Exception as err:
+                print(f"Async OCR scan analysis error: {err}")
+
+            def _apply():
+                if _is_cancelled() or stats is None:
+                    return False
+                self.scan_stats = stats
+                self._apply_scan_stats_to_ui()
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def do_close_request(self) -> bool:
         """Handle window close request cleanly, stopping any running OCR process unless handed off to main window."""
+        self._scan_gen += 1
+        self._scan_cancel_event.set()
         if getattr(self, "_closing_after_handoff", False):
             self._is_ocr_running = False
             return False
+        self._destroyed = True
         self._cancel_ocr_flag = True
         self._is_ocr_running = False
         if self._ocr_pipeline is not None:
