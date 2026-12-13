@@ -351,7 +351,7 @@ def snapshot_object_state(obj_or_dict: Any) -> Optional[Dict[str, Any]]:
 _RICH_RUN_STYLE_KEYS = frozenset({
     "font_family", "font_size", "color", "bold", "italic",
     "underline", "strikethrough", "superscript", "subscript",
-    "char_spacing", "horizontal_scale",
+    "char_spacing", "horizontal_scale", "link_url",
 })
 
 
@@ -370,6 +370,7 @@ class TextSpanRun:
     subscript: bool = False
     char_spacing: Optional[float] = None
     horizontal_scale: Optional[float] = None
+    link_url: Optional[str] = None
 
     def clone(self, text: Optional[str] = None) -> "TextSpanRun":
         """Return a fast shallow copy of this run, optionally overriding text."""
@@ -387,6 +388,7 @@ class TextSpanRun:
             subscript=bool(self.subscript),
             char_spacing=self.char_spacing,
             horizontal_scale=self.horizontal_scale,
+            link_url=self.link_url,
         )
 
     def style_key(self) -> Tuple[Any, ...]:
@@ -407,6 +409,7 @@ class TextSpanRun:
             bool(self.subscript),
             cspace,
             hscale,
+            self.link_url,
         )
 
 
@@ -521,6 +524,7 @@ class EditableText:
             subscript=bool(run.subscript),
             char_spacing=float(self.char_spacing if run.char_spacing is None else run.char_spacing),
             horizontal_scale=max(25.0, min(300.0, float(self.horizontal_scale if run.horizontal_scale is None else run.horizontal_scale))),
+            link_url=(run.link_url if run.link_url is not None else self.link_url),
         )
 
     def has_rich_runs(self) -> bool:
@@ -597,6 +601,9 @@ class EditableText:
             filtered["horizontal_scale"] = max(25.0, min(300.0, float(filtered["horizontal_scale"])))
 
         self.ensure_runs()
+        if "link_url" in filtered and not (start_idx == 0 and end_idx == n):
+            self.rich_text_runs = [self._resolve_run(r) for r in self.rich_text_runs]
+            self.link_url = None
         new_runs: List[TextSpanRun] = []
         cursor = 0
         for run in self.rich_text_runs:
@@ -643,6 +650,8 @@ class EditableText:
                 self.char_spacing = float(filtered["char_spacing"])
             if "horizontal_scale" in filtered and filtered["horizontal_scale"] is not None:
                 self.horizontal_scale = float(filtered["horizontal_scale"])
+            if "link_url" in filtered:
+                self.link_url = filtered["link_url"]
         return True
 
     def get_style_at_range(self, start_idx: int, end_idx: int) -> Dict[str, Any]:
@@ -680,6 +689,7 @@ class EditableText:
             "subscript": first.subscript,
             "char_spacing": first.char_spacing,
             "horizontal_scale": first.horizontal_scale,
+            "link_url": first.link_url,
             "mixed": set(),
         }
         if len(overlapping) > 1:
@@ -918,13 +928,22 @@ class EditableText:
 
     @property
     def is_link(self):
-        """Return True if text has a link URL or contains a web URL."""
-        return bool(self.link_url or (self.text and re.search(r'https?://', self.text)))
+        """Return True if text has a link URL, linked run, or contains a web URL."""
+        if self.link_url:
+            return True
+        for run in (getattr(self, 'rich_text_runs', None) or []):
+            if getattr(run, 'link_url', None):
+                return True
+        return bool(self.text and re.search(r'https?://', self.text))
 
     def get_link_url(self) -> Optional[str]:
-        """Return effective link URL (explicit link_url or URL matched in text)."""
+        """Return effective link URL (explicit link_url, first run link_url, or URL matched in text)."""
         if self.link_url:
             return self.link_url
+        for run in (getattr(self, 'rich_text_runs', None) or []):
+            r_url = getattr(run, 'link_url', None)
+            if r_url:
+                return r_url
         if self.text:
             match = re.search(r'https?://[^\s]+', self.text)
             if match:
@@ -1031,6 +1050,12 @@ def _default_measure_text_segment(
     is_mono = any(tok in fam_low for tok in ("mono", "courier", "consolas", "fixed"))
     factor = 0.60 if is_mono else (0.56 if is_bold else 0.52)
     return float(len(text_str)) * float(font_size) * factor
+
+
+def text_box_wrap_slack(font_size: float) -> float:
+    """Return typographic sidebearing slack (PDF pt) so tight ink bboxes do not orphan-wrap exact-fit lines."""
+    fs = max(4.0, float(font_size or 11.0))
+    return min(8.0, max(6.0, 0.45 * fs))
 
 
 def layout_text_box_lines(

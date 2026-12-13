@@ -281,24 +281,30 @@ class TestInlineTextEditorOverlay(unittest.TestCase):
 
     @unittest.skipUnless(has_screen_display(), "Screen display not available")
     def test_dynamic_frame_widening_as_user_types(self):
-        """Verify editor frame widens dynamically as typed text exceeds base width."""
+        """Verify inline editor wraps within fixed width and grows downward as text exceeds box height."""
         target = self.win.editable_texts[0]
+        orig_y2 = target.bbox[3]
         self.win._show_inline_editor(target)
 
         base_w = self.win._inline_editor_base_w
+        base_h = self.win._inline_editor_base_h
         buf = self.win.inline_editor_tv.get_buffer()
 
-        # Type a much longer string
-        buf.set_text("This is an exceptionally long phrase typed dynamically by the user to test width growth")
+        # Type a much longer string that wraps onto multiple lines inside the fixed box width
+        buf.set_text("This is an exceptionally long phrase typed dynamically by the user to test downward box growth")
 
-        # Size request should expand beyond base_w
+        # Width remains fixed while height grows downward along with bbox bottom & wrap_to_box
         w, h = self.win.inline_editor_widget.get_size_request()
-        self.assertGreater(w, base_w)
+        self.assertEqual(w, base_w)
+        self.assertGreater(h, base_h)
+        self.assertTrue(target.wrap_to_box)
+        self.assertGreater(target.bbox[3], orig_y2)
 
-        # Setting back to short text should not shrink below base_w
+        # Setting back to short text keeps fixed width and respects minimum base height
         buf.set_text("Short")
-        w_short, _ = self.win.inline_editor_widget.get_size_request()
-        self.assertGreaterEqual(w_short, base_w)
+        w_short, h_short = self.win.inline_editor_widget.get_size_request()
+        self.assertEqual(w_short, base_w)
+        self.assertGreaterEqual(h_short, base_h)
 
     @unittest.skipUnless(has_screen_display(), "Screen display not available")
     def test_focus_leave_commits_edit(self):

@@ -39,7 +39,8 @@ from .models import (
     PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke,
     DocumentSession, PageObjectsCache, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
     StickyNoteObject, PatchObject, RedactionMark, TocEntry, measure_text_width, snapshot_object_state,
-    simplify_stroke_points, decompose_font_name, layout_text_box_lines, _get_pango_measure_layout
+    simplify_stroke_points, decompose_font_name, layout_text_box_lines, _get_pango_measure_layout,
+    text_box_wrap_slack
 )
 from .ui_components import (
     PageThumbnailFactory, show_error_dialog, show_info_dialog, show_confirm_dialog,
@@ -1064,6 +1065,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._inline_editor_run_tags = []
         self._inline_last_selection_range = None
         self._updating_format_controls = False
+        self._resizing_active_inline_editor = False
+        self._inline_editor_mask_rgb = (1.0, 1.0, 1.0)
+        self._inline_editor_saved_selection = None
+        self._inline_editor_font_scale = 1.0
 
         self.view_mode = True
         self.view_sel_start = None
@@ -8506,7 +8511,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not extract_if_missing:
             return {'texts': [], 'images': [], 'shapes': [], 'strokes': [], 'form_fields': []}
 
-        texts, _ = pdf_handler.extract_editable_text(self.doc, page_index)
+        texts, _ = pdf_handler.extract_editable_text(self.doc, page_index, group_paragraphs=True)
         images, _ = pdf_handler.extract_editable_images(self.doc, page_index)
         shapes, strokes, _, _ = pdf_handler.extract_editable_shapes_and_strokes(self.doc, page_index)
         form_fields, _ = pdf_handler.extract_acroform_fields(self.doc, page_index)
@@ -8567,7 +8572,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.form_fields = cached.get('form_fields', [])
         else:
             existing_partial = self._page_objects_cache.get(page_index)
-            texts, _ = pdf_handler.extract_editable_text(self.doc, page_index)
+            texts, _ = pdf_handler.extract_editable_text(self.doc, page_index, group_paragraphs=True)
             self.editable_texts = texts or []
             images, _ = pdf_handler.extract_editable_images(self.doc, page_index)
             self.editable_images = images or []
@@ -8696,7 +8701,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             PdfEditorWindow._restore_view_mode_objects(self, page_index)
         elif reload_objects:
             pdf_handler.invalidate_page_cache(self.doc, page_index)
-            texts, error = pdf_handler.extract_editable_text(self.doc, page_index)
+            texts, error = pdf_handler.extract_editable_text(self.doc, page_index, group_paragraphs=True)
             if error:
                 show_error_dialog(self, _("text_extract_error", page_index + 1, error))
                 self.editable_texts = []
@@ -9263,6 +9268,198 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if hasattr(self, 'pdf_view') and self.pdf_view:
                     self.pdf_view.queue_draw()
 
+    def _sample_page_bg_rgb_for_rect(
+        self,
+        page_index: int,
+        rect: Tuple[float, float, float, float],
+    ) -> Tuple[float, float, float]:
+        """Sample perimeter background RGB behind `rect` from the cached page surface (fallback white)."""
+        try:
+            doc = getattr(self, 'doc', None)
+            if doc is None or not rect or len(rect) != 4:
+                return (1.0, 1.0, 1.0)
+            zoom = float(getattr(self, 'zoom_level', 1.0) or 1.0)
+            device_scale = PdfEditorWindow._get_canvas_device_scale(self)
+            surf = pdf_handler.peek_page_cairo_surface(doc, page_index, zoom, device_scale=device_scale)
+            scale_factor = zoom * float(device_scale or 1.0)
+            if surf is None:
+                surf = pdf_handler.peek_page_cairo_surface(doc, page_index, 1.0, device_scale=1.0)
+                scale_factor = 1.0
+            if surf is None:
+                return (1.0, 1.0, 1.0)
+            w = int(surf.get_width())
+            h = int(surf.get_height())
+            stride = int(surf.get_stride())
+            data = surf.get_data()
+            if w <= 0 or h <= 0 or not data:
+                return (1.0, 1.0, 1.0)
+            x0, y0, x1, y1 = [float(v) for v in rect]
+            pts = [
+                (x0 - 2.0, y0 - 2.0),
+                (x1 + 2.0, y0 - 2.0),
+                (x0 - 2.0, y1 + 2.0),
+                (x1 + 2.0, y1 + 2.0),
+                ((x0 + x1) * 0.5, y0 - 2.0),
+                ((x0 + x1) * 0.5, y1 + 2.0),
+            ]
+            rs, gs, bs = [], [], []
+            for px_pt, py_pt in pts:
+                ix = max(0, min(w - 1, int(round(px_pt * scale_factor))))
+                iy = max(0, min(h - 1, int(round(py_pt * scale_factor))))
+                off = iy * stride + ix * 4
+                if off + 3 < len(data):
+                    # Cairo ARGB32/RGB24 on little-endian stores B, G, R, A/X
+                    b_val = data[off]
+                    g_val = data[off + 1]
+                    r_val = data[off + 2]
+                    a_val = data[off + 3]
+                    if a_val > 0 or surf.get_format() == cairo.Format.RGB24:
+                        rs.append(r_val / 255.0)
+                        gs.append(g_val / 255.0)
+                        bs.append(b_val / 255.0)
+            if not rs:
+                return (1.0, 1.0, 1.0)
+            rs.sort(); gs.sort(); bs.sort()
+            mid = len(rs) // 2
+            return (rs[mid], gs[mid], bs[mid])
+        except Exception:
+            return (1.0, 1.0, 1.0)
+
+    def _draw_rich_editable_text_cairo(
+        self,
+        cr,
+        text_obj,
+        draw_x: float,
+        draw_y: float,
+        box_w: float,
+        alpha: float = 1.0,
+    ) -> None:
+        """Render multi-run rich `EditableText` (per-run fonts/colors/scripts/spacing/lists) onto Cairo."""
+        base_fs = max(4.0, float(getattr(text_obj, 'font_size', 11.0) or 11.0))
+        box_fam = getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
+        wrap_w = (
+            (float(box_w) + text_box_wrap_slack(base_fs))
+            if (bool(getattr(text_obj, 'wrap_to_box', False)) and box_w > 0.0)
+            else None
+        )
+        box_layout = layout_text_box_lines(
+            text_obj,
+            box_width=wrap_w,
+            measure_fn=lambda s, fam, fs, b, i: measure_text_width(s, fam or box_fam, fs, b, i, text_obj=text_obj),
+        )
+        align_ref_w = max(float(box_w or 0.0), float(box_layout.get("content_width", 0.0) or 0.0))
+        align = getattr(text_obj, 'alignment', 'left') or 'left'
+        box_col = getattr(text_obj, 'color', (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+        is_serif = bool(getattr(text_obj, 'is_serif', False))
+        is_mono = bool(getattr(text_obj, 'is_monospace', False))
+
+        def _make_unzoomed_desc(fam: str, eff_fs: float, bold: bool, italic: bool):
+            style_cls = pdf_handler.infer_font_style_class(fam, is_serif=is_serif, is_monospace=is_mono)
+            if style_cls == "serif":
+                chain = f"{fam}, Liberation Serif, DejaVu Serif, serif"
+            elif style_cls == "monospace":
+                chain = f"{fam}, Liberation Mono, DejaVu Sans Mono, monospace"
+            else:
+                chain = f"{fam}, Liberation Sans, DejaVu Sans, sans-serif"
+            desc = Pango.FontDescription.from_string(chain)
+            desc.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
+            desc.set_style(Pango.Style.ITALIC if italic else Pango.Style.NORMAL)
+            desc.set_absolute_size(int(round(max(3.0, eff_fs) * Pango.SCALE)))
+            return desc
+
+        for line_info in box_layout.get("lines", []):
+            line_y = draw_y + float(line_info.get("y_offset", 0.0))
+            line_max_fs = float(line_info.get("max_font_size", base_fs))
+            indent_x = float(line_info.get("indent_x", 0.0))
+            line_w = float(line_info.get("width", 0.0))
+            list_prefix = line_info.get("list_prefix", "") or ""
+
+            if list_prefix:
+                p_layout = PangoCairo.create_layout(cr)
+                p_desc = _make_unzoomed_desc(
+                    box_fam,
+                    base_fs,
+                    bool(getattr(text_obj, 'is_bold', False)),
+                    bool(getattr(text_obj, 'is_italic', False)),
+                )
+                p_layout.set_font_description(p_desc)
+                p_layout.set_text(list_prefix, -1)
+                pr, pg, pb = box_col[:3]
+                cr.set_source_rgba(pr, pg, pb, alpha)
+                cr.move_to(draw_x, line_y + max(0.0, (line_max_fs - base_fs) * 0.85))
+                PangoCairo.show_layout(cr, p_layout)
+
+            extra_x = 0.0
+            justify_extra_per_space = 0.0
+            if align_ref_w > 0.0:
+                slack = max(0.0, align_ref_w - indent_x - line_w)
+                if align == 'center':
+                    extra_x = slack * 0.5
+                elif align == 'right':
+                    extra_x = slack
+                elif align == 'justify' and not line_info.get("is_last_in_paragraph", True) and slack > 0.5:
+                    space_cnt = sum(s["text"].count(" ") for s in line_info.get("segments", []))
+                    if space_cnt > 0:
+                        justify_extra_per_space = slack / float(space_cnt)
+
+            spaces_seen = 0
+            for seg in line_info.get("segments", []):
+                run = seg["run"]
+                seg_txt = seg["text"]
+                if not seg_txt:
+                    continue
+                eff_fs = float(seg["eff_font_size"])
+                run_fam = (run.font_family or box_fam).strip()
+                run_base_fs = float(run.font_size if run.font_size is not None else base_fs)
+                normal_baseline_y = line_y + max(0.0, (line_max_fs - run_base_fs) * 0.85) + 0.85 * run_base_fs
+                if run.superscript:
+                    seg_y = (normal_baseline_y - 0.35 * run_base_fs) - 0.85 * eff_fs
+                elif run.subscript:
+                    seg_y = (normal_baseline_y + 0.22 * run_base_fs) - 0.85 * eff_fs
+                else:
+                    seg_y = line_y + (line_max_fs - eff_fs) * 0.85
+
+                sx = draw_x + float(seg["x_offset"]) + extra_x + (spaces_seen * justify_extra_per_space)
+                spaces_seen += seg_txt.count(" ")
+
+                hscale = max(0.25, min(3.0, float(run.horizontal_scale if run.horizontal_scale is not None else 100.0) / 100.0))
+                cspace = float(run.char_spacing if run.char_spacing is not None else 0.0)
+                r, g, b = (run.color if run.color is not None else box_col)[:3]
+
+                layout = PangoCairo.create_layout(cr)
+                layout.set_font_description(_make_unzoomed_desc(run_fam, eff_fs, bool(run.bold), bool(run.italic)))
+                layout.set_text(seg_txt, -1)
+
+                attrs = Pango.AttrList()
+                byte_len = len(seg_txt.encode('utf-8'))
+                if run.underline or getattr(run, "link_url", None) or getattr(text_obj, "link_url", None):
+                    ua = Pango.attr_underline_new(Pango.Underline.SINGLE)
+                    ua.start_index = 0
+                    ua.end_index = byte_len
+                    attrs.insert(ua)
+                if run.strikethrough:
+                    sa = Pango.attr_strikethrough_new(True)
+                    sa.start_index = 0
+                    sa.end_index = byte_len
+                    attrs.insert(sa)
+                if abs(cspace) > 1e-3:
+                    la = Pango.attr_letter_spacing_new(int(round(cspace * Pango.SCALE)))
+                    la.start_index = 0
+                    la.end_index = byte_len
+                    attrs.insert(la)
+                layout.set_attributes(attrs)
+
+                cr.save()
+                cr.set_source_rgba(r, g, b, alpha)
+                if abs(hscale - 1.0) > 1e-3:
+                    cr.translate(sx, seg_y)
+                    cr.scale(hscale, 1.0)
+                    cr.move_to(0.0, 0.0)
+                else:
+                    cr.move_to(sx, seg_y)
+                PangoCairo.show_layout(cr, layout)
+                cr.restore()
+
     def _draw_page_content(self, area, cr, page_index, page_offset_x, page_offset_y, page_w, page_h, dirty_rect=None):
         """Render single page contents including Cairo surface, objects, annotations, and overlays."""
         cr.save()
@@ -9465,12 +9662,60 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if page_index == self.current_page_index and getattr(self, 'inline_editor_widget', None) is not None and getattr(self, 'inline_editor_text_obj', None) is not None:
             active_ed_obj = self.inline_editor_text_obj
             target_mask_box = getattr(self, '_inline_editor_target_rect', None) or getattr(active_ed_obj, 'bbox', None)
-            if target_mask_box:
-                mx1, my1, mx2, my2 = target_mask_box
+            orig_mask_box = getattr(active_ed_obj, 'original_bbox', None)
+            cur_bbox = getattr(active_ed_obj, 'bbox', None)
+            mask_rects = [r for r in (orig_mask_box, cur_bbox, target_mask_box) if r and len(r) == 4]
+            if mask_rects:
+                ux1 = min(r[0] for r in mask_rects)
+                uy1 = min(r[1] for r in mask_rects)
+                ux2 = max(r[2] for r in mask_rects)
+                uy2 = max(r[3] for r in mask_rects)
+                bg_r, bg_g, bg_b = self._sample_page_bg_rgb_for_rect(page_index, (ux1, uy1, ux2, uy2))
+                self._inline_editor_mask_rgb = (bg_r, bg_g, bg_b)
                 cr.save()
-                cr.set_source_rgb(1.0, 1.0, 1.0)
-                cr.rectangle(mx1 - 1.5, my1 - 1.5, (mx2 - mx1) + 3.0, (my2 - my1) + 3.0)
-                cr.fill()
+                cr.set_source_rgb(bg_r, bg_g, bg_b)
+                rot = getattr(active_ed_obj, 'rotation', 0.0) % 360.0
+                if rot != 0.0 and cur_bbox:
+                    rcx = (cur_bbox[0] + cur_bbox[2]) * 0.5
+                    rcy = (cur_bbox[1] + cur_bbox[3]) * 0.5
+                    for mr in mask_rects:
+                        mx1, my1, mx2, my2 = mr
+                        cr.save()
+                        cr.translate(rcx, rcy)
+                        cr.rotate(math.radians(rot))
+                        cr.translate(-rcx, -rcy)
+                        cr.rectangle(mx1 - 1.5, my1 - 1.5, (mx2 - mx1) + 3.0, (my2 - my1) + 3.0)
+                        cr.fill()
+                        cr.restore()
+                else:
+                    cr.rectangle(ux1 - 1.5, uy1 - 1.5, (ux2 - ux1) + 3.0, (uy2 - uy1) + 3.0)
+                    cr.fill()
+
+                # Draw list marker prefixes in gutter while editing paragraph text in Gtk.TextView
+                active_list_style = getattr(active_ed_obj, 'list_style', 'none') or 'none'
+                if active_list_style in ('bullet', 'numbered') and cur_bbox:
+                    gx1, gy1, gx2, _gy2 = cur_bbox
+                    active_fs = max(4.0, float(getattr(active_ed_obj, 'font_size', 11.0) or 11.0))
+                    active_fam = getattr(active_ed_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
+                    box_layout = layout_text_box_lines(
+                        active_ed_obj,
+                        box_width=((gx2 - gx1) + text_box_wrap_slack(active_fs)) if getattr(active_ed_obj, 'wrap_to_box', False) else None,
+                        measure_fn=lambda s, fam, fs, b, i: measure_text_width(s, fam or active_fam, fs, b, i, text_obj=active_ed_obj),
+                    )
+                    base_fs = max(4.0, float(getattr(active_ed_obj, 'font_size', 11.0) or 11.0))
+                    fam = getattr(active_ed_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
+                    m_desc = Pango.FontDescription.from_string(f"{fam}, Liberation Sans, sans-serif")
+                    m_desc.set_absolute_size(int(round(base_fs * Pango.SCALE)))
+                    mc_r, mc_g, mc_b = (getattr(active_ed_obj, 'color', (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0))[:3]
+                    cr.set_source_rgba(mc_r, mc_g, mc_b, 1.0)
+                    for l_info in box_layout.get("lines", []):
+                        lp = l_info.get("list_prefix", "")
+                        if lp:
+                            m_layout = PangoCairo.create_layout(cr)
+                            m_layout.set_font_description(m_desc)
+                            m_layout.set_text(lp, -1)
+                            cr.move_to(gx1, gy1 + float(l_info.get("y_offset", 0.0)))
+                            PangoCairo.show_layout(cr, m_layout)
                 cr.restore()
 
         if self.dragged_object and getattr(self.dragged_object, 'page_number', self.current_page_index) == page_index:
@@ -9582,32 +9827,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     PangoCairo.show_layout(cr, layout)
                     cr.restore()
             elif isinstance(self.dragged_object, EditableText):
-                layout = PangoCairo.create_layout(cr)
-                font_desc, base_attr_list, _url_spans = _get_editable_text_pango_cache(self.dragged_object)
-                layout.set_font_description(font_desc)
-                layout.set_text(self.dragged_object.text, -1)
-                align = getattr(self.dragged_object, 'alignment', 'left')
-                if ghost_w > 0:
-                    if getattr(self.dragged_object, 'wrap_to_box', False):
-                        layout.set_width(int(ghost_w * Pango.SCALE))
-                        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-                    else:
-                        nat_pw, _ = layout.get_size()
-                        w_to_set = max(ghost_w, nat_pw / Pango.SCALE)
-                        layout.set_width(int(w_to_set * Pango.SCALE))
-                    if align == 'center':
-                        layout.set_alignment(Pango.Alignment.CENTER)
-                    elif align == 'right':
-                        layout.set_alignment(Pango.Alignment.RIGHT)
-                    elif align == 'justify':
-                        layout.set_justify(True)
+                is_rich_ghost = (
+                    (hasattr(self.dragged_object, 'has_rich_runs') and self.dragged_object.has_rich_runs())
+                    or abs(float(getattr(self.dragged_object, 'line_spacing', 1.2) or 1.2) - 1.2) > 1e-3
+                    or float(getattr(self.dragged_object, 'paragraph_spacing', 0.0) or 0.0) > 1e-3
+                    or abs(float(getattr(self.dragged_object, 'char_spacing', 0.0) or 0.0)) > 1e-3
+                    or abs(float(getattr(self.dragged_object, 'horizontal_scale', 100.0) or 100.0) - 100.0) > 1e-3
+                    or (getattr(self.dragged_object, 'list_style', 'none') or 'none') != 'none'
+                )
+                if is_rich_ghost:
+                    self._draw_rich_editable_text_cairo(cr, self.dragged_object, ghost_x, ghost_y, ghost_w, alpha=0.6)
+                else:
+                    layout = PangoCairo.create_layout(cr)
+                    font_desc, base_attr_list, _url_spans = _get_editable_text_pango_cache(self.dragged_object)
+                    layout.set_font_description(font_desc)
+                    layout.set_text(self.dragged_object.text, -1)
+                    align = getattr(self.dragged_object, 'alignment', 'left')
+                    if ghost_w > 0:
+                        if getattr(self.dragged_object, 'wrap_to_box', False):
+                            g_slack = text_box_wrap_slack(getattr(self.dragged_object, 'font_size', 11.0))
+                            layout.set_width(int((ghost_w + g_slack) * Pango.SCALE))
+                            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+                        else:
+                            nat_pw, _ = layout.get_size()
+                            w_to_set = max(ghost_w, nat_pw / Pango.SCALE)
+                            layout.set_width(int(w_to_set * Pango.SCALE))
+                        if align == 'center':
+                            layout.set_alignment(Pango.Alignment.CENTER)
+                        elif align == 'right':
+                            layout.set_alignment(Pango.Alignment.RIGHT)
+                        elif align == 'justify':
+                            layout.set_justify(True)
 
-                r, g, b = self.dragged_object.color
-                cr.set_source_rgba(r, g, b, 0.6)
-                layout.set_attributes(base_attr_list)
+                    r, g, b = self.dragged_object.color
+                    cr.set_source_rgba(r, g, b, 0.6)
+                    layout.set_attributes(base_attr_list)
 
-                cr.move_to(ghost_x, ghost_y)
-                PangoCairo.show_layout(cr, layout)
+                    cr.move_to(ghost_x, ghost_y)
+                    PangoCairo.show_layout(cr, layout)
             elif isinstance(self.dragged_object, EditableShape):
                 if not self.dragged_object.is_transparent:
                     fill_r, fill_g, fill_b = self.dragged_object.fill_color
@@ -9750,6 +10007,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.translate(cx, cy)
                 cr.rotate(math.radians(rot))
                 cr.translate(-cx, -cy)
+            is_word_sel = (
+                not self.view_mode
+                and self.selected_text == text_obj
+                and getattr(self, 'word_selection_mode', False) is True
+                and page_index == self.current_page_index
+                and hasattr(self, 'selected_word_start_char')
+                and hasattr(self, 'selected_word_end_char')
+            )
+            is_rich_txt = (
+                (hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs())
+                or abs(float(getattr(text_obj, 'line_spacing', 1.2) or 1.2) - 1.2) > 1e-3
+                or float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0) > 1e-3
+                or abs(float(getattr(text_obj, 'char_spacing', 0.0) or 0.0)) > 1e-3
+                or abs(float(getattr(text_obj, 'horizontal_scale', 100.0) or 100.0) - 100.0) > 1e-3
+                or (getattr(text_obj, 'list_style', 'none') or 'none') != 'none'
+            )
+            if is_rich_txt and not is_word_sel:
+                self._draw_rich_editable_text_cairo(cr, text_obj, draw_x, draw_y, x2 - x1, alpha=1.0)
+                cr.restore()
+                continue
             layout = PangoCairo.create_layout(cr)
             font_desc, base_attr_list, _url_spans = _get_editable_text_pango_cache(text_obj)
             layout.set_font_description(font_desc)
@@ -9758,7 +10035,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             box_w = (x2 - x1)
             if box_w > 0:
                 if getattr(text_obj, 'wrap_to_box', False):
-                    layout.set_width(int(box_w * Pango.SCALE))
+                    b_slack = text_box_wrap_slack(getattr(text_obj, 'font_size', 11.0))
+                    layout.set_width(int((box_w + b_slack) * Pango.SCALE))
                     layout.set_wrap(Pango.WrapMode.WORD_CHAR)
                 else:
                     nat_pw, _ = layout.get_size()
@@ -9774,7 +10052,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cr.set_source_rgba(r, g, b, 1.0)
 
             attr_list = base_attr_list
-            if not self.view_mode and self.selected_text == text_obj and getattr(self, 'word_selection_mode', False) and page_index == self.current_page_index:
+            if is_word_sel:
                 if hasattr(self, 'selected_word_start_char') and hasattr(self, 'selected_word_end_char'):
                     attr_list = base_attr_list.copy()
                     start_byte = len(text_obj.text[:self.selected_word_start_char].encode('utf-8'))
@@ -10148,12 +10426,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         getattr(self, 'selected_redaction_mark', None))
         if page_index == self.current_page_index and selected_obj and not self.dragged_object and not (
             isinstance(selected_obj, AcroFormField) and getattr(self, '_active_editing_form_field', None) == selected_obj
-        ) and not (self.inline_editor_widget is not None and selected_obj == getattr(self, 'inline_editor_text_obj', None)):
+        ):
             is_image = isinstance(selected_obj, EditableImage)
+            is_text_obj = isinstance(selected_obj, EditableText)
             sel_r, sel_g, sel_b = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
 
             x1, y1, x2, y2 = selected_obj.bbox
-            if bool(getattr(self, 'word_selection_mode', False)) and hasattr(self, 'selected_word_start_char') and isinstance(selected_obj, EditableText):
+            if bool(getattr(self, 'word_selection_mode', False)) and hasattr(self, 'selected_word_start_char') and is_text_obj:
                 w_bbox = self.get_selected_word_bbox()
                 if isinstance(w_bbox, (tuple, list)) and len(w_bbox) == 4:
                     x1, y1, x2, y2 = w_bbox
@@ -10167,7 +10446,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             cr.save()
             rot = getattr(selected_obj, 'rotation', 0.0) % 360.0
             if rot != 0.0:
-                if getattr(self, 'word_selection_mode', False) and hasattr(self, 'selected_word_start_char') and isinstance(selected_obj, EditableText):
+                if getattr(self, 'word_selection_mode', False) and hasattr(self, 'selected_word_start_char') and is_text_obj:
                     cx = (selected_obj.bbox[0] + selected_obj.bbox[2]) / 2.0
                     cy = (selected_obj.bbox[1] + selected_obj.bbox[3]) / 2.0
                 else:
@@ -10178,17 +10457,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.translate(-cx, -cy)
 
             cr.set_source_rgba(sel_r, sel_g, sel_b, 0.95)
-            cr.set_line_width((2.5 if is_image else 2.0) / self.zoom_level)
+            cr.set_line_width((2.5 if is_image else (1.2 if is_text_obj else 2.0)) / self.zoom_level)
             if is_image:
                 cr.set_dash([4.0 / self.zoom_level, 4.0 / self.zoom_level])
 
-            radius = min(5.0 / self.zoom_level, rect_w / 2.0, rect_h / 2.0)
-            cr.new_sub_path()
-            cr.arc(rect_x + radius, rect_y + radius, radius, math.pi, 1.5 * math.pi)
-            cr.arc(rect_x + rect_w - radius, rect_y + radius, radius, 1.5 * math.pi, 2.0 * math.pi)
-            cr.arc(rect_x + rect_w - radius, rect_y + rect_h - radius, radius, 0, 0.5 * math.pi)
-            cr.arc(rect_x + radius, rect_y + rect_h - radius, radius, 0.5 * math.pi, math.pi)
-            cr.close_path()
+            if is_text_obj:
+                cr.rectangle(rect_x, rect_y, rect_w, rect_h)
+            else:
+                radius = min(5.0 / self.zoom_level, rect_w / 2.0, rect_h / 2.0)
+                cr.new_sub_path()
+                cr.arc(rect_x + radius, rect_y + radius, radius, math.pi, 1.5 * math.pi)
+                cr.arc(rect_x + rect_w - radius, rect_y + radius, radius, 1.5 * math.pi, 2.0 * math.pi)
+                cr.arc(rect_x + rect_w - radius, rect_y + rect_h - radius, radius, 0, 0.5 * math.pi)
+                cr.arc(rect_x + radius, rect_y + rect_h - radius, radius, 0.5 * math.pi, math.pi)
+                cr.close_path()
             cr.stroke()
 
             # Stalk rotation handle (available on all rotatable objects including EditableText and single word selection)
@@ -13687,7 +13969,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 eff_pspace = float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0)
                 eff_list = getattr(text_obj, 'list_style', 'none') or 'none'
 
-                self.font_size_spin.set_value(eff_size)
+                if abs(self.font_size_spin.get_value() - eff_size) > 1e-4:
+                    self.font_size_spin.set_value(eff_size)
                 rgba = Gdk.RGBA(); rgba.red, rgba.green, rgba.blue = eff_col[:3]; rgba.alpha = 1.0
                 self.color_button.set_rgba(rgba)
                 if self.bold_button: self.bold_button.set_active(eff_bold)
@@ -13715,7 +13998,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
                 if hasattr(self, 'link_button') and self.link_button:
                     self.link_button.set_sensitive(True)
-                    eff_url = getattr(text_obj, 'link_url', None) or (text_obj.get_link_url() if hasattr(text_obj, 'get_link_url') else None)
+                    if ov is not None:
+                        eff_url = ov.get('link_url')
+                    else:
+                        eff_url = getattr(text_obj, 'link_url', None) or (text_obj.get_link_url() if hasattr(text_obj, 'get_link_url') else None)
                     if eff_url:
                         self.link_button.set_tooltip_text(_("edit_link_tip", eff_url))
                     else:
@@ -13972,6 +14258,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_monospace: bool = False,
         superscript: bool = False,
         subscript: bool = False,
+        fit_scale: Optional[float] = None,
     ) -> Tuple[str, str, Pango.FontDescription]:
         """Build style-matched CSS family chain, Pango family chain, and zoom-scaled FontDescription."""
         fam = (family or 'Liberation Sans').strip()
@@ -13987,15 +14274,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             css_chain = f"'{safe_css_fam}', 'Liberation Sans', 'DejaVu Sans', sans-serif"
             pango_chain = f"{fam}, Liberation Sans, DejaVu Sans, sans-serif"
 
+        if fit_scale is None:
+            raw_fs = getattr(self, '_inline_editor_font_scale', 1.0)
+            eff_fit_scale = float(raw_fs) if isinstance(raw_fs, (int, float)) else 1.0
+        else:
+            eff_fit_scale = float(fit_scale)
         script_scale = 0.65 if (superscript or subscript) else 1.0
-        scaled_font_size = max(4.0, float(font_size) * script_scale * float(getattr(self, 'zoom_level', 1.0)))
+        scaled_font_size = max(
+            4.0,
+            float(font_size) * script_scale * float(getattr(self, 'zoom_level', 1.0)) * eff_fit_scale,
+        )
         desc = Pango.FontDescription.from_string(pango_chain)
         desc.set_weight(Pango.Weight.BOLD if is_bold else Pango.Weight.NORMAL)
         desc.set_style(Pango.Style.ITALIC if is_italic else Pango.Style.NORMAL)
         desc.set_absolute_size(int(round(scaled_font_size * Pango.SCALE)))
         return css_chain, pango_chain, desc
 
-    def _build_inline_editor_pango_font_desc(self, text_obj) -> Tuple[str, str, Pango.FontDescription]:
+    def _build_inline_editor_pango_font_desc(
+        self, text_obj, fit_scale: Optional[float] = None
+    ) -> Tuple[str, str, Pango.FontDescription]:
         """Build style-matched CSS font-family list, Pango family chain, and scaled FontDescription."""
         return self._build_pango_font_desc_for_run(
             getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans',
@@ -14004,6 +14301,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             bool(getattr(text_obj, 'is_italic', False)),
             is_serif=bool(getattr(text_obj, 'is_serif', False)),
             is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
+            fit_scale=fit_scale,
         )
 
     @staticmethod
@@ -14052,10 +14350,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         target_buf.apply_tag(tag, start_it, end_it)
 
         # Live line & paragraph spacing preview inside Gtk.TextView
+        raw_fs = getattr(self, '_inline_editor_font_scale', 1.0)
+        fit_scale = float(raw_fs) if isinstance(raw_fs, (int, float)) else 1.0
         line_spacing = max(0.5, min(4.0, float(getattr(text_obj, 'line_spacing', 1.2) or 1.2)))
         para_spacing = max(0.0, float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0))
-        extra_line_px = max(0, int(round((line_spacing - 1.2) * base_fs * zoom)))
-        para_px = max(0, int(round(para_spacing * zoom)))
+        try:
+            metrics = tv.get_pango_context().get_metrics(font_desc, None)
+            natural_line_h = float(metrics.get_ascent() + metrics.get_descent()) / float(Pango.SCALE)
+        except Exception:
+            natural_line_h = base_fs * 1.2 * zoom * fit_scale
+        desired_line_h = line_spacing * base_fs * zoom * fit_scale
+        extra_line_px = max(0, int(round(desired_line_h - natural_line_h)))
+        para_px = max(0, int(round(para_spacing * zoom * fit_scale)))
         tv.set_pixels_inside_wrap(extra_line_px)
         tv.set_pixels_below_lines(extra_line_px + para_px)
 
@@ -14096,7 +14402,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 rtag.set_property("foreground", self._rgb_tuple_to_hex(run.color))
                 rtag.set_property(
                     "underline",
-                    Pango.Underline.SINGLE if run.underline else Pango.Underline.NONE,
+                    Pango.Underline.SINGLE if (run.underline or getattr(run, "link_url", None)) else Pango.Underline.NONE,
                 )
                 rtag.set_property("strikethrough", bool(run.strikethrough))
                 r_fs = float(run.font_size if run.font_size is not None else base_fs)
@@ -14134,7 +14440,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._inline_editor_css_provider = None
 
         css_chain, _pango_chain, _desc = self._build_inline_editor_pango_font_desc(text_obj)
-        scaled_font_size = max(6.0, float(getattr(text_obj, 'font_size', 11.0)) * float(getattr(self, 'zoom_level', 1.0)))
+        raw_fs = getattr(self, '_inline_editor_font_scale', 1.0)
+        fit_scale = float(raw_fs) if isinstance(raw_fs, (int, float)) else 1.0
+        scaled_font_size = max(
+            6.0,
+            float(getattr(text_obj, 'font_size', 11.0)) * float(getattr(self, 'zoom_level', 1.0)) * fit_scale,
+        )
         weight_css = "bold" if getattr(text_obj, 'is_bold', False) else "normal"
         style_css = "italic" if getattr(text_obj, 'is_italic', False) else "normal"
 
@@ -14146,9 +14457,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         else:
             r, g, b = 0, 0, 0
         color_css = f"rgb({r}, {g}, {b})"
-        # Keep near-white text readable inside the editor box
+        # Keep near-white text readable only when page mask background is bright
         lum = 0.299 * r + 0.587 * g + 0.114 * b
-        bg_css = "#2c2c2e" if lum > 235.0 else "#ffffff"
+        mask_rgb = getattr(self, '_inline_editor_mask_rgb', (1.0, 1.0, 1.0))
+        if isinstance(mask_rgb, (tuple, list)) and len(mask_rgb) >= 3:
+            try:
+                mask_lum = 0.299 * float(mask_rgb[0]) + 0.587 * float(mask_rgb[1]) + 0.114 * float(mask_rgb[2])
+            except (TypeError, ValueError):
+                mask_lum = 1.0
+        else:
+            mask_lum = 1.0
+        tv_bg_css = "#2c2c2e" if (lum > 235.0 and mask_lum > 0.85) else "transparent"
 
         css_str = f"""
             .inline-editor-tv,
@@ -14156,9 +14475,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 min-height: 0px;
                 min-width: 0px;
                 margin: 0px;
-                padding: 1px 3px;
-                background-color: {bg_css};
+                padding: 0px;
+                background-color: {tv_bg_css};
                 border: none;
+                border-radius: 0px;
                 box-shadow: none;
                 font-family: {css_chain};
                 font-size: {scaled_font_size:.1f}px;
@@ -14167,15 +14487,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 color: {color_css};
                 caret-color: {color_css};
             }}
+            .inline-editor-tv text selection {{
+                background-color: alpha(@accent_color, 0.35);
+                color: {color_css};
+            }}
             .inline-editor-frame {{
                 min-height: 0px;
                 min-width: 0px;
                 padding: 0px;
                 margin: 0px;
-                border: 1.5px solid @accent_color;
-                border-radius: 4px;
-                background-color: {bg_css};
-                box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+                border: none;
+                border-radius: 0px;
+                background-color: transparent;
+                box-shadow: none;
             }}
         """
         provider = Gtk.CssProvider()
@@ -14231,6 +14555,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             e_off = e_it.get_offset()
             self._inline_last_selection_range = (s_off, e_off) if s_off < e_off else None
         else:
+            try:
+                in_format_focus = self._is_focus_in_format_controls()
+            except Exception:
+                in_format_focus = False
+            try:
+                inactive_mapped = bool(getattr(self, 'get_mapped', lambda: False)() and hasattr(self, 'is_active') and not self.is_active())
+            except Exception:
+                inactive_mapped = False
+            if in_format_focus or inactive_mapped:
+                return
             ins_mark = buffer.get_insert()
             ins_it = buffer.get_iter_at_mark(ins_mark) if ins_mark is not None else location
             s_off = ins_it.get_offset() if ins_it is not None else 0
@@ -14241,8 +14575,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, '_update_text_format_controls'):
             self._update_text_format_controls(text_obj, style_override=style)
 
-    def _on_inline_editor_text_changed(self, buffer):
-        """Dynamically re-apply WYSIWYG tag and expand inline editor width and height as text is typed."""
+    def _on_inline_editor_text_changed(self, buffer, _initial=False):
+        """Dynamically re-apply WYSIWYG tag and expand inline editor height downward as text is typed."""
         if not getattr(self, 'inline_editor_widget', None) or not getattr(self, 'inline_editor_tv', None):
             return
         text_obj = getattr(self, 'inline_editor_text_obj', None)
@@ -14257,37 +14591,111 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         base_w = getattr(self, '_inline_editor_base_w', 60)
         base_h = getattr(self, '_inline_editor_base_h', 24)
-        pinned_wrap = bool(getattr(text_obj, 'wrap_to_box', False))
+        text_obj.text = current_text if not (hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs()) else text_obj.text
+        text_obj._pango_render_cache = None
+
+        left_m = int(self.inline_editor_tv.get_left_margin() or 0) if hasattr(self.inline_editor_tv, 'get_left_margin') else 2
+        right_m = int(self.inline_editor_tv.get_right_margin() or 0) if hasattr(self.inline_editor_tv, 'get_right_margin') else 0
+        top_m = int(self.inline_editor_tv.get_top_margin() or 0) if hasattr(self.inline_editor_tv, 'get_top_margin') else 2
+        avail_px = max(20, int(base_w - left_m - right_m))
+        measure_txt = current_text
+        if measure_txt.endswith("\n"):
+            measure_txt = measure_txt + " "
 
         try:
             pango_ctx = self.inline_editor_tv.get_pango_context()
             layout = Pango.Layout(pango_ctx)
             _css_chain, _pango_chain, font_desc = self._build_inline_editor_pango_font_desc(text_obj)
             layout.set_font_description(font_desc)
-            if pinned_wrap:
-                layout.set_width(int(max(20, base_w - 6) * Pango.SCALE))
-                layout.set_wrap(Pango.WrapMode.WORD_CHAR)
-            layout.set_text(current_text or " ", -1)
-            pw, ph = layout.get_size()
-            calc_w = base_w if pinned_wrap else (int(pw / Pango.SCALE) + 26)
-            calc_h = int(ph / Pango.SCALE) + 10
+            layout.set_width(int(avail_px * Pango.SCALE))
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            if hasattr(self.inline_editor_tv, 'get_pixels_inside_wrap'):
+                wrap_px = int(self.inline_editor_tv.get_pixels_inside_wrap() or 0)
+                if wrap_px > 0:
+                    layout.set_spacing(int(wrap_px * Pango.SCALE))
+            layout.set_text(measure_txt or " ", -1)
+            _pw, ph = layout.get_size()
+            calc_h = int(math.ceil(ph / Pango.SCALE)) + top_m + 2
         except Exception:
-            calc_w = base_w
             calc_h = base_h
 
-        new_w = base_w if pinned_wrap else max(base_w, calc_w)
-        new_h = max(base_h, calc_h)
+        measured_pdf_h = None
+        has_rich = hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs()
+        zoom = max(0.1, float(getattr(self, 'zoom_level', 1.0) or 1.0))
+        if has_rich and getattr(text_obj, 'bbox', None) and current_text:
+            try:
+                _bx1, _by1, _bx2, _by2 = [float(v) for v in text_obj.bbox]
+                measured_pdf_h = self._measure_editable_text_wrapped_height(text_obj, max(12.0, _bx2 - _bx1))
+            except Exception:
+                measured_pdf_h = None
 
-        da_w = max(self.pdf_view.get_allocated_width(), self.current_pdf_page_width)
-        max_w = max(base_w, int(da_w - getattr(self, '_inline_editor_base_x', 0) - 20))
-        clamped_w = base_w if pinned_wrap else min(new_w, max_w)
-
-        if pinned_wrap or calc_w > max_w:
-            self.inline_editor_tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        if measured_pdf_h is not None:
+            new_h = max(base_h, calc_h, int(math.ceil(measured_pdf_h * zoom)) + top_m + 2)
         else:
-            self.inline_editor_tv.set_wrap_mode(Gtk.WrapMode.NONE)
+            new_h = max(base_h, calc_h)
+        clamped_w = base_w
 
+        self.inline_editor_tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.inline_editor_widget.set_size_request(clamped_w, new_h)
+
+        if not _initial and not (getattr(self, '_resizing_active_inline_editor', False) is True) and getattr(text_obj, 'bbox', None):
+            bx1, by1, bx2, by2 = [float(v) for v in text_obj.bbox]
+            prev_bbox = text_obj.bbox
+            box_w = max(12.0, bx2 - bx1)
+            widget_pdf_h = max(12.0, float(new_h - 4) / zoom)
+            min_init_h = max(12.0, float(base_h - 4) / zoom)
+            if measured_pdf_h is None:
+                measured_pdf_h = (
+                    self._measure_editable_text_wrapped_height(text_obj, box_w)
+                    if current_text
+                    else min_init_h
+                )
+            target_h = max(min_init_h, widget_pdf_h, measured_pdf_h)
+
+            page_rot = 0
+            rot_mat = None
+            derot_mat = None
+            try:
+                geom = self._get_page_geometry(self.current_page_index) if hasattr(self, '_get_page_geometry') else None
+                if geom is not None:
+                    page_rot = int(geom[0])
+                    rot_mat = geom[1]
+                    derot_mat = geom[2]
+                elif getattr(self, 'doc', None) is not None and 0 <= self.current_page_index < pdf_handler.get_page_count(self.doc):
+                    pg = self.doc[self.current_page_index]
+                    page_rot = int(getattr(pg, 'rotation', 0) or 0)
+                    rot_mat = pg.rotation_matrix
+                    derot_mat = pg.derotation_matrix
+            except Exception:
+                pass
+
+            if (page_rot % 360) != 0 and rot_mat is not None and derot_mat is not None:
+                vis_r = (fitz.Rect(bx1, by1, bx2, by2) * rot_mat).normalize()
+                vis_r.y1 = vis_r.y0 + target_h
+                new_unrot = (vis_r * derot_mat).normalize()
+                new_bbox = (
+                    round(new_unrot.x0, 2),
+                    round(new_unrot.y0, 2),
+                    round(new_unrot.x1, 2),
+                    round(new_unrot.y1, 2),
+                )
+            else:
+                new_bbox = (round(bx1, 2), round(by1, 2), round(bx2, 2), round(by1 + target_h, 2))
+
+            height_changed = (
+                abs((new_bbox[3] - new_bbox[1]) - (by2 - by1)) > 0.25
+                or abs((new_bbox[2] - new_bbox[0]) - (bx2 - bx1)) > 0.25
+            )
+            text_obj.bbox = new_bbox
+            if new_h > base_h or "\n" in current_text or measured_pdf_h > min_init_h + 0.5:
+                text_obj.wrap_to_box = True
+            if height_changed and (
+                getattr(self, '_inline_editor_target_rect', None) is None
+                or getattr(self, '_inline_editor_target_rect', None) == prev_bbox
+            ):
+                self._inline_editor_target_rect = tuple(new_bbox)
+            if hasattr(self, 'pdf_view') and self.pdf_view:
+                self.pdf_view.queue_draw()
 
     def _show_inline_editor(self, text_obj, click_x=None, click_y=None, target_rect=None):
         """Show inline editor overlay exactly positioned over target text."""
@@ -14302,29 +14710,54 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         page_offset_x, page_offset_y, _, _ = self.get_page_canvas_rect(self.current_page_index)
 
-        wrap_pinned = bool(getattr(text_obj, 'wrap_to_box', False))
+        list_indent_px = 2
+        list_style = getattr(text_obj, 'list_style', 'none') or 'none'
+        if list_style in ('bullet', 'numbered'):
+            sample_prefix = "\u2022 " if list_style == 'bullet' else "1. "
+            pref_w = measure_text_width(
+                sample_prefix,
+                getattr(text_obj, 'font_family_base', 'Liberation Sans'),
+                float(getattr(text_obj, 'font_size', 11.0) or 11.0),
+                bool(getattr(text_obj, 'is_bold', False)),
+                bool(getattr(text_obj, 'is_italic', False)),
+            )
+            list_indent_px = max(2, int(round(pref_w * self.zoom_level)) + 2)
+
         target_box = target_rect or getattr(text_obj, 'bbox', None)
         if target_box:
+            self._inline_editor_mask_rgb = self._sample_page_bg_rgb_for_rect(self.current_page_index, target_box)
             page = self.doc[self.current_page_index]
             vis_rect = (fitz.Rect(target_box) * page.rotation_matrix).normalize()
             ed_x = int(page_offset_x + vis_rect.x0 * self.zoom_level) - 2
             ed_y = int(page_offset_y + vis_rect.y0 * self.zoom_level) - 2
             scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
-            pad_w = 6 if wrap_pinned else 20
-            ed_w = max(40 if wrap_pinned else 60, int(vis_rect.width * self.zoom_level) + pad_w)
-            ed_h = max(int(scaled_font * 1.3) + 6, int(vis_rect.height * self.zoom_level) + 6)
+            slack_px = max(6, int(math.ceil(text_box_wrap_slack(text_obj.font_size) * self.zoom_level)))
+            ed_w = max(40, int(math.ceil(vis_rect.width * self.zoom_level)) + list_indent_px + slack_px)
+            ed_h = max(int(scaled_font * 1.2) + 4, int(math.ceil(vis_rect.height * self.zoom_level)) + 4)
         elif click_x is not None and click_y is not None:
+            self._inline_editor_mask_rgb = (1.0, 1.0, 1.0)
             ed_x = int(click_x) - 2
             ed_y = int(click_y) - 2
             scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
             ed_w = 140
-            ed_h = max(int(scaled_font * 1.3) + 6, 28)
+            ed_h = max(int(scaled_font * 1.2) + 4, 28)
+            unrot_x = float(getattr(text_obj, 'x', 0.0) or 0.0)
+            unrot_y = float(getattr(text_obj, 'y', 0.0) or 0.0)
+            init_h_pt = max(float(getattr(text_obj, 'font_size', 11.0) or 11.0) * 1.3, 18.0)
+            text_obj.bbox = (unrot_x, unrot_y, unrot_x + 140.0, unrot_y + init_h_pt)
+            text_obj.wrap_to_box = True
         else:
+            self._inline_editor_mask_rgb = (1.0, 1.0, 1.0)
             ed_x = int(page_offset_x + 10)
             ed_y = int(page_offset_y + 10)
             scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
             ed_w = 140
             ed_h = 28
+            unrot_x = float(getattr(text_obj, 'x', 0.0) or 0.0)
+            unrot_y = float(getattr(text_obj, 'y', 0.0) or 0.0)
+            init_h_pt = max(float(getattr(text_obj, 'font_size', 11.0) or 11.0) * 1.3, 18.0)
+            text_obj.bbox = (unrot_x, unrot_y, unrot_x + 140.0, unrot_y + init_h_pt)
+            text_obj.wrap_to_box = True
 
         self._inline_editor_base_x = ed_x
         self._inline_editor_base_y = ed_y
@@ -14339,11 +14772,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         frame.set_margin_top(ed_y)
         frame.set_size_request(ed_w, ed_h)
 
-        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR if wrap_pinned else Gtk.WrapMode.NONE)
-        tv.set_left_margin(3)
-        tv.set_right_margin(3)
-        tv.set_top_margin(1)
-        tv.set_bottom_margin(1)
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        tv.set_left_margin(list_indent_px)
+        tv.set_right_margin(0)
+        tv.set_top_margin(2)
+        tv.set_bottom_margin(0)
         align_val = getattr(text_obj, 'alignment', 'left')
         if align_val == 'center':
             tv.set_justification(Gtk.Justification.CENTER)
@@ -14373,11 +14806,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         key_ctrl.connect("key-pressed", self._on_inline_editor_key)
         tv.add_controller(key_ctrl)
 
+        self._inline_editor_font_scale = 1.0
+
         self.pdf_overlay.add_overlay(frame)
         self.inline_editor_widget = frame
         self.inline_editor_tv = tv
         self._apply_inline_editor_style()
-        self._on_inline_editor_text_changed(buf)
+        self._on_inline_editor_text_changed(buf, _initial=True)
 
         GLib.idle_add(tv.grab_focus)
         self.pdf_view.queue_draw()
@@ -14415,6 +14850,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Hide inline editor and clean up references."""
         self._inline_editor_run_tags = []
         self._inline_last_selection_range = None
+        self._resizing_active_inline_editor = False
+        self._inline_editor_saved_selection = None
+        self._inline_editor_font_scale = 1.0
         if hasattr(self, '_inline_editor_css_provider') and self._inline_editor_css_provider:
             try:
                 if self.inline_editor_tv:
@@ -14443,6 +14881,35 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not getattr(self, 'inline_editor_tv', None) or not getattr(self, 'inline_editor_text_obj', None) or not getattr(self, 'inline_editor_widget', None):
             self._hide_inline_editor()
             return
+
+        # Commit any typed-but-unsubmitted value in a focused format SpinButton before closing inline editor
+        try:
+            focus_w = self.get_focus()
+        except Exception:
+            focus_w = None
+        if focus_w is not None:
+            spin_candidates = tuple(
+                sp for sp in (
+                    getattr(self, 'font_size_spin', None),
+                    getattr(self, 'line_spacing_spin', None),
+                    getattr(self, 'paragraph_spacing_spin', None),
+                    getattr(self, 'horizontal_scale_spin', None),
+                    getattr(self, 'char_spacing_spin', None),
+                )
+                if sp is not None
+            )
+            curr_f = focus_w
+            while curr_f is not None:
+                if curr_f in spin_candidates:
+                    try:
+                        curr_f.update()
+                    except Exception:
+                        pass
+                    break
+                try:
+                    curr_f = curr_f.get_parent()
+                except Exception:
+                    break
 
         text_obj_to_apply = self.inline_editor_text_obj
         old_properties = getattr(self, '_inline_editor_initial_state', None) or snapshot_object_state(text_obj_to_apply)
@@ -14475,11 +14942,31 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             desc.set_absolute_size(int(fsize * Pango.SCALE))
             layout.set_font_description(desc)
 
-            ref_box = fallback_bbox or bbox_ref
+            ref_box = bbox_ref or fallback_bbox
+            if hasattr(text_obj_to_apply, 'has_rich_runs') and text_obj_to_apply.has_rich_runs():
+                if wrap_pinned and ref_box and len(ref_box) >= 4:
+                    old_w = max(24.0, float(ref_box[2]) - float(ref_box[0]))
+                    old_h = max(12.0, float(ref_box[3]) - float(ref_box[1]))
+                    rich_h = float(self._measure_editable_text_wrapped_height(text_obj_to_apply, old_w))
+                    return (x1, y1, x1 + old_w, y1 + max(old_h, rich_h))
+                info = layout_text_box_lines(
+                    text_obj_to_apply,
+                    box_width=None,
+                    measure_fn=lambda s, fam, fs, b, i: measure_text_width(s, fam or family, fs, b, i, text_obj=text_obj_to_apply),
+                )
+                calc_w = max(12.0, float(info.get("content_width", 0.0) or 0.0))
+                calc_h = max(fsize * 1.15, float(info.get("content_height", 0.0) or 0.0))
+                if ref_box and len(ref_box) >= 4:
+                    old_w = float(ref_box[2]) - float(ref_box[0])
+                    final_w = max(calc_w, old_w) if align != 'left' else calc_w
+                else:
+                    final_w = calc_w
+                return (x1, y1, x1 + final_w, y1 + calc_h)
+
             if wrap_pinned and ref_box and len(ref_box) >= 4:
                 old_w = max(24.0, float(ref_box[2]) - float(ref_box[0]))
                 old_h = max(12.0, float(ref_box[3]) - float(ref_box[1]))
-                layout.set_width(int(old_w * Pango.SCALE))
+                layout.set_width(int((old_w + text_box_wrap_slack(fsize)) * Pango.SCALE))
                 layout.set_wrap(Pango.WrapMode.WORD_CHAR)
                 layout.set_text(text or "A", -1)
                 _pw, ph = layout.get_size()
@@ -14555,6 +15042,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     'horizontal_scale',
                     'list_style',
                     'rich_text_runs',
+                    'link_url',
+                    'bbox',
+                    'rotation',
                 )
             )
             if old_properties.get('text') != new_text or format_changed:
@@ -14579,43 +15069,97 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._update_ui_state()
         self.pdf_view.queue_draw()
 
-    def _on_inline_editor_focus_leave(self, controller):
-        """Commit active inline text edit when editor widget loses focus (unless interacting with format controls)."""
-        if not getattr(self, 'inline_editor_widget', None):
-            return
-        # Keep editor open when a modal/popover (e.g. Color Chooser, Font dropdown, or floating property palette) is active
-        try:
-            if hasattr(self, 'is_active') and not self.is_active():
-                return
-        except Exception:
-            pass
-        more_pop = getattr(self, 'more_format_popover', None)
-        if more_pop is not None:
+    def _is_focus_in_format_controls(self) -> bool:
+        """Return True when focus or an active dropdown/popover belongs to text formatting controls."""
+        for pop in (getattr(self, 'more_format_popover', None), getattr(self, '_link_popover', None)):
+            if pop is not None:
+                try:
+                    if pop.get_visible() is True:
+                        return True
+                except Exception:
+                    pass
+
+        font_combo = getattr(self, 'font_combo', None)
+        if font_combo is not None:
             try:
-                if more_pop.get_visible():
-                    return
+                if font_combo.get_property("popup-shown") is True:
+                    return True
             except Exception:
                 pass
+
         format_containers = tuple(
             w for w in (
                 getattr(self, 'main_toolbar', None),
+                getattr(self, 'toolbar_row2', None),
                 getattr(self, 'text_format_box', None),
                 getattr(self, 'property_bar', None),
                 getattr(self, 'format_toolbar', None),
                 getattr(self, 'header_bar', None),
-                more_pop,
+                getattr(self, 'more_format_popover', None),
+                getattr(self, '_link_popover', None),
             )
             if w is not None
         )
-        focus_widget = self.get_focus()
-        if focus_widget is not None:
-            curr = focus_widget
-            while curr is not None:
-                if curr in format_containers or isinstance(curr, Gtk.Popover):
-                    return
+        try:
+            focus_widget = self.get_focus()
+        except Exception:
+            focus_widget = None
+        curr = focus_widget
+        while curr is not None:
+            if curr in format_containers or isinstance(curr, Gtk.Popover):
+                return True
+            try:
                 curr = curr.get_parent()
+            except Exception:
+                break
+        return False
 
-        GLib.idle_add(self._commit_inline_edit)
+    def _commit_inline_edit_if_unfocused(self):
+        """Commit active inline edit on idle unless a live handle resize, format control, popover, or inline focus returned."""
+        if not getattr(self, 'inline_editor_widget', None):
+            return False
+        if (
+            getattr(self, '_resizing_active_inline_editor', False) is True
+            or getattr(self, 'resize_handle', None) is not None
+            or (
+                getattr(self, 'dragged_object', None) is not None
+                and getattr(self, 'dragged_object', None) is getattr(self, 'inline_editor_text_obj', None)
+            )
+        ):
+            return False
+        if self._is_focus_in_format_controls():
+            return False
+        try:
+            if getattr(self, 'get_mapped', lambda: False)() and hasattr(self, 'is_active') and not self.is_active():
+                return False
+        except Exception:
+            pass
+        tv = getattr(self, 'inline_editor_tv', None)
+        if tv is not None:
+            try:
+                if tv.has_focus():
+                    return False
+            except Exception:
+                pass
+        self._commit_inline_edit()
+        return False
+
+    def _on_inline_editor_focus_leave(self, controller):
+        """Commit active inline text edit when editor widget loses focus (unless interacting with format controls or handles)."""
+        if not getattr(self, 'inline_editor_widget', None):
+            return
+        if getattr(self, '_resizing_active_inline_editor', False) is True or getattr(self, 'resize_handle', None) is not None:
+            return
+        # Keep editor open when a modal/popover (e.g. Color Chooser, Font dropdown, Link dialog, or floating property palette) is active
+        try:
+            if getattr(self, 'get_mapped', lambda: False)() and hasattr(self, 'is_active') and not self.is_active():
+                return
+        except Exception:
+            pass
+        if self._is_focus_in_format_controls():
+            return
+
+        GLib.idle_add(self._commit_inline_edit_if_unfocused)
 
     def _on_inline_editor_key(self, controller, keyval, keycode, state):
         """Handle keyboard shortcuts inside inline editor: Escape, Enter, Ctrl+Enter, Shift+Enter, Ctrl+Z, Ctrl+Y."""
@@ -16410,14 +16954,27 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         geom = self._get_page_geometry(self.current_page_index)
         rot_mat = geom[1] if geom is not None else self.doc[self.current_page_index].rotation_matrix
         target_box = getattr(self, '_inline_editor_target_rect', None) or text_obj.bbox
+        self._inline_editor_mask_rgb = self._sample_page_bg_rgb_for_rect(self.current_page_index, target_box)
+        list_indent_px = 2
+        list_style = getattr(text_obj, 'list_style', 'none') or 'none'
+        if list_style in ('bullet', 'numbered'):
+            sample_prefix = "\u2022 " if list_style == 'bullet' else "1. "
+            pref_w = measure_text_width(
+                sample_prefix,
+                getattr(text_obj, 'font_family_base', 'Liberation Sans'),
+                float(getattr(text_obj, 'font_size', 11.0) or 11.0),
+                bool(getattr(text_obj, 'is_bold', False)),
+                bool(getattr(text_obj, 'is_italic', False)),
+            )
+            list_indent_px = max(2, int(round(pref_w * self.zoom_level)) + 2)
+
         vis_rect = (fitz.Rect(target_box) * rot_mat).normalize()
         ed_x = int(page_offset_x + vis_rect.x0 * self.zoom_level) - 2
         ed_y = int(page_offset_y + vis_rect.y0 * self.zoom_level) - 2
         scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
-        wrap_pinned = bool(getattr(text_obj, 'wrap_to_box', False))
-        pad_w = 6 if wrap_pinned else 14
-        ed_w = max(40 if wrap_pinned else 60, int(vis_rect.width * self.zoom_level) + pad_w)
-        ed_h = max(int(scaled_font * 1.3) + 6, int(vis_rect.height * self.zoom_level) + 6)
+        slack_px = max(6, int(math.ceil(text_box_wrap_slack(text_obj.font_size) * self.zoom_level)))
+        ed_w = max(40, int(math.ceil(vis_rect.width * self.zoom_level)) + list_indent_px + slack_px)
+        ed_h = max(int(scaled_font * 1.2) + 4, int(math.ceil(vis_rect.height * self.zoom_level)) + 4)
 
         self._inline_editor_base_x = ed_x
         self._inline_editor_base_y = ed_y
@@ -16428,6 +16985,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.inline_editor_widget.set_margin_top(ed_y)
         self._apply_inline_editor_style()
         if hasattr(self, 'inline_editor_tv') and self.inline_editor_tv:
+            self.inline_editor_tv.set_left_margin(list_indent_px)
+            self.inline_editor_tv.set_right_margin(0)
+            self.inline_editor_tv.set_top_margin(2)
+            self.inline_editor_tv.set_bottom_margin(0)
             self._on_inline_editor_text_changed(self.inline_editor_tv.get_buffer())
         else:
             self.inline_editor_widget.set_size_request(ed_w, ed_h)
@@ -18271,8 +18832,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             else:
                 self.inline_editor_tv.set_justification(Gtk.Justification.LEFT)
 
+        if (
+            getattr(self, 'inline_editor_tv', None) is not None
+            and getattr(self, 'inline_editor_text_obj', None) is not None
+            and (
+                widget is None
+                or widget is getattr(self, 'font_combo', None)
+                or widget is getattr(self, 'font_size_spin', None)
+            )
+        ):
+            self._inline_editor_font_scale = 1.0
+
         if hasattr(self, 'inline_editor_tv') and self.inline_editor_tv and self.inline_editor_text_obj:
             buf = self.inline_editor_tv.get_buffer()
+            current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
             bounds = buf.get_selection_bounds()
             if isinstance(bounds, tuple) and len(bounds) == 2:
                 has_sel, start_iter, end_iter = True, bounds[0], bounds[1]
@@ -18280,10 +18853,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 has_sel, start_iter, end_iter = bool(bounds[0]), bounds[1], bounds[2]
             else:
                 has_sel, start_iter, end_iter = False, None, None
+            sel_range = None
             if has_sel and start_iter is not None and end_iter is not None:
-                start_char = start_iter.get_offset()
-                end_char = end_iter.get_offset()
-                current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+                s_c = start_iter.get_offset()
+                e_c = end_iter.get_offset()
+                if 0 <= s_c < e_c <= len(current_text):
+                    sel_range = (s_c, e_c)
+            if sel_range is None:
+                last_rng = getattr(self, '_inline_last_selection_range', None)
+                if (
+                    isinstance(last_rng, (tuple, list))
+                    and len(last_rng) == 2
+                    and 0 <= int(last_rng[0]) < int(last_rng[1]) <= len(current_text)
+                ):
+                    sel_range = (int(last_rng[0]), int(last_rng[1]))
+            if sel_range is not None:
+                start_char, end_char = sel_range
                 is_partial_sel = (0 <= start_char < end_char <= len(current_text)) and not (
                     start_char == 0 and end_char == len(current_text)
                 )
@@ -18885,7 +19470,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         ):
             return True
 
+        link_pop = getattr(self, '_link_popover', None)
+        link_pop_visible = False
+        if link_pop is not None:
+            try:
+                link_pop_visible = (link_pop.get_visible() is True)
+            except Exception:
+                pass
+        more_pop = getattr(self, 'more_format_popover', None)
+        more_pop_visible = False
+        if more_pop is not None:
+            try:
+                more_pop_visible = (more_pop.get_visible() is True)
+            except Exception:
+                pass
+
         if keyval == Gdk.KEY_Escape:
+            if link_pop_visible and link_pop is not None:
+                if hasattr(link_pop, 'close'):
+                    link_pop.close()
+                else:
+                    link_pop.popdown()
+                return True
             if getattr(self, 'crop_mode_active', False) is True:
                 self.exit_crop_mode()
                 return True
@@ -18971,6 +19577,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_editing_form = (getattr(self, '_active_editing_form_field', None) is not None)
         is_editing_entry = (
             (self.inline_editor_widget is not None)
+            or link_pop_visible
+            or more_pop_visible
             or is_editing_form
             or (focus_w is not None and focus_w is getattr(self, 'form_builder_name_entry', None))
             or (focus_w is not None and focus_w is getattr(self, 'form_builder_label_entry', None))
@@ -19693,6 +20301,28 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.temp_polygon_vertices = []
                 self.last_mouse_page_pos = None
                 self.resize_handle = resize_handle
+                if (
+                    getattr(self, 'inline_editor_widget', None) is not None
+                    and getattr(self, 'inline_editor_tv', None) is not None
+                    and selected_obj is getattr(self, 'inline_editor_text_obj', None)
+                ):
+                    self._resizing_active_inline_editor = True
+                    ed_buf = self.inline_editor_tv.get_buffer()
+                    cur_txt = ed_buf.get_text(ed_buf.get_start_iter(), ed_buf.get_end_iter(), True)
+                    if hasattr(selected_obj, 'replace_text_preserving_runs'):
+                        selected_obj.replace_text_preserving_runs(cur_txt)
+                    else:
+                        selected_obj.text = cur_txt
+                    b_res = ed_buf.get_selection_bounds()
+                    if isinstance(b_res, tuple) and len(b_res) == 2:
+                        self._inline_editor_saved_selection = (b_res[0].get_offset(), b_res[1].get_offset())
+                    elif isinstance(b_res, tuple) and len(b_res) == 3 and b_res[0]:
+                        self._inline_editor_saved_selection = (b_res[1].get_offset(), b_res[2].get_offset())
+                    else:
+                        ins_mark = ed_buf.get_insert()
+                        ins_it = ed_buf.get_iter_at_mark(ins_mark) if ins_mark is not None else None
+                        off = ins_it.get_offset() if ins_it is not None else 0
+                        self._inline_editor_saved_selection = (off, off)
                 if resize_handle == "rotate" and getattr(self, 'word_selection_mode', False) and hasattr(self, 'selected_word_start_char') and isinstance(selected_obj, EditableText):
                     selected_obj = self._isolate_selected_word_span()
 
@@ -20390,8 +21020,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         list_style = getattr(text_obj, 'list_style', 'none') or 'none'
         has_rich = hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs()
 
+        def _measure_seg(seg_txt, fam, fs, bold, italic):
+            return measure_text_width(
+                seg_txt,
+                fam or getattr(text_obj, 'font_family_base', 'Liberation Sans'),
+                fs,
+                bold,
+                italic,
+                text_obj=text_obj,
+            )
+
+        eff_w = max(12.0, float(box_width) + text_box_wrap_slack(font_size))
         if has_rich or abs(line_spacing - 1.2) > 1e-3 or para_spacing > 0.0 or abs(cspace) > 1e-3 or abs(hscale - 100.0) > 1e-3 or list_style != 'none':
-            info = layout_text_box_lines(text_obj, box_width=max(12.0, float(box_width)))
+            info = layout_text_box_lines(text_obj, box_width=eff_w, measure_fn=_measure_seg)
             return max(font_size * line_spacing, float(info.get('content_height', font_size * line_spacing)))
 
         try:
@@ -20399,14 +21040,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             font_desc, attr_list, _url_spans = _get_editable_text_pango_cache(text_obj)
             layout.set_font_description(font_desc)
             layout.set_attributes(attr_list)
-            layout.set_width(int(max(12.0, float(box_width)) * Pango.SCALE))
+            layout.set_width(int(eff_w * Pango.SCALE))
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
             layout.set_text(getattr(text_obj, 'text', '') or " ", -1)
             _pw, ph = layout.get_size()
             layout.set_width(-1)
             return max(font_size * 1.15, float(ph) / float(Pango.SCALE))
         except Exception:
-            info = layout_text_box_lines(text_obj, box_width=max(12.0, float(box_width)))
+            info = layout_text_box_lines(text_obj, box_width=eff_w, measure_fn=_measure_seg)
             return max(font_size * line_spacing, float(info.get('content_height', font_size * line_spacing)))
 
     def _handle_resize_update(self, offset_x, offset_y, gesture=None):
@@ -20415,18 +21056,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
 
         shift_pressed = False
-        if isinstance(self.dragged_object, EditableText):
-            # Acrobat-style free-form container resize for text boxes (reflows text without stretching font size)
+        if gesture is not None:
+            try:
+                state = gesture.get_current_event_state()
+                shift_pressed = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            except Exception:
+                pass
+        if not shift_pressed and getattr(self, '_shift_pressed', False):
             shift_pressed = True
-        else:
-            if gesture is not None:
-                try:
-                    state = gesture.get_current_event_state()
-                    shift_pressed = bool(state & Gdk.ModifierType.SHIFT_MASK)
-                except Exception:
-                    pass
-            if not shift_pressed and getattr(self, '_shift_pressed', False):
-                shift_pressed = True
 
         delta_x, delta_y = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
 
@@ -20501,6 +21138,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             orig_base = orig_state.get('baseline', orig_bbox[1] + font_sz * 0.85)
             base_offset = float(orig_base) - float(orig_bbox[1])
             txt_obj.baseline = txt_obj.bbox[1] + base_offset
+            if (
+                txt_obj is getattr(self, 'inline_editor_text_obj', None)
+                and getattr(self, 'inline_editor_widget', None) is not None
+            ):
+                self._inline_editor_target_rect = tuple(txt_obj.bbox)
+                self._update_inline_editor_position()
         else:
             self.dragged_object.bbox = (new_x1, new_y1, new_x2, new_y2)
             self.dragged_object.x = new_x1
@@ -21000,6 +21643,53 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, 'rotate_pointer_start_angle'):
                 del self.rotate_pointer_start_angle
             self.drag_threshold_passed = False
+            self.pdf_view.queue_draw()
+            return
+
+        if (
+            getattr(self, '_resizing_active_inline_editor', False) is True
+            and self.dragged_object is getattr(self, 'inline_editor_text_obj', None)
+            and getattr(self, 'inline_editor_widget', None) is not None
+        ):
+            resizing_ed_obj = self.dragged_object
+            self._resizing_active_inline_editor = False
+            if isinstance(resizing_ed_obj, EditableText):
+                resizing_ed_obj.char_boxes = []
+                if resizing_ed_obj.bbox:
+                    self._inline_editor_target_rect = tuple(resizing_ed_obj.bbox)
+            self.dragged_object = None
+            self._can_drag_object = None
+            self.resize_handle = None
+            self.resize_start_bbox = None
+            if hasattr(self, 'drag_begin_state'):
+                del self.drag_begin_state
+            if hasattr(self, 'rotate_center'):
+                del self.rotate_center
+            if hasattr(self, 'rotate_start_angle'):
+                del self.rotate_start_angle
+            if hasattr(self, 'rotate_pointer_start_angle'):
+                del self.rotate_pointer_start_angle
+            self.drag_threshold_passed = False
+            self._update_inline_editor_position()
+            tv = getattr(self, 'inline_editor_tv', None)
+            saved_sel = getattr(self, '_inline_editor_saved_selection', None)
+            self._inline_editor_saved_selection = None
+            if tv is not None:
+                ed_buf = tv.get_buffer()
+                if isinstance(saved_sel, tuple) and len(saved_sel) == 2 and ed_buf is not None:
+                    char_cnt = ed_buf.get_char_count()
+                    s_off = max(0, min(char_cnt, int(saved_sel[0])))
+                    e_off = max(0, min(char_cnt, int(saved_sel[1])))
+                    ed_buf.select_range(
+                        ed_buf.get_iter_at_offset(s_off),
+                        ed_buf.get_iter_at_offset(e_off),
+                    )
+                def _refocus_ed():
+                    ed_tv = getattr(self, 'inline_editor_tv', None)
+                    if ed_tv is not None and getattr(self, 'inline_editor_widget', None) is not None:
+                        ed_tv.grab_focus()
+                    return False
+                GLib.idle_add(_refocus_ed)
             self.pdf_view.queue_draw()
             return
 
@@ -23744,37 +24434,72 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.context_popover.popdown()
 
     def on_insert_edit_link_clicked(self, button=None):
-        """Handle toolbar Insert/Edit link button click."""
-        target = self.selected_text
+        """Handle toolbar Insert/Edit link button click (supports whole box or partial inline selection)."""
+        target = getattr(self, 'inline_editor_text_obj', None) or self.selected_text
         if not target:
             return
+        sel_range = None
+        tv = getattr(self, 'inline_editor_tv', None)
+        if tv is not None and getattr(self, 'inline_editor_widget', None) is not None and target is getattr(self, 'inline_editor_text_obj', None):
+            buf = tv.get_buffer()
+            cur_txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            if hasattr(target, 'replace_text_preserving_runs'):
+                target.replace_text_preserving_runs(cur_txt)
+            else:
+                target.text = cur_txt
+            bounds = buf.get_selection_bounds()
+            s_off = e_off = None
+            if isinstance(bounds, tuple) and len(bounds) == 2:
+                s_off, e_off = bounds[0].get_offset(), bounds[1].get_offset()
+            elif isinstance(bounds, tuple) and len(bounds) == 3 and bounds[0]:
+                s_off, e_off = bounds[1].get_offset(), bounds[2].get_offset()
+            else:
+                last_rng = getattr(self, '_inline_last_selection_range', None)
+                if isinstance(last_rng, (tuple, list)) and len(last_rng) == 2:
+                    s_off, e_off = int(last_rng[0]), int(last_rng[1])
+            if s_off is not None and e_off is not None:
+                n_len = len(cur_txt)
+                if 0 <= s_off < e_off <= n_len and not (s_off == 0 and e_off == n_len):
+                    sel_range = (s_off, e_off)
         anchor = getattr(self, 'link_button', self.pdf_view)
-        self.show_link_popover(target, parent_widget=anchor)
+        self.show_link_popover(target, parent_widget=anchor, selection_range=sel_range)
 
-    def show_link_popover(self, text_obj, parent_widget=None, point_rect=None):
-        """Display popover dialog allowing user to insert, edit, or remove hyperlink for text_obj."""
+    def show_link_popover(self, text_obj, parent_widget=None, point_rect=None, selection_range=None):
+        """Display modal link dialog allowing user to insert, edit, or remove hyperlink for text_obj or selection_range."""
         if not text_obj:
             return
 
         if hasattr(self, '_link_popover') and self._link_popover:
             try:
-                self._link_popover.popdown()
-                self._link_popover.unparent()
+                if hasattr(self._link_popover, 'close'):
+                    self._link_popover.close()
+                else:
+                    self._link_popover.popdown()
+                    self._link_popover.unparent()
             except Exception:
                 pass
             self._link_popover = None
+            self._link_popover_entry = None
 
-        popover = Gtk.Popover(autohide=True, has_arrow=True)
+        dialog = Adw.Window()
+        dialog.set_transient_for(self)
+        dialog.set_modal(True)
+        dialog.set_destroy_with_parent(True)
+        dialog.set_resizable(False)
+        dialog.set_default_size(400, -1)
+        dialog.set_title(_("dialog_link_title"))
+
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        header = Adw.HeaderBar()
+        header.set_show_start_title_buttons(False)
+        header.set_show_end_title_buttons(False)
+
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        content_box.set_margin_start(12)
-        content_box.set_margin_end(12)
+        content_box.set_margin_start(16)
+        content_box.set_margin_end(16)
         content_box.set_margin_top(12)
-        content_box.set_margin_bottom(12)
-
-        title_lbl = Gtk.Label(label=_("dialog_link_title"))
-        title_lbl.add_css_class("heading")
-        title_lbl.set_halign(Gtk.Align.START)
-        content_box.append(title_lbl)
+        content_box.set_margin_bottom(16)
 
         url_lbl = Gtk.Label(label=_("link_url_label"))
         url_lbl.set_halign(Gtk.Align.START)
@@ -23782,118 +24507,276 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         content_box.append(url_lbl)
 
         url_entry = Gtk.Entry()
+        url_entry.set_can_focus(True)
+        url_entry.set_hexpand(True)
         url_entry.set_placeholder_text("https://example.com")
         url_entry.set_width_chars(32)
 
-        initial_url = getattr(text_obj, 'link_url', None) or ""
-        if not initial_url and hasattr(text_obj, 'get_link_url'):
-            initial_url = text_obj.get_link_url() or ""
+        is_partial = (
+            isinstance(selection_range, (tuple, list))
+            and len(selection_range) == 2
+            and selection_range[0] < selection_range[1]
+            and hasattr(text_obj, 'get_style_at_range')
+        )
+        if is_partial:
+            rng_style = text_obj.get_style_at_range(selection_range[0], selection_range[1])
+            initial_url = rng_style.get("link_url") or ""
+        else:
+            initial_url = getattr(text_obj, 'link_url', None) or ""
+            if not initial_url and hasattr(text_obj, 'get_link_url'):
+                initial_url = text_obj.get_link_url() or ""
         url_entry.set_text(initial_url)
         content_box.append(url_entry)
+        self._link_popover_entry = url_entry
 
-        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_box.set_halign(Gtk.Align.END)
+        applied_or_removed = {"done": False}
+
+        def _cleanup_link_dialog():
+            if getattr(self, '_link_popover', None) is dialog:
+                self._link_popover = None
+                self._link_popover_entry = None
 
         def apply_link(b=None):
             target_url = url_entry.get_text().strip()
-            popover.popdown()
+            applied_or_removed["done"] = True
+            _cleanup_link_dialog()
+            dialog.close()
             if target_url:
-                self._apply_text_link(text_obj, target_url)
+                self._apply_text_link(text_obj, target_url, selection_range=selection_range)
             else:
-                self._remove_text_link(text_obj)
+                self._remove_text_link(text_obj, selection_range=selection_range)
 
         def remove_link(b=None):
-            popover.popdown()
-            self._remove_text_link(text_obj)
+            applied_or_removed["done"] = True
+            _cleanup_link_dialog()
+            dialog.close()
+            self._remove_text_link(text_obj, selection_range=selection_range)
 
         def cancel_link(b=None):
-            popover.popdown()
+            dialog.close()
 
         btn_cancel = Gtk.Button(label=_("btn_cancel"))
         btn_cancel.connect("clicked", cancel_link)
-        btn_box.append(btn_cancel)
-
-        if getattr(text_obj, 'link_url', None) or getattr(text_obj, 'is_link', False):
-            btn_remove = Gtk.Button(label=_("btn_remove_link"))
-            btn_remove.add_css_class("destructive-action")
-            btn_remove.connect("clicked", remove_link)
-            btn_box.append(btn_remove)
+        header.pack_start(btn_cancel)
 
         btn_apply = Gtk.Button(label=_("btn_apply"))
         btn_apply.add_css_class("suggested-action")
         btn_apply.connect("clicked", apply_link)
         url_entry.connect("activate", apply_link)
-        btn_box.append(btn_apply)
+        header.pack_end(btn_apply)
 
-        content_box.append(btn_box)
-        popover.set_child(content_box)
+        has_existing_link = bool(initial_url) if is_partial else bool(getattr(text_obj, 'link_url', None) or getattr(text_obj, 'is_link', False))
+        if has_existing_link:
+            btn_remove = Gtk.Button(label=_("btn_remove_link"))
+            btn_remove.add_css_class("destructive-action")
+            btn_remove.set_halign(Gtk.Align.START)
+            btn_remove.connect("clicked", remove_link)
+            content_box.append(btn_remove)
 
-        anchor = parent_widget or getattr(self, 'link_button', self.pdf_view)
-        popover.set_parent(anchor)
-        if point_rect:
-            popover.set_pointing_to(point_rect)
-        elif text_obj and anchor == self.pdf_view:
-            obj_rect = self.get_object_canvas_rect(text_obj)
-            if obj_rect:
-                p_rect, pos = self.calculate_smart_popover_placement(obj_rect, estimated_size=(280, 200))
-                popover.set_pointing_to(p_rect)
-                popover.set_position(pos)
-        self._link_popover = popover
-        popover.popup()
+        main_box.append(header)
+        main_box.append(content_box)
+        dialog.set_content(main_box)
 
-    def _apply_text_link(self, text_obj, url: str):
-        """Apply hyperlink URL and blue underlined styling to text_obj."""
+        key_ctrl = Gtk.EventControllerKey()
+        def _on_dialog_key(_ctrl, keyval, _keycode, _state):
+            if keyval == Gdk.KEY_Escape:
+                cancel_link()
+                return True
+            return False
+        key_ctrl.connect("key-pressed", _on_dialog_key)
+        dialog.add_controller(key_ctrl)
+
+        def _focus_url_entry():
+            if getattr(self, '_link_popover', None) is dialog:
+                dialog.set_focus(url_entry)
+                url_entry.grab_focus()
+                if initial_url:
+                    url_entry.select_region(0, -1)
+            return False
+
+        def _on_dialog_close_request(_d):
+            _cleanup_link_dialog()
+            if not applied_or_removed["done"]:
+                def _refocus_tv():
+                    ed_tv = getattr(self, 'inline_editor_tv', None)
+                    if ed_tv is not None and getattr(self, 'inline_editor_widget', None) is not None:
+                        ed_tv.grab_focus()
+                    return False
+                GLib.idle_add(_refocus_tv)
+            return False
+
+        dialog.connect("close-request", _on_dialog_close_request)
+
+        self._link_popover = dialog
+        dialog.set_focus(url_entry)
+        dialog.present()
+        GLib.idle_add(_focus_url_entry)
+
+    def _apply_text_link(self, text_obj, url: str, selection_range=None):
+        """Apply hyperlink URL and blue underlined styling to text_obj or a partial selection_range."""
         if not text_obj or not url:
             return
         if not url.startswith(("http://", "https://", "mailto:")):
             url = "https://" + url
         self.selected_text = text_obj
-        old_props = {
-            'link_url': getattr(text_obj, 'link_url', None),
-            'color': getattr(text_obj, 'color', (0.0, 0.0, 0.0)),
-            'is_underline': getattr(text_obj, 'is_underline', False),
-            'bbox': text_obj.bbox
-        }
-        # Hyperlink styling: blue #0000ee and underline
-        new_props = {
-            'link_url': url,
-            'color': (0.0, 0.0, 238.0 / 255.0),
-            'is_underline': True,
-            'bbox': text_obj.bbox
-        }
-        cmd = EditObjectCommand(self, text_obj, old_props, new_props)
-        cmd.execute()
-        self.undo_manager.add_command(cmd)
-        self._update_text_format_controls(text_obj)
+
+        link_blue = (0.0, 0.0, 238.0 / 255.0)
+        is_partial = (
+            isinstance(selection_range, (tuple, list))
+            and len(selection_range) == 2
+            and selection_range[0] < selection_range[1]
+            and hasattr(text_obj, 'apply_style_to_range')
+        )
+        is_inline_active = (
+            text_obj is getattr(self, 'inline_editor_text_obj', None)
+            and getattr(self, 'inline_editor_tv', None) is not None
+            and getattr(self, 'inline_editor_widget', None) is not None
+        )
+
+        if is_partial and is_inline_active:
+            s_off, e_off = int(selection_range[0]), int(selection_range[1])
+            text_obj.apply_style_to_range(s_off, e_off, link_url=url, color=link_blue, underline=True)
+            text_obj._pango_render_cache = None
+            buf = self.inline_editor_tv.get_buffer()
+            self._apply_inline_editor_style()
+            self._sync_inline_editor_buffer_tag(buf)
+            self._updating_format_controls = True
+            try:
+                n_chars = buf.get_char_count()
+                cs = max(0, min(n_chars, s_off))
+                ce = max(cs, min(n_chars, e_off))
+                buf.select_range(buf.get_iter_at_offset(cs), buf.get_iter_at_offset(ce))
+                self._inline_last_selection_range = (cs, ce)
+            finally:
+                self._updating_format_controls = False
+            self._update_text_format_controls(text_obj, style_override=text_obj.get_style_at_range(s_off, e_off))
+            def _refocus_ed():
+                ed_tv = getattr(self, 'inline_editor_tv', None)
+                if ed_tv is not None and getattr(self, 'inline_editor_widget', None) is not None:
+                    ed_tv.grab_focus()
+                return False
+            GLib.idle_add(_refocus_ed)
+        elif is_partial:
+            s_off, e_off = int(selection_range[0]), int(selection_range[1])
+            old_props = snapshot_object_state(text_obj)
+            text_obj.apply_style_to_range(s_off, e_off, link_url=url, color=link_blue, underline=True)
+            new_props = snapshot_object_state(text_obj)
+            text_obj.__dict__.update(old_props)
+            cmd = EditObjectCommand(self, text_obj, old_props, new_props)
+            cmd.execute()
+            self.undo_manager.add_command(cmd)
+            self._update_text_format_controls(text_obj)
+        else:
+            old_props = {
+                'link_url': getattr(text_obj, 'link_url', None),
+                'color': getattr(text_obj, 'color', (0.0, 0.0, 0.0)),
+                'is_underline': getattr(text_obj, 'is_underline', False),
+                'bbox': text_obj.bbox,
+            }
+            new_props = {
+                'link_url': url,
+                'color': link_blue,
+                'is_underline': True,
+                'bbox': text_obj.bbox,
+            }
+            if hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs():
+                old_props['rich_text_runs'] = [r.clone() for r in (text_obj.rich_text_runs or [])]
+                text_obj.apply_style_to_range(0, len(text_obj.text or ""), link_url=url, color=link_blue, underline=True)
+                new_props['rich_text_runs'] = [r.clone() for r in (text_obj.rich_text_runs or [])]
+                text_obj.rich_text_runs = [r.clone() for r in old_props['rich_text_runs']]
+            cmd = EditObjectCommand(self, text_obj, old_props, new_props)
+            cmd.execute()
+            self.undo_manager.add_command(cmd)
+            self._update_text_format_controls(text_obj)
+            if is_inline_active:
+                self._apply_inline_editor_style()
+                self._sync_inline_editor_buffer_tag()
+
         if hasattr(self, 'status_label') and self.status_label:
             self.status_label.set_text(_("link_applied_success"))
         self.document_modified = True
         self.pdf_view.queue_draw()
 
-    def _remove_text_link(self, text_obj):
-        """Remove hyperlink URL from text_obj and restore original properties."""
+    def _remove_text_link(self, text_obj, selection_range=None):
+        """Remove hyperlink URL from text_obj or a partial selection_range and restore original properties."""
         if not text_obj:
             return
         self.selected_text = text_obj
-        old_props = {
-            'link_url': getattr(text_obj, 'link_url', None),
-            'color': getattr(text_obj, 'color', (0.0, 0.0, 0.0)),
-            'is_underline': getattr(text_obj, 'is_underline', False),
-            'bbox': text_obj.bbox
-        }
         orig_color = getattr(text_obj, 'original_color', (0.0, 0.0, 0.0))
         if orig_color == (0.0, 0.0, 238.0 / 255.0):
             orig_color = (0.0, 0.0, 0.0)
-        new_props = {
-            'link_url': None,
-            'color': orig_color,
-            'is_underline': False,
-            'bbox': text_obj.bbox
-        }
-        cmd = EditObjectCommand(self, text_obj, old_props, new_props)
-        cmd.execute()
-        self.undo_manager.add_command(cmd)
-        self._update_text_format_controls(text_obj)
+
+        is_partial = (
+            isinstance(selection_range, (tuple, list))
+            and len(selection_range) == 2
+            and selection_range[0] < selection_range[1]
+            and hasattr(text_obj, 'apply_style_to_range')
+        )
+        is_inline_active = (
+            text_obj is getattr(self, 'inline_editor_text_obj', None)
+            and getattr(self, 'inline_editor_tv', None) is not None
+            and getattr(self, 'inline_editor_widget', None) is not None
+        )
+
+        if is_partial and is_inline_active:
+            s_off, e_off = int(selection_range[0]), int(selection_range[1])
+            text_obj.apply_style_to_range(s_off, e_off, link_url=None, color=orig_color, underline=False)
+            text_obj._pango_render_cache = None
+            buf = self.inline_editor_tv.get_buffer()
+            self._apply_inline_editor_style()
+            self._sync_inline_editor_buffer_tag(buf)
+            self._updating_format_controls = True
+            try:
+                n_chars = buf.get_char_count()
+                cs = max(0, min(n_chars, s_off))
+                ce = max(cs, min(n_chars, e_off))
+                buf.select_range(buf.get_iter_at_offset(cs), buf.get_iter_at_offset(ce))
+                self._inline_last_selection_range = (cs, ce)
+            finally:
+                self._updating_format_controls = False
+            self._update_text_format_controls(text_obj, style_override=text_obj.get_style_at_range(s_off, e_off))
+            def _refocus_ed():
+                ed_tv = getattr(self, 'inline_editor_tv', None)
+                if ed_tv is not None and getattr(self, 'inline_editor_widget', None) is not None:
+                    ed_tv.grab_focus()
+                return False
+            GLib.idle_add(_refocus_ed)
+        elif is_partial:
+            s_off, e_off = int(selection_range[0]), int(selection_range[1])
+            old_props = snapshot_object_state(text_obj)
+            text_obj.apply_style_to_range(s_off, e_off, link_url=None, color=orig_color, underline=False)
+            new_props = snapshot_object_state(text_obj)
+            text_obj.__dict__.update(old_props)
+            cmd = EditObjectCommand(self, text_obj, old_props, new_props)
+            cmd.execute()
+            self.undo_manager.add_command(cmd)
+            self._update_text_format_controls(text_obj)
+        else:
+            old_props = {
+                'link_url': getattr(text_obj, 'link_url', None),
+                'color': getattr(text_obj, 'color', (0.0, 0.0, 0.0)),
+                'is_underline': getattr(text_obj, 'is_underline', False),
+                'bbox': text_obj.bbox,
+            }
+            new_props = {
+                'link_url': None,
+                'color': orig_color,
+                'is_underline': False,
+                'bbox': text_obj.bbox,
+            }
+            if hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs():
+                old_props['rich_text_runs'] = [r.clone() for r in (text_obj.rich_text_runs or [])]
+                text_obj.apply_style_to_range(0, len(text_obj.text or ""), link_url=None, color=orig_color, underline=False)
+                new_props['rich_text_runs'] = [r.clone() for r in (text_obj.rich_text_runs or [])]
+                text_obj.rich_text_runs = [r.clone() for r in old_props['rich_text_runs']]
+            cmd = EditObjectCommand(self, text_obj, old_props, new_props)
+            cmd.execute()
+            self.undo_manager.add_command(cmd)
+            self._update_text_format_controls(text_obj)
+            if is_inline_active:
+                self._apply_inline_editor_style()
+                self._sync_inline_editor_buffer_tag()
+
         if hasattr(self, 'status_label') and self.status_label:
             self.status_label.set_text(_("link_removed_success"))
         self.document_modified = True

@@ -78,9 +78,9 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gdk, Pango, PangoCairo, GLib
 from .models import (
-    EditableText, FLAG_BOLD, FLAG_ITALIC, EditableImage, EditableShape, EditableStroke,
+    EditableText, TextSpanRun, FLAG_BOLD, FLAG_ITALIC, EditableImage, EditableShape, EditableStroke,
     AcroFormField, decompose_font_name, extract_font_properties, get_base14_font_variant,
-    MeasurementObject, StickyNoteObject, layout_text_box_lines
+    MeasurementObject, StickyNoteObject, layout_text_box_lines, text_box_wrap_slack
 )
 from .form_fields import (
     FIELD_FLAG_RICH_TEXT,
@@ -3519,7 +3519,176 @@ def _get_span_style_signature(span):
     return (norm_color, font, flags, size)
 
 
-def extract_editable_text(doc, page_index):
+def group_paragraph_editable_texts(editable_texts: List[EditableText]) -> List[EditableText]:
+    """Merge same-line styled runs and contiguous multi-line PDF block lines into Acrobat-style EditableText boxes."""
+    if not editable_texts:
+        return []
+
+    # Pass 1: Merge horizontally adjacent spans sharing a baseline in the same block into rich_text_runs
+    merged_lines: List[EditableText] = []
+    for item in editable_texts:
+        if not merged_lines:
+            merged_lines.append(item)
+            continue
+
+        prev = merged_lines[-1]
+        prev_blk = getattr(prev, "_block_index", None)
+        curr_blk = getattr(item, "_block_index", None)
+        same_blk = (prev_blk is not None and prev_blk == curr_blk)
+        unrot = (abs(float(getattr(prev, "rotation", 0.0))) < 0.1 and abs(float(getattr(item, "rotation", 0.0))) < 0.1)
+        can_join_line = False
+        if same_blk and unrot and prev.bbox and item.bbox:
+            max_fs = max(float(getattr(prev, "font_size", 11.0)), float(getattr(item, "font_size", 11.0)), 4.0)
+            base_tol = max(3.5, 0.45 * max_fs)
+            h_gap = float(item.bbox[0]) - float(prev.bbox[2])
+            if abs(float(item.baseline) - float(prev.baseline)) <= base_tol and -2.5 <= h_gap <= max(14.0, 1.2 * max_fs):
+                can_join_line = True
+
+        if not can_join_line:
+            merged_lines.append(item)
+            continue
+
+        prev_url = getattr(prev, "link_url", None)
+        item_url = getattr(item, "link_url", None)
+        if prev_url != item_url and prev_url is not None:
+            prev.rich_text_runs = [prev._resolve_run(r) for r in prev.ensure_runs()]
+            prev.link_url = None
+        else:
+            prev.ensure_runs()
+        max_fs = max(float(getattr(prev, "font_size", 11.0)), 4.0)
+        h_gap = float(item.bbox[0]) - float(prev.bbox[2])
+        if h_gap > 0.22 * max_fs and not prev.text.endswith((" ", "\t")) and not (item.text or "").startswith((" ", "\t")):
+            if prev.rich_text_runs:
+                prev.rich_text_runs[-1].text += " "
+
+        curr_fs = float(getattr(item, "font_size", max_fs))
+        is_sup = (curr_fs <= 0.80 * max_fs and float(item.baseline) < float(prev.baseline) - 0.15 * max_fs)
+        is_sub = (curr_fs <= 0.80 * max_fs and float(item.baseline) > float(prev.baseline) + 0.10 * max_fs)
+        run_fs = max_fs if (is_sup or is_sub) else curr_fs
+
+        prev.rich_text_runs.append(
+            TextSpanRun(
+                text=item.text or "",
+                font_family=item.font_family_base,
+                font_size=run_fs,
+                color=item.color,
+                bold=bool(item.is_bold),
+                italic=bool(item.is_italic),
+                underline=bool(getattr(item, "is_underline", False)),
+                strikethrough=bool(getattr(item, "is_strikethrough", False)),
+                superscript=bool(is_sup),
+                subscript=bool(is_sub),
+                link_url=item_url,
+            )
+        )
+        prev.bbox = (
+            min(float(prev.bbox[0]), float(item.bbox[0])),
+            min(float(prev.bbox[1]), float(item.bbox[1])),
+            max(float(prev.bbox[2]), float(item.bbox[2])),
+            max(float(prev.bbox[3]), float(item.bbox[3])),
+        )
+        prev.original_bbox = prev.bbox
+        prev.x, prev.y = prev.bbox[0], prev.bbox[1]
+        if getattr(prev, "char_boxes", None) and getattr(item, "char_boxes", None):
+            prev.char_boxes.extend(item.char_boxes)
+        else:
+            prev.char_boxes = []
+        prev.normalize_runs()
+
+    # Pass 2: Merge contiguous vertical lines belonging to the same paragraph block
+    grouped_paras: List[EditableText] = []
+    last_baseline: Optional[float] = None
+    dy_samples: List[float] = []
+
+    for line_obj in merged_lines:
+        if not grouped_paras:
+            grouped_paras.append(line_obj)
+            last_baseline = float(getattr(line_obj, "baseline", 0.0))
+            dy_samples = []
+            continue
+
+        para = grouped_paras[-1]
+        p_blk = getattr(para, "_block_index", None)
+        c_blk = getattr(line_obj, "_block_index", None)
+        same_blk = (p_blk is not None and p_blk == c_blk)
+        unrot = (abs(float(getattr(para, "rotation", 0.0))) < 0.1 and abs(float(getattr(line_obj, "rotation", 0.0))) < 0.1)
+        can_join_para = False
+        if same_blk and unrot and para.bbox and line_obj.bbox:
+            fs = max(float(getattr(para, "font_size", 11.0)), float(getattr(line_obj, "font_size", 11.0)), 4.0)
+            dy = float(line_obj.baseline) - float(last_baseline if last_baseline is not None else para.baseline)
+            h_overlap = min(float(para.bbox[2]), float(line_obj.bbox[2])) > max(float(para.bbox[0]), float(line_obj.bbox[0]))
+            consistent_step = (
+                not dy_samples
+                or abs(dy - (sum(dy_samples) / len(dy_samples))) <= max(3.5, 0.35 * fs)
+            )
+            if (
+                abs(float(para.font_size) - float(line_obj.font_size)) <= 1.5
+                and (0.80 * fs) <= dy <= (1.75 * fs)
+                and h_overlap
+                and consistent_step
+            ):
+                can_join_para = True
+
+        if not can_join_para:
+            grouped_paras.append(line_obj)
+            last_baseline = float(getattr(line_obj, "baseline", 0.0))
+            dy_samples = []
+            continue
+
+        dy = float(line_obj.baseline) - float(last_baseline if last_baseline is not None else para.baseline)
+        dy_samples.append(dy)
+        last_baseline = float(line_obj.baseline)
+
+        para_url = getattr(para, "link_url", None)
+        line_url = getattr(line_obj, "link_url", None)
+        para_has_rich = (
+            para.has_rich_runs()
+            or line_obj.has_rich_runs()
+            or para.font_family_base != line_obj.font_family_base
+            or abs(float(para.font_size) - float(line_obj.font_size)) > 0.1
+            or para.color != line_obj.color
+            or para.is_bold != line_obj.is_bold
+            or para.is_italic != line_obj.is_italic
+            or getattr(para, "is_underline", False) != getattr(line_obj, "is_underline", False)
+            or getattr(para, "is_strikethrough", False) != getattr(line_obj, "is_strikethrough", False)
+            or para_url != line_url
+        )
+        if para_has_rich:
+            if para_url != line_url and para_url is not None:
+                para.rich_text_runs = [para._resolve_run(r) for r in para.ensure_runs()]
+                para.link_url = None
+            else:
+                para.ensure_runs()
+            if para.rich_text_runs:
+                newline_run = para.rich_text_runs[-1]
+                if getattr(newline_run, "link_url", None) is not None and newline_run.link_url != line_url:
+                    para.rich_text_runs.append(TextSpanRun(text="\n", link_url=None))
+                else:
+                    newline_run.text += "\n"
+            else:
+                para.rich_text_runs.append(TextSpanRun(text="\n"))
+            para.rich_text_runs.extend(line_obj.get_effective_runs())
+            para.normalize_runs()
+        else:
+            para.text = f"{para.text}\n{line_obj.text or ''}"
+
+        para.bbox = (
+            min(float(para.bbox[0]), float(line_obj.bbox[0])),
+            min(float(para.bbox[1]), float(line_obj.bbox[1])),
+            max(float(para.bbox[2]), float(line_obj.bbox[2])),
+            max(float(para.bbox[3]), float(line_obj.bbox[3])),
+        )
+        para.original_bbox = para.bbox
+        para.x, para.y = para.bbox[0], para.bbox[1]
+        para.wrap_to_box = True
+        avg_dy = sum(dy_samples) / len(dy_samples)
+        para.line_spacing = round(max(0.9, min(2.5, avg_dy / max(float(para.font_size), 4.0))), 2)
+        para.char_boxes = []
+
+    return grouped_paras
+
+
+def extract_editable_text(doc, page_index, group_paragraphs: bool = False):
     """Extract editable text spans from a PDF page into EditableText models."""
     editable_texts = []
     if not doc or not (0 <= page_index < doc.page_count):
@@ -3543,7 +3712,7 @@ def extract_editable_text(doc, page_index):
 
         candidates, candidate_ys = _extract_candidate_horizontal_drawings(page_drawings)
 
-        for block in text_dict.get("blocks", []):
+        for block_idx, block in enumerate(text_dict.get("blocks", [])):
             if block.get("type") == 0:
                 for line in block.get("lines", []):
                     spans = line.get("spans", [])
@@ -3661,6 +3830,7 @@ def extract_editable_text(doc, page_index):
                         editable.original_baseline = editable.baseline
                         editable.original_rotation = editable.rotation
                         editable.page_number = page_index
+                        editable._block_index = block_idx
                         if line_rot != 0.0:
                             unrot_char_boxes = []
                             for c in all_chars:
@@ -3728,6 +3898,9 @@ def extract_editable_text(doc, page_index):
                         editable.link_url = uri
                         editable.original_link_url = uri
                         break
+
+        if group_paragraphs and editable_texts:
+            editable_texts = group_paragraph_editable_texts(editable_texts)
 
         return editable_texts, None
     except Exception as e:
@@ -7034,12 +7207,257 @@ def release_page_snapshots(doc):
     release_embedded_fonts_cache(doc)
     gc.collect(1)
 
+def _resolve_run_font_for_page(doc, page, base_obj, fam: str, is_b: bool, is_i: bool, sample_text: str, font_cache: dict):
+    """Resolve and cache PyMuPDF font args, fitz.Font measurer, and Base14 fallback for a TextSpanRun."""
+    eff_fam = fam or getattr(base_obj, "font_family_base", "Liberation Sans") or "Liberation Sans"
+    key = (eff_fam, bool(is_b), bool(is_i))
+    cached = font_cache.get(key)
+    if cached is not None:
+        return cached
+
+    proxy = EditableText(
+        x=getattr(base_obj, "x", 0.0),
+        y=getattr(base_obj, "y", 0.0),
+        text=sample_text or getattr(base_obj, "text", "") or "A",
+        font_size=float(getattr(base_obj, "font_size", 11.0)),
+        font_family=eff_fam,
+        page_number=getattr(base_obj, "page_number", None),
+    )
+    f_props = decompose_font_name(eff_fam, 0)
+    proxy.font_family_base = eff_fam
+    proxy.font_family_original = (
+        getattr(base_obj, "font_family_original", eff_fam)
+        if eff_fam == getattr(base_obj, "font_family_base", None)
+        else eff_fam
+    )
+    proxy.is_bold = bool(is_b)
+    proxy.is_italic = bool(is_i)
+    proxy.is_serif = bool(f_props.get("is_serif", False))
+    proxy.is_monospace = bool(f_props.get("is_monospace", False))
+    proxy.pdf_fontname_base14 = f_props.get("base14_code", getattr(base_obj, "pdf_fontname_base14", "helv"))
+
+    calc_font = _get_base14_font_variant(proxy.pdf_fontname_base14, proxy.is_bold, proxy.is_italic)
+    font_arg, error_msg = _get_font_args_for_pymupdf(proxy, doc=doc)
+    if error_msg:
+        font_arg, error_msg = _get_font_args_for_pymupdf(proxy, doc=None)
+    if error_msg:
+        res = ({"fontname": calc_font}, None, calc_font)
+        font_cache[key] = res
+        return res
+
+    fontname = font_arg.get("fontname", "helv")
+    fontfile = font_arg.get("fontfile", None)
+    fontbuffer = font_arg.get("fontbuffer", None)
+    font_obj = None
+    if fontbuffer is not None:
+        try:
+            page.insert_font(fontname=fontname, fontbuffer=fontbuffer)
+            font_obj = fitz.Font(fontbuffer=fontbuffer)
+            font_arg = {"fontname": fontname}
+        except Exception as exc:
+            print(f"Warning: embedded PDF font registration failed ({exc}); falling back to system font.")
+            font_arg, err2 = _get_font_args_for_pymupdf(proxy, doc=None)
+            if not err2:
+                fontname = font_arg.get("fontname", "helv")
+                fontfile = font_arg.get("fontfile", None)
+                try:
+                    font_obj = fitz.Font(fontname=fontname, fontfile=fontfile)
+                except Exception:
+                    pass
+    else:
+        try:
+            font_obj = fitz.Font(fontname=fontname, fontfile=fontfile)
+        except Exception:
+            pass
+
+    res = (font_arg, font_obj, calc_font)
+    font_cache[key] = res
+    return res
+
+
+def _bake_rich_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool, Optional[str]]:
+    """Bake a multi-run or custom-spaced EditableText natively onto a PyMuPDF page."""
+    rot = getattr(obj, "rotation", 0.0) % 360.0
+    cx = (obj.bbox[0] + obj.bbox[2]) / 2.0 if obj.bbox else obj.x
+    cy = (obj.bbox[1] + obj.bbox[3]) / 2.0 if obj.bbox else obj.y
+    rot_morph = (fitz.Point(cx, cy), fitz.Matrix(-rot)) if rot != 0.0 else None
+    mat = get_rotation_matrix(cx, cy, rot) if rot != 0.0 else None
+
+    font_cache: dict = {}
+    samples_by_key: dict = {}
+    for run in obj.get_effective_runs():
+        k = (run.font_family or obj.font_family_base, bool(run.bold), bool(run.italic))
+        samples_by_key[k] = samples_by_key.get(k, "") + (run.text or "")
+
+    box_key = (obj.font_family_base, bool(obj.is_bold), bool(obj.is_italic))
+    box_font_arg, _box_font_obj, _box_calc = _resolve_run_font_for_page(
+        doc, page, obj, obj.font_family_base, bool(obj.is_bold), bool(obj.is_italic),
+        samples_by_key.get(box_key, obj.text), font_cache
+    )
+
+    def _measure_rich_seg(seg_txt: str, fam: Optional[str], fs: float, bold: bool, italic: bool) -> float:
+        if not seg_txt:
+            return 0.0
+        eff_fam = fam or obj.font_family_base
+        s_txt = samples_by_key.get((eff_fam, bool(bold), bool(italic)), seg_txt)
+        _f_arg, f_obj, calc_f = _resolve_run_font_for_page(doc, page, obj, eff_fam, bold, italic, s_txt, font_cache)
+        if f_obj is not None:
+            try:
+                return float(f_obj.text_length(seg_txt, fontsize=fs))
+            except Exception:
+                pass
+        return float(fitz.get_text_length(seg_txt, fontname=calc_f, fontsize=fs))
+
+    base_fs = max(4.0, float(getattr(obj, "font_size", 11.0) or 11.0))
+    box_w = (obj.bbox[2] - obj.bbox[0]) if obj.bbox and (obj.bbox[2] > obj.bbox[0]) else None
+    wrap_to_box = bool(getattr(obj, "wrap_to_box", False))
+    wrap_box_w = (box_w + text_box_wrap_slack(base_fs)) if (wrap_to_box and box_w and box_w > 0) else None
+    layout_info = layout_text_box_lines(
+        obj,
+        box_width=wrap_box_w,
+        measure_fn=_measure_rich_seg,
+    )
+
+    align = getattr(obj, "alignment", "left") or "left"
+
+    def _emit_run_text(px: float, py: float, txt: str, fs: float, r_col, r_hscale: float, f_arg: dict):
+        if not txt:
+            return
+        pt = fitz.Point(px, py)
+        if abs(r_hscale - 1.0) > 1e-3:
+            if rot != 0.0 and mat is not None:
+                rot_pt = pt * mat
+                lin_m = fitz.Matrix(r_hscale, 0, 0, 1.0, 0, 0) * fitz.Matrix(-rot)
+                page.insert_text(rot_pt, txt, fontsize=fs, color=r_col, overlay=True, morph=(rot_pt, lin_m), **f_arg)
+            else:
+                page.insert_text(pt, txt, fontsize=fs, color=r_col, overlay=True,
+                                 morph=(pt, fitz.Matrix(r_hscale, 0, 0, 1.0, 0, 0)), **f_arg)
+        else:
+            page.insert_text(pt, txt, fontsize=fs, color=r_col, overlay=True, morph=rot_morph, **f_arg)
+
+    for linfo in layout_info["lines"]:
+        line_max_fs = float(linfo.get("max_font_size", base_fs))
+        line_y = obj.baseline + float(linfo["y_offset"]) + max(0.0, (line_max_fs - base_fs) * 0.85)
+        indent_x = float(linfo["indent_x"])
+        list_prefix = linfo["list_prefix"]
+        if list_prefix:
+            page.insert_text(fitz.Point(obj.x, line_y), list_prefix, fontsize=base_fs,
+                             color=obj.color, overlay=True, morph=rot_morph, **box_font_arg)
+
+        line_w = float(linfo["width"])
+        content_x0 = obj.x + indent_x
+        avail_box_w = max(8.0, box_w - indent_x) if box_w else None
+        w_avail = avail_box_w if (avail_box_w and avail_box_w > line_w) else line_w
+
+        if align == "center":
+            line_start_x = content_x0 + max(0.0, (w_avail - line_w) / 2.0)
+        elif align == "right":
+            line_start_x = content_x0 + max(0.0, w_avail - line_w)
+        else:
+            line_start_x = content_x0
+
+        plain_line = linfo["plain_text"]
+        space_count = plain_line.count(" ")
+        is_justified = (
+            align == "justify" and avail_box_w and avail_box_w > line_w
+            and not linfo["is_last_in_paragraph"] and space_count > 0
+        )
+        extra_per_space = ((avail_box_w - line_w) / space_count) if is_justified else 0.0
+
+        curr_x = line_start_x
+        for seg in linfo["segments"]:
+            seg_text = seg["text"]
+            if not seg_text:
+                continue
+            run = seg["run"]
+            eff_fs = float(seg["eff_font_size"])
+            r_fam = run.font_family or obj.font_family_base
+            s_txt = samples_by_key.get((r_fam, bool(run.bold), bool(run.italic)), seg_text)
+            seg_f_arg, seg_f_obj, seg_calc_f = _resolve_run_font_for_page(
+                doc, page, obj, r_fam, bool(run.bold), bool(run.italic), s_txt, font_cache
+            )
+            r_col = run.color if run.color is not None else obj.color
+            r_hscale = max(0.25, min(3.0, float(run.horizontal_scale if run.horizontal_scale is not None else 100.0) / 100.0))
+            r_cspace = float(run.char_spacing or 0.0)
+            r_ref_fs = float(run.font_size if run.font_size is not None else base_fs)
+
+            if run.superscript:
+                seg_y = line_y - (r_ref_fs * 0.35)
+            elif run.subscript:
+                seg_y = line_y + (r_ref_fs * 0.20)
+            else:
+                seg_y = line_y
+
+            seg_start_x = curr_x
+            if abs(r_cspace) > 1e-3:
+                for ch in seg_text:
+                    ch_base_w = _measure_rich_seg(ch, r_fam, eff_fs, bool(run.bold), bool(run.italic))
+                    _emit_run_text(curr_x, seg_y, ch, eff_fs, r_col, r_hscale, seg_f_arg)
+                    curr_x += ch_base_w * r_hscale + r_cspace + (extra_per_space if ch == " " else 0.0)
+            elif is_justified and " " in seg_text:
+                for chunk in re.findall(r"\S+|[ \t]+", seg_text):
+                    chunk_base_w = _measure_rich_seg(chunk, r_fam, eff_fs, bool(run.bold), bool(run.italic))
+                    if not chunk.isspace():
+                        _emit_run_text(curr_x, seg_y, chunk, eff_fs, r_col, r_hscale, seg_f_arg)
+                    curr_x += chunk_base_w * r_hscale + (extra_per_space * len(chunk) if chunk.isspace() else 0.0)
+            else:
+                _emit_run_text(curr_x, seg_y, seg_text, eff_fs, r_col, r_hscale, seg_f_arg)
+                curr_x += float(seg["width"])
+
+            drawn_w = max(0.0, curr_x - seg_start_x)
+            if drawn_w > 0.0:
+                if run.underline or getattr(run, "link_url", None) or getattr(obj, "link_url", None):
+                    p1 = fitz.Point(seg_start_x, seg_y + 1.5)
+                    p2 = fitz.Point(seg_start_x + drawn_w, seg_y + 1.5)
+                    if mat is not None:
+                        p1, p2 = p1 * mat, p2 * mat
+                    page.draw_line(p1, p2, color=r_col, width=0.8)
+                if run.strikethrough:
+                    sp1 = fitz.Point(seg_start_x, seg_y - eff_fs * 0.3)
+                    sp2 = fitz.Point(seg_start_x + drawn_w, seg_y - eff_fs * 0.3)
+                    if mat is not None:
+                        sp1, sp2 = sp1 * mat, sp2 * mat
+                    page.draw_line(sp1, sp2, color=r_col, width=0.8)
+                r_link = getattr(run, "link_url", None)
+                if r_link and not getattr(obj, "link_url", None):
+                    r_rect = fitz.Rect(seg_start_x, seg_y - eff_fs, seg_start_x + drawn_w, seg_y + eff_fs * 0.25)
+                    r_from = r_rect.quad * mat if mat is not None else r_rect.quad
+                    r_link_rect = r_from.rect if hasattr(r_from, "rect") else fitz.Rect(r_from)
+                    page.insert_link({"kind": fitz.LINK_URI, "from": r_link_rect, "uri": r_link})
+
+        # Insert link annotation if the line contains a hyperlink or box has link_url
+        has_obj_link = bool(getattr(obj, "link_url", None))
+        if has_obj_link and line_w > 0.0:
+            link_rect = fitz.Rect(line_start_x, line_y - base_fs, line_start_x + line_w, line_y + base_fs * 0.2)
+            link_from = link_rect.quad * mat if mat is not None else link_rect.quad
+            rect_l = link_from.rect if hasattr(link_from, "rect") else fitz.Rect(link_from)
+            page.insert_link({"kind": fitz.LINK_URI, "from": rect_l, "uri": obj.link_url})
+        elif "http" in plain_line or "www." in plain_line:
+            for match in re.finditer(r"(https?://[^\s]+|www\.[^\s]+)", plain_line):
+                pre_w = _measure_rich_seg(plain_line[:match.start()], obj.font_family_base, base_fs, obj.is_bold, obj.is_italic)
+                m_w = _measure_rich_seg(match.group(0), obj.font_family_base, base_fs, obj.is_bold, obj.is_italic)
+                link_rect = fitz.Rect(line_start_x + pre_w, line_y - base_fs, line_start_x + pre_w + m_w, line_y + base_fs * 0.2)
+                uri = match.group(0)
+                if not uri.startswith(("http://", "https://", "mailto:")):
+                    uri = "https://" + uri
+                link_from = link_rect.quad * mat if mat is not None else link_rect.quad
+                rect_l = link_from.rect if hasattr(link_from, "rect") else fitz.Rect(link_from)
+                page.insert_link({"kind": fitz.LINK_URI, "from": rect_l, "uri": uri})
+
+    return True, None
+
+
 def _apply_single_object_to_page(doc, page, obj):
     """Render a single object (text, image, shape, stroke) onto a PDF page with transforms."""
     rot = getattr(obj, "rotation", 0.0) % 360.0
 
     if isinstance(obj, EditableText):
         if obj.text:
+            has_rich = hasattr(obj, "has_rich_runs") and obj.has_rich_runs()
+            cspace_box = float(getattr(obj, "char_spacing", 0.0) or 0.0)
+            hscale_box = float(getattr(obj, "horizontal_scale", 100.0) or 100.0)
+            if has_rich or abs(cspace_box) > 1e-3 or abs(hscale_box - 100.0) > 1e-3:
+                return _bake_rich_editable_text_to_page(doc, page, obj)
             font_arg, error_msg = _get_font_args_for_pymupdf(obj, doc=doc)
             if error_msg:
                 return False, error_msg
@@ -7099,9 +7517,10 @@ def _apply_single_object_to_page(doc, page, obj):
                             pass
                     return fitz.get_text_length(seg_txt, fontname=calc_font, fontsize=fs)
 
+                wrap_box_w = (box_w + text_box_wrap_slack(obj.font_size)) if (wrap_to_box and box_w and box_w > 0) else None
                 layout_info = layout_text_box_lines(
                     obj,
-                    box_width=(box_w if wrap_to_box else None),
+                    box_width=wrap_box_w,
                     measure_fn=_measure_layout_seg,
                 )
                 line_records = [
