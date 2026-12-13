@@ -8,7 +8,13 @@ try:
 except ImportError:
     import fitz
 
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Pango
+
 from word_sys_pdf_editor.models import (
+    DocumentSession,
     EditableText,
     TextSpanRun,
     layout_text_box_lines,
@@ -295,6 +301,212 @@ class TestWrappedPdfBakingAndUndo(unittest.TestCase):
         um.redo()
         self.assertAlmostEqual(t.bbox[2] - t.bbox[0], 220.0, places=1)
         doc.close()
+
+
+class TestLivePartialSelectionAndMoreFormat(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if Gdk.Display.get_default() is not None:
+            try:
+                cls.app = Adw.Application(application_id="org.wordsys.test.richtextui")
+                cls.app.register(None)
+            except Exception:
+                cls.app = None
+        else:
+            cls.app = None
+
+    def _create_win_with_text(self, text="Hello rich world", wrap_to_box=False):
+        if self.app is None:
+            self.skipTest("No display available for GTK4 UI tests")
+        win = PdfEditorWindow(application=self.app)
+        win.font_scan_in_progress = False
+        doc = fitz.open()
+        doc.new_page(width=595, height=842)
+        sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+        win.set_active_session(sess)
+        win.view_mode = False
+        win.set_continuous_scroll_mode(False)
+        win._populate_font_combo()
+        win.current_page_index = 0
+        win.zoom_level = 1.0
+        win.current_pdf_page_width = 595
+        win.current_pdf_page_height = 842
+
+        t_obj = EditableText(
+            x=60.0,
+            y=100.0,
+            text=text,
+            font_size=14.0,
+            font_family="Liberation Sans",
+            color=(0.0, 0.0, 0.0),
+            page_number=0,
+            is_new=False,
+            wrap_to_box=wrap_to_box,
+        )
+        t_obj.is_baked = True
+        t_obj.bbox = (60.0, 100.0, 240.0, 125.0)
+        t_obj.original_bbox = t_obj.bbox
+        sess.editable_texts = [t_obj]
+        win.selected_text = t_obj
+        win._update_text_format_controls(t_obj)
+        return win, sess, t_obj
+
+    def test_inline_partial_selection_formatting_preserves_single_box_and_syncs_tags(self):
+        win, sess, t_obj = self._create_win_with_text("Hello rich world")
+        try:
+            win._show_inline_editor(t_obj)
+            self.assertIsNotNone(win.inline_editor_widget)
+            self.assertIsNotNone(win.inline_editor_tv)
+            buf = win.inline_editor_tv.get_buffer()
+
+            # Select only "rich" -> [6, 10)
+            buf.select_range(buf.get_iter_at_offset(6), buf.get_iter_at_offset(10))
+
+            red = Gdk.RGBA()
+            red.red, red.green, red.blue, red.alpha = 0.85, 0.1, 0.1, 1.0
+            win.color_button.set_rgba(red)
+            win.on_text_format_changed(win.color_button)
+
+            win.bold_button.set_active(True)
+            win.on_text_format_changed(win.bold_button)
+
+            win.superscript_button.set_active(True)
+            win.on_text_format_changed(win.superscript_button)
+
+            # Box remains intact and inline editor stays open with selection preserved
+            self.assertIsNotNone(win.inline_editor_widget)
+            self.assertEqual(len(sess.editable_texts), 1)
+            self.assertEqual(t_obj.text, "Hello rich world")
+            self.assertEqual(len(t_obj.rich_text_runs), 3)
+            self.assertEqual(t_obj.rich_text_runs[1].text, "rich")
+            self.assertTrue(t_obj.rich_text_runs[1].bold)
+            self.assertTrue(t_obj.rich_text_runs[1].superscript)
+            self.assertAlmostEqual(t_obj.rich_text_runs[1].color[0], 0.85, places=2)
+            self.assertFalse(t_obj.rich_text_runs[0].bold)
+            self.assertFalse(t_obj.rich_text_runs[2].bold)
+
+            # Verify per-run Gtk.TextTags applied in buffer
+            tag_table = buf.get_tag_table()
+            mid_tag = tag_table.lookup("rich_run_1")
+            self.assertIsNotNone(mid_tag)
+            fd = mid_tag.get_property("font-desc")
+            self.assertEqual(fd.get_weight(), Pango.Weight.BOLD)
+            self.assertGreater(mid_tag.get_property("rise"), 0)
+            it_mid = buf.get_iter_at_offset(7)
+            self.assertTrue(it_mid.has_tag(mid_tag))
+
+            # Selection preserved for chained formatting
+            bounds = buf.get_selection_bounds()
+            self.assertEqual(bounds[-2].get_offset(), 6)
+            self.assertEqual(bounds[-1].get_offset(), 10)
+
+            # Moving caret into plain run [0, 1) syncs toolbar back to plain state via mark-set
+            buf.place_cursor(buf.get_iter_at_offset(2))
+            self.assertFalse(win.bold_button.get_active())
+            self.assertFalse(win.superscript_button.get_active())
+
+            # Moving selection onto "rich" syncs toolbar to bold + superscript
+            buf.select_range(buf.get_iter_at_offset(6), buf.get_iter_at_offset(10))
+            self.assertTrue(win.bold_button.get_active())
+            self.assertTrue(win.superscript_button.get_active())
+
+            # Commit produces single atomic undo command; Undo & Redo preserve runs
+            win._commit_inline_edit()
+            self.assertIsNone(win.inline_editor_widget)
+            self.assertTrue(win.undo_manager.can_undo())
+            self.assertEqual(len(t_obj.rich_text_runs), 3)
+
+            win.undo_manager.undo()
+            self.assertEqual(t_obj.rich_text_runs, [])
+            self.assertEqual(t_obj.text, "Hello rich world")
+
+            win.undo_manager.redo()
+            self.assertEqual(len(t_obj.rich_text_runs), 3)
+            self.assertTrue(t_obj.rich_text_runs[1].bold)
+        finally:
+            win.doc = None
+            sess.close()
+            win.destroy()
+
+    def test_inline_escape_cancels_partial_selection_runs(self):
+        win, sess, t_obj = self._create_win_with_text("Hello rich world")
+        try:
+            win._show_inline_editor(t_obj)
+            buf = win.inline_editor_tv.get_buffer()
+            buf.select_range(buf.get_iter_at_offset(6), buf.get_iter_at_offset(10))
+            win.italic_button.set_active(True)
+            win.on_text_format_changed(win.italic_button)
+            self.assertEqual(len(t_obj.rich_text_runs), 3)
+
+            win._cancel_inline_editor()
+            self.assertIsNone(win.inline_editor_widget)
+            self.assertEqual(t_obj.rich_text_runs, [])
+            self.assertFalse(t_obj.is_italic)
+        finally:
+            win.doc = None
+            sess.close()
+            win.destroy()
+
+    def test_more_format_popover_controls_mutual_exclusion_and_wrap_width_preservation(self):
+        win, sess, t_obj = self._create_win_with_text("Wrapped paragraph spacing check", wrap_to_box=True)
+        try:
+            orig_w = t_obj.bbox[2] - t_obj.bbox[0]
+            self.assertIsNotNone(getattr(win, "more_format_button", None))
+            self.assertIsNotNone(getattr(win, "more_format_popover", None))
+            for attr in (
+                "superscript_button", "subscript_button",
+                "list_bullet_button", "list_numbered_button",
+                "line_spacing_spin", "paragraph_spacing_spin",
+                "horizontal_scale_spin", "char_spacing_spin",
+            ):
+                self.assertIsNotNone(getattr(win, attr, None))
+
+            # Superscript/subscript mutual exclusion
+            win.superscript_button.set_active(True)
+            win.on_text_format_changed(win.superscript_button)
+            win.subscript_button.set_active(True)
+            win.on_text_format_changed(win.subscript_button)
+            self.assertFalse(win.superscript_button.get_active())
+            self.assertTrue(t_obj.rich_text_runs[0].subscript)
+
+            # Bullet / numbered list mutual exclusion
+            win.list_bullet_button.set_active(True)
+            win.on_text_format_changed(win.list_bullet_button)
+            self.assertEqual(t_obj.list_style, "bullet")
+            win.list_numbered_button.set_active(True)
+            win.on_text_format_changed(win.list_numbered_button)
+            self.assertFalse(win.list_bullet_button.get_active())
+            self.assertEqual(t_obj.list_style, "numbered")
+
+            # Spacing & scaling updates keep wrapped box width preserved
+            win.line_spacing_spin.set_value(1.65)
+            win.on_text_format_changed(win.line_spacing_spin)
+            win.paragraph_spacing_spin.set_value(10.0)
+            win.on_text_format_changed(win.paragraph_spacing_spin)
+            win.horizontal_scale_spin.set_value(125.0)
+            win.on_text_format_changed(win.horizontal_scale_spin)
+            win.char_spacing_spin.set_value(2.4)
+            win.on_text_format_changed(win.char_spacing_spin)
+
+            self.assertAlmostEqual(t_obj.line_spacing, 1.65, places=2)
+            self.assertAlmostEqual(t_obj.paragraph_spacing, 10.0, places=1)
+            self.assertAlmostEqual(t_obj.horizontal_scale, 125.0, places=1)
+            self.assertAlmostEqual(t_obj.char_spacing, 2.4, places=1)
+            self.assertAlmostEqual(t_obj.bbox[2] - t_obj.bbox[0], orig_w, places=1)
+
+            # Controls sync cleanly back from object properties
+            win._update_text_format_controls(None)
+            self.assertAlmostEqual(win.line_spacing_spin.get_value(), 1.20, places=2)
+            win._update_text_format_controls(t_obj)
+            self.assertAlmostEqual(win.line_spacing_spin.get_value(), 1.65, places=2)
+            self.assertAlmostEqual(win.paragraph_spacing_spin.get_value(), 10.0, places=1)
+            self.assertAlmostEqual(win.horizontal_scale_spin.get_value(), 125.0, places=1)
+            self.assertAlmostEqual(win.char_spacing_spin.get_value(), 2.4, places=1)
+            self.assertTrue(win.list_numbered_button.get_active())
+        finally:
+            win.doc = None
+            sess.close()
+            win.destroy()
 
 
 if __name__ == "__main__":

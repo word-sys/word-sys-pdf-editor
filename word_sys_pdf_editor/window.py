@@ -1054,6 +1054,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._last_is_strikethrough = False
         self._last_alignment = 'left'
         self._last_color = (0.0, 0.0, 0.0)
+        self._last_line_spacing = 1.2
+        self._last_paragraph_spacing = 0.0
+        self._last_char_spacing = 0.0
+        self._last_horizontal_scale = 100.0
+        self._last_list_style = "none"
+        self._last_is_superscript = False
+        self._last_is_subscript = False
+        self._inline_editor_run_tags = []
+        self._inline_last_selection_range = None
+        self._updating_format_controls = False
 
         self.view_mode = True
         self.view_sel_start = None
@@ -3656,6 +3666,95 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.link_button.connect("clicked", self.on_insert_edit_link_clicked)
         self.text_format_box.append(self.link_button)
 
+        self.more_format_button = Gtk.MenuButton()
+        self.more_format_button.set_icon_name("view-more-symbolic")
+        self.more_format_button.set_tooltip_text(_("more_format_tip"))
+
+        more_pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        more_pop_box.set_margin_start(12)
+        more_pop_box.set_margin_end(12)
+        more_pop_box.set_margin_top(12)
+        more_pop_box.set_margin_bottom(12)
+
+        script_hdr = Gtk.Label(label=_("format_script_lists_label"), xalign=0)
+        script_hdr.add_css_class("heading")
+        more_pop_box.append(script_hdr)
+
+        script_list_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        script_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        script_group.add_css_class("linked")
+        self.superscript_button = Gtk.ToggleButton(label="T\u00b9")
+        self.superscript_button.set_tooltip_text(_("superscript_tip"))
+        self.superscript_button.connect("toggled", self.on_text_format_changed)
+        script_group.append(self.superscript_button)
+
+        self.subscript_button = Gtk.ToggleButton(label="T\u2081")
+        self.subscript_button.set_tooltip_text(_("subscript_tip"))
+        self.subscript_button.connect("toggled", self.on_text_format_changed)
+        script_group.append(self.subscript_button)
+        script_list_row.append(script_group)
+
+        script_list_row.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        list_group = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        list_group.add_css_class("linked")
+        self.list_bullet_button = Gtk.ToggleButton(icon_name="view-list-bullet-symbolic")
+        self.list_bullet_button.set_tooltip_text(_("list_bullet_tip"))
+        self.list_bullet_button.connect("toggled", self.on_text_format_changed)
+        list_group.append(self.list_bullet_button)
+
+        self.list_numbered_button = Gtk.ToggleButton(label="1.")
+        self.list_numbered_button.set_tooltip_text(_("list_numbered_tip"))
+        self.list_numbered_button.connect("toggled", self.on_text_format_changed)
+        list_group.append(self.list_numbered_button)
+        script_list_row.append(list_group)
+        more_pop_box.append(script_list_row)
+
+        more_pop_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        spacing_grid = Gtk.Grid(column_spacing=10, row_spacing=6)
+        self.line_spacing_spin = Gtk.SpinButton.new_with_range(0.5, 4.0, 0.05)
+        self.line_spacing_spin.set_digits(2)
+        self.line_spacing_spin.set_value(1.20)
+        self.line_spacing_spin.set_tooltip_text(_("line_spacing_tip"))
+        self.line_spacing_spin.connect("value-changed", self.on_text_format_changed)
+
+        self.paragraph_spacing_spin = Gtk.SpinButton.new_with_range(0.0, 72.0, 1.0)
+        self.paragraph_spacing_spin.set_digits(1)
+        self.paragraph_spacing_spin.set_value(0.0)
+        self.paragraph_spacing_spin.set_tooltip_text(_("paragraph_spacing_tip"))
+        self.paragraph_spacing_spin.connect("value-changed", self.on_text_format_changed)
+
+        self.horizontal_scale_spin = Gtk.SpinButton.new_with_range(25.0, 300.0, 5.0)
+        self.horizontal_scale_spin.set_digits(0)
+        self.horizontal_scale_spin.set_value(100.0)
+        self.horizontal_scale_spin.set_tooltip_text(_("horizontal_scale_tip"))
+        self.horizontal_scale_spin.connect("value-changed", self.on_text_format_changed)
+
+        self.char_spacing_spin = Gtk.SpinButton.new_with_range(-5.0, 25.0, 0.2)
+        self.char_spacing_spin.set_digits(1)
+        self.char_spacing_spin.set_value(0.0)
+        self.char_spacing_spin.set_tooltip_text(_("char_spacing_tip"))
+        self.char_spacing_spin.connect("value-changed", self.on_text_format_changed)
+
+        for row_idx, (lbl_key, spin_w) in enumerate((
+            ("line_spacing_label", self.line_spacing_spin),
+            ("paragraph_spacing_label", self.paragraph_spacing_spin),
+            ("horizontal_scale_label", self.horizontal_scale_spin),
+            ("char_spacing_label", self.char_spacing_spin),
+        )):
+            lbl = Gtk.Label(label=_(lbl_key), xalign=0)
+            lbl.set_hexpand(True)
+            spacing_grid.attach(lbl, 0, row_idx, 1, 1)
+            spacing_grid.attach(spin_w, 1, row_idx, 1, 1)
+
+        more_pop_box.append(spacing_grid)
+
+        self.more_format_popover = Gtk.Popover()
+        self.more_format_popover.set_child(more_pop_box)
+        self.more_format_button.set_popover(self.more_format_popover)
+        self.text_format_box.append(self.more_format_button)
+
         self.toolbar_row2.append(self.text_format_box)
 
         self.shape_toolbar_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6)
@@ -5855,7 +5954,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'strikethrough_button') and self.strikethrough_button:
             self.strikethrough_button.set_sensitive(format_enabled_base)
         for btn in [getattr(self, 'align_left_button', None), getattr(self, 'align_center_button', None),
-                    getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None)]:
+                    getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None),
+                    getattr(self, 'more_format_button', None)]:
             if btn: btn.set_sensitive(format_enabled_base)
 
         if hasattr(self, 'shape_toolbar_box'):
@@ -5908,7 +6008,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.shape_transparent_toggle.handler_unblock_by_func(self.on_shape_format_changed)
 
         if text_selected:
-            self._update_text_format_controls(self.selected_text)
+            sel_override = None
+            if (
+                getattr(self, 'inline_editor_widget', None) is not None
+                and getattr(self, 'inline_editor_tv', None) is not None
+                and getattr(self, 'inline_editor_text_obj', None) is self.selected_text
+                and hasattr(self.selected_text, 'get_style_at_range')
+            ):
+                buf = self.inline_editor_tv.get_buffer()
+                bounds = buf.get_selection_bounds()
+                if isinstance(bounds, tuple) and len(bounds) == 2:
+                    s_off, e_off = bounds[0].get_offset(), bounds[1].get_offset()
+                elif isinstance(bounds, tuple) and len(bounds) == 3 and bounds[0]:
+                    s_off, e_off = bounds[1].get_offset(), bounds[2].get_offset()
+                else:
+                    ins_m = buf.get_insert()
+                    ins_o = buf.get_iter_at_mark(ins_m).get_offset() if ins_m is not None else 0
+                    s_off, e_off = ins_o, ins_o
+                sel_override = self.selected_text.get_style_at_range(s_off, e_off)
+            self._update_text_format_controls(self.selected_text, style_override=sel_override)
         elif not self.inline_editor_widget:
             self._update_text_format_controls(None)
 
@@ -13391,166 +13509,253 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Alias for backward compatibility."""
         self._handle_add_image_click(page_x_unzoomed, page_y_unzoomed)
 
-    def _update_text_format_controls(self, text_obj):
-        """Update text format controls."""
-        if not text_obj or self.font_scan_in_progress:
-            if self.tool_mode == "add_text":
+    def _get_all_more_format_widgets(self):
+        """Return existing More Format popover widgets connected to on_text_format_changed."""
+        return [
+            w for w in (
+                getattr(self, 'superscript_button', None),
+                getattr(self, 'subscript_button', None),
+                getattr(self, 'list_bullet_button', None),
+                getattr(self, 'list_numbered_button', None),
+                getattr(self, 'line_spacing_spin', None),
+                getattr(self, 'paragraph_spacing_spin', None),
+                getattr(self, 'horizontal_scale_spin', None),
+                getattr(self, 'char_spacing_spin', None),
+            )
+            if w is not None
+        ]
+
+    def _get_current_list_style(self) -> str:
+        """Return active list style string ('bullet', 'numbered', or 'none')."""
+        if getattr(self, 'list_bullet_button', None) and self.list_bullet_button.get_active():
+            return "bullet"
+        if getattr(self, 'list_numbered_button', None) and self.list_numbered_button.get_active():
+            return "numbered"
+        return "none"
+
+    def _update_text_format_controls(self, text_obj, style_override=None):
+        """Update text format controls (optionally using a partial-selection `style_override` dict)."""
+        self._updating_format_controls = True
+        try:
+            if not text_obj or self.font_scan_in_progress:
+                if self.tool_mode == "add_text":
+                    return
+                if not self.font_scan_in_progress and self.font_combo.get_sensitive():
+                    self.font_combo.handler_block_by_func(self.on_text_format_changed)
+                    self.font_combo.set_active(0)
+                    self.font_combo.handler_unblock_by_func(self.on_text_format_changed)
+
+                self.font_size_spin.handler_block_by_func(self.on_text_format_changed)
+                self.font_size_spin.set_value(11)
+                self.font_size_spin.handler_unblock_by_func(self.on_text_format_changed)
+
+                default_rgba = Gdk.RGBA(); default_rgba.parse("black")
+                self.color_button.handler_block_by_func(self.on_text_format_changed)
+                self.color_button.set_rgba(default_rgba)
+                self.color_button.handler_unblock_by_func(self.on_text_format_changed)
+
+                if self.bold_button:
+                    self.bold_button.handler_block_by_func(self.on_text_format_changed)
+                    self.bold_button.set_active(False)
+                    self.bold_button.handler_unblock_by_func(self.on_text_format_changed)
+                if self.italic_button:
+                    self.italic_button.handler_block_by_func(self.on_text_format_changed)
+                    self.italic_button.set_active(False)
+                    self.italic_button.handler_unblock_by_func(self.on_text_format_changed)
+                if hasattr(self, 'underline_button') and self.underline_button:
+                    self.underline_button.handler_block_by_func(self.on_text_format_changed)
+                    self.underline_button.set_active(False)
+                    self.underline_button.handler_unblock_by_func(self.on_text_format_changed)
+                if hasattr(self, 'strikethrough_button') and self.strikethrough_button:
+                    self.strikethrough_button.handler_block_by_func(self.on_text_format_changed)
+                    self.strikethrough_button.set_active(False)
+                    self.strikethrough_button.handler_unblock_by_func(self.on_text_format_changed)
+                if hasattr(self, 'link_button') and self.link_button:
+                    self.link_button.set_sensitive(False)
+                    self.link_button.set_tooltip_text(_("insert_link_tip"))
+                align_btns = [getattr(self, 'align_left_button', None), getattr(self, 'align_center_button', None),
+                              getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None)]
+                for b in align_btns:
+                    if b:
+                        b.handler_block_by_func(self.on_text_format_changed)
+                cur_align = getattr(self, '_last_alignment', 'left')
+                target_btn = getattr(self, 'align_left_button', None)
+                if cur_align == 'center' and getattr(self, 'align_center_button', None):
+                    target_btn = self.align_center_button
+                elif cur_align == 'right' and getattr(self, 'align_right_button', None):
+                    target_btn = self.align_right_button
+                elif cur_align == 'justify' and getattr(self, 'align_justify_button', None):
+                    target_btn = self.align_justify_button
+
+                for b in align_btns:
+                    if b and b != target_btn and b.get_active():
+                        b.set_active(False)
+                if target_btn and not target_btn.get_active():
+                    target_btn.set_active(True)
+
+                for b in align_btns:
+                    if b:
+                        b.handler_unblock_by_func(self.on_text_format_changed)
+
+                more_widgets = self._get_all_more_format_widgets()
+                for mw in more_widgets:
+                    mw.handler_block_by_func(self.on_text_format_changed)
+                try:
+                    for tb in (getattr(self, 'superscript_button', None), getattr(self, 'subscript_button', None),
+                               getattr(self, 'list_bullet_button', None), getattr(self, 'list_numbered_button', None)):
+                        if tb:
+                            tb.set_active(False)
+                    if getattr(self, 'line_spacing_spin', None):
+                        self.line_spacing_spin.set_value(1.20)
+                    if getattr(self, 'paragraph_spacing_spin', None):
+                        self.paragraph_spacing_spin.set_value(0.0)
+                    if getattr(self, 'horizontal_scale_spin', None):
+                        self.horizontal_scale_spin.set_value(100.0)
+                    if getattr(self, 'char_spacing_spin', None):
+                        self.char_spacing_spin.set_value(0.0)
+                finally:
+                    for mw in more_widgets:
+                        mw.handler_unblock_by_func(self.on_text_format_changed)
                 return
-            if not self.font_scan_in_progress and self.font_combo.get_sensitive():
-                self.font_combo.handler_block_by_func(self.on_text_format_changed)
-                self.font_combo.set_active(0)
-                self.font_combo.handler_unblock_by_func(self.on_text_format_changed)
 
-            self.font_size_spin.handler_block_by_func(self.on_text_format_changed)
-            self.font_size_spin.set_value(11)
-            self.font_size_spin.handler_unblock_by_func(self.on_text_format_changed)
-
-            default_rgba = Gdk.RGBA(); default_rgba.parse("black")
-            self.color_button.handler_block_by_func(self.on_text_format_changed)
-            self.color_button.set_rgba(default_rgba)
-            self.color_button.handler_unblock_by_func(self.on_text_format_changed)
-
-            if self.bold_button:
-                self.bold_button.handler_block_by_func(self.on_text_format_changed)
-                self.bold_button.set_active(False)
-                self.bold_button.handler_unblock_by_func(self.on_text_format_changed)
-            if self.italic_button:
-                self.italic_button.handler_block_by_func(self.on_text_format_changed)
-                self.italic_button.set_active(False)
-                self.italic_button.handler_unblock_by_func(self.on_text_format_changed)
-            if hasattr(self, 'underline_button') and self.underline_button:
-                self.underline_button.handler_block_by_func(self.on_text_format_changed)
-                self.underline_button.set_active(False)
-                self.underline_button.handler_unblock_by_func(self.on_text_format_changed)
-            if hasattr(self, 'strikethrough_button') and self.strikethrough_button:
-                self.strikethrough_button.handler_block_by_func(self.on_text_format_changed)
-                self.strikethrough_button.set_active(False)
-                self.strikethrough_button.handler_unblock_by_func(self.on_text_format_changed)
-            if hasattr(self, 'link_button') and self.link_button:
-                self.link_button.set_sensitive(False)
-                self.link_button.set_tooltip_text(_("insert_link_tip"))
+            self._ensure_font_combo_populated()
+            signals_blocked = False
             align_btns = [getattr(self, 'align_left_button', None), getattr(self, 'align_center_button', None),
                           getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None)]
-            for b in align_btns:
-                if b:
-                    b.handler_block_by_func(self.on_text_format_changed)
-            cur_align = getattr(self, '_last_alignment', 'left')
-            target_btn = getattr(self, 'align_left_button', None)
-            if cur_align == 'center' and getattr(self, 'align_center_button', None):
-                target_btn = self.align_center_button
-            elif cur_align == 'right' and getattr(self, 'align_right_button', None):
-                target_btn = self.align_right_button
-            elif cur_align == 'justify' and getattr(self, 'align_justify_button', None):
-                target_btn = self.align_justify_button
-
-            for b in align_btns:
-                if b and b != target_btn and b.get_active():
-                    b.set_active(False)
-            if target_btn and not target_btn.get_active():
-                target_btn.set_active(True)
-
-            for b in align_btns:
-                if b:
-                    b.handler_unblock_by_func(self.on_text_format_changed)
-            return
-
-        self._ensure_font_combo_populated()
-        signals_blocked = False
-        align_btns = [getattr(self, 'align_left_button', None), getattr(self, 'align_center_button', None),
-                      getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None)]
-        try:
+            more_widgets = self._get_all_more_format_widgets()
             widgets_to_block = [self.font_combo, self.font_size_spin, self.color_button, self.bold_button,
                                 self.italic_button, getattr(self, 'underline_button', None),
-                                getattr(self, 'strikethrough_button', None)] + [b for b in align_btns if b]
-            for widget in widgets_to_block:
-                if widget: widget.handler_block_by_func(self.on_text_format_changed)
-            signals_blocked = True
+                                getattr(self, 'strikethrough_button', None)] + [b for b in align_btns if b] + more_widgets
+            try:
+                for widget in widgets_to_block:
+                    if widget: widget.handler_block_by_func(self.on_text_format_changed)
+                signals_blocked = True
 
-            active_font_index = -1
-            target_family_base = text_obj.font_family_base 
-            normalized_target_family_base = target_family_base.replace(" ", "").lower() if target_family_base else ""
+                ov = style_override if isinstance(style_override, dict) else None
+                active_font_index = -1
+                target_family_base = (ov.get('font_family') if ov else None) or text_obj.font_family_base
+                normalized_target_family_base = target_family_base.replace(" ", "").lower() if target_family_base else ""
 
-            if target_family_base and utils.FONT_FAMILY_LIST_SORTED:
-                model = self.font_combo.get_model()
-                if model:
-                    for i, row in enumerate(model):
-                        combo_family_key = row[1]
-                        normalized_combo_key = combo_family_key.replace(" ", "").lower()
-                        if normalized_combo_key == normalized_target_family_base:
-                            active_font_index = i
-                            break
-                
-                if active_font_index == -1 and model:
-                    for i, row in enumerate(model):
-                        combo_family_key = row[1]
-                        if target_family_base and combo_family_key and target_family_base.lower() in combo_family_key.lower():
-                            active_font_index = i
-                            break
-                        elif target_family_base and combo_family_key and combo_family_key.lower() in target_family_base.lower():
-                            active_font_index = i
-                            break
-                    if active_font_index == -1 and target_family_base:
-                        # Register embedded/document font into combo store
-                        self.font_store.append([target_family_base, target_family_base])
-                        active_font_index = len(self.font_store) - 1
-                    elif active_font_index == -1 and len(model) > 0:
-                        active_font_index = 0
+                if target_family_base and utils.FONT_FAMILY_LIST_SORTED:
+                    model = self.font_combo.get_model()
+                    if model:
+                        for i, row in enumerate(model):
+                            combo_family_key = row[1]
+                            normalized_combo_key = combo_family_key.replace(" ", "").lower()
+                            if normalized_combo_key == normalized_target_family_base:
+                                active_font_index = i
+                                break
 
+                    if active_font_index == -1 and model:
+                        for i, row in enumerate(model):
+                            combo_family_key = row[1]
+                            if target_family_base and combo_family_key and target_family_base.lower() in combo_family_key.lower():
+                                active_font_index = i
+                                break
+                            elif target_family_base and combo_family_key and combo_family_key.lower() in target_family_base.lower():
+                                active_font_index = i
+                                break
+                        if active_font_index == -1 and target_family_base:
+                            self.font_store.append([target_family_base, target_family_base])
+                            active_font_index = len(self.font_store) - 1
+                        elif active_font_index == -1 and len(model) > 0:
+                            active_font_index = 0
 
-            if active_font_index != -1 and active_font_index < len(self.font_store):
-                 self.font_combo.set_active(active_font_index)
-            elif len(self.font_store) > 0:
-                 self.font_combo.set_active(0)
-            
-            self.font_combo.set_tooltip_text(_("font_tip_original", text_obj.font_family_original))
+                if active_font_index != -1 and active_font_index < len(self.font_store):
+                    self.font_combo.set_active(active_font_index)
+                elif len(self.font_store) > 0:
+                    self.font_combo.set_active(0)
 
-            self.font_size_spin.set_value(text_obj.font_size)
-            rgba = Gdk.RGBA(); rgba.red, rgba.green, rgba.blue = text_obj.color; rgba.alpha = 1.0
-            self.color_button.set_rgba(rgba)
-            if self.bold_button: self.bold_button.set_active(text_obj.is_bold)
-            if self.italic_button: self.italic_button.set_active(text_obj.is_italic)
-            if hasattr(self, 'underline_button') and self.underline_button:
-                self.underline_button.set_active(getattr(text_obj, 'is_underline', False))
-            if hasattr(self, 'strikethrough_button') and self.strikethrough_button:
-                self.strikethrough_button.set_active(getattr(text_obj, 'is_strikethrough', False))
-            if hasattr(self, 'link_button') and self.link_button:
-                self.link_button.set_sensitive(True)
-                eff_url = getattr(text_obj, 'link_url', None) or (text_obj.get_link_url() if hasattr(text_obj, 'get_link_url') else None)
-                if eff_url:
-                    self.link_button.set_tooltip_text(_("edit_link_tip", eff_url))
-                else:
-                    self.link_button.set_tooltip_text(_("insert_link_tip"))
+                self.font_combo.set_tooltip_text(_("font_tip_original", text_obj.font_family_original))
 
-            cur_align = getattr(text_obj, 'alignment', 'left')
-            target_btn = getattr(self, 'align_left_button', None)
-            if cur_align == 'center' and getattr(self, 'align_center_button', None):
-                target_btn = self.align_center_button
-            elif cur_align == 'right' and getattr(self, 'align_right_button', None):
-                target_btn = self.align_right_button
-            elif cur_align == 'justify' and getattr(self, 'align_justify_button', None):
-                target_btn = self.align_justify_button
+                eff_size = float(ov.get('font_size') if (ov and ov.get('font_size') is not None) else text_obj.font_size)
+                eff_col = (ov.get('color') if (ov and ov.get('color') is not None) else text_obj.color)
+                eff_bold = bool(ov.get('bold') if (ov and ov.get('bold') is not None) else text_obj.is_bold)
+                eff_italic = bool(ov.get('italic') if (ov and ov.get('italic') is not None) else text_obj.is_italic)
+                eff_underline = bool(ov.get('underline') if (ov and ov.get('underline') is not None) else getattr(text_obj, 'is_underline', False))
+                eff_strike = bool(ov.get('strikethrough') if (ov and ov.get('strikethrough') is not None) else getattr(text_obj, 'is_strikethrough', False))
+                eff_super = bool(ov.get('superscript', False) if ov else False)
+                eff_sub = bool(ov.get('subscript', False) if ov else False)
+                if ov is None and hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs():
+                    whole_st = text_obj.get_style_at_range(0, len(text_obj.text or ""))
+                    mixed_st = whole_st.get('mixed', set())
+                    eff_super = bool(whole_st.get('superscript', False)) and ('superscript' not in mixed_st)
+                    eff_sub = bool(whole_st.get('subscript', False)) and ('subscript' not in mixed_st)
+                eff_cspace = float(ov.get('char_spacing') if (ov and ov.get('char_spacing') is not None) else getattr(text_obj, 'char_spacing', 0.0))
+                eff_hscale = float(ov.get('horizontal_scale') if (ov and ov.get('horizontal_scale') is not None) else getattr(text_obj, 'horizontal_scale', 100.0))
+                eff_lspace = float(getattr(text_obj, 'line_spacing', 1.2) or 1.2)
+                eff_pspace = float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0)
+                eff_list = getattr(text_obj, 'list_style', 'none') or 'none'
 
-            for b in align_btns:
-                if b and b != target_btn and b.get_active():
-                    b.set_active(False)
-            if target_btn and not target_btn.get_active():
-                target_btn.set_active(True)
+                self.font_size_spin.set_value(eff_size)
+                rgba = Gdk.RGBA(); rgba.red, rgba.green, rgba.blue = eff_col[:3]; rgba.alpha = 1.0
+                self.color_button.set_rgba(rgba)
+                if self.bold_button: self.bold_button.set_active(eff_bold)
+                if self.italic_button: self.italic_button.set_active(eff_italic)
+                if hasattr(self, 'underline_button') and self.underline_button:
+                    self.underline_button.set_active(eff_underline)
+                if hasattr(self, 'strikethrough_button') and self.strikethrough_button:
+                    self.strikethrough_button.set_active(eff_strike)
+                if getattr(self, 'superscript_button', None):
+                    self.superscript_button.set_active(eff_super)
+                if getattr(self, 'subscript_button', None):
+                    self.subscript_button.set_active(eff_sub)
+                if getattr(self, 'list_bullet_button', None):
+                    self.list_bullet_button.set_active(eff_list == "bullet")
+                if getattr(self, 'list_numbered_button', None):
+                    self.list_numbered_button.set_active(eff_list == "numbered")
+                if getattr(self, 'line_spacing_spin', None):
+                    self.line_spacing_spin.set_value(eff_lspace)
+                if getattr(self, 'paragraph_spacing_spin', None):
+                    self.paragraph_spacing_spin.set_value(eff_pspace)
+                if getattr(self, 'horizontal_scale_spin', None):
+                    self.horizontal_scale_spin.set_value(eff_hscale)
+                if getattr(self, 'char_spacing_spin', None):
+                    self.char_spacing_spin.set_value(eff_cspace)
 
-            self._last_font_family = target_family_base
-            self._last_font_size = text_obj.font_size
-            self._last_color = text_obj.color
-            self._last_is_bold = text_obj.is_bold
-            self._last_is_italic = text_obj.is_italic
-            self._last_is_strikethrough = getattr(text_obj, 'is_strikethrough', False)
-            self._last_alignment = cur_align
+                if hasattr(self, 'link_button') and self.link_button:
+                    self.link_button.set_sensitive(True)
+                    eff_url = getattr(text_obj, 'link_url', None) or (text_obj.get_link_url() if hasattr(text_obj, 'get_link_url') else None)
+                    if eff_url:
+                        self.link_button.set_tooltip_text(_("edit_link_tip", eff_url))
+                    else:
+                        self.link_button.set_tooltip_text(_("insert_link_tip"))
 
+                cur_align = getattr(text_obj, 'alignment', 'left')
+                target_btn = getattr(self, 'align_left_button', None)
+                if cur_align == 'center' and getattr(self, 'align_center_button', None):
+                    target_btn = self.align_center_button
+                elif cur_align == 'right' and getattr(self, 'align_right_button', None):
+                    target_btn = self.align_right_button
+                elif cur_align == 'justify' and getattr(self, 'align_justify_button', None):
+                    target_btn = self.align_justify_button
+
+                for b in align_btns:
+                    if b and b != target_btn and b.get_active():
+                        b.set_active(False)
+                if target_btn and not target_btn.get_active():
+                    target_btn.set_active(True)
+
+                if ov is None:
+                    self._last_font_family = target_family_base
+                    self._last_font_size = text_obj.font_size
+                    self._last_color = text_obj.color
+                    self._last_is_bold = text_obj.is_bold
+                    self._last_is_italic = text_obj.is_italic
+                    self._last_is_strikethrough = getattr(text_obj, 'is_strikethrough', False)
+                    self._last_alignment = cur_align
+                    self._last_line_spacing = eff_lspace
+                    self._last_paragraph_spacing = eff_pspace
+                    self._last_char_spacing = eff_cspace
+                    self._last_horizontal_scale = eff_hscale
+                    self._last_list_style = eff_list
+
+            finally:
+                if signals_blocked:
+                    for widget in widgets_to_block:
+                        if widget: widget.handler_unblock_by_func(self.on_text_format_changed)
         finally:
-            if signals_blocked:
-                widgets_to_unblock = [self.font_combo, self.font_size_spin, self.color_button, self.bold_button,
-                                      self.italic_button, getattr(self, 'underline_button', None),
-                                      getattr(self, 'strikethrough_button', None)] + [b for b in align_btns if b]
-                for widget in widgets_to_unblock:
-                    if widget: widget.handler_unblock_by_func(self.on_text_format_changed)
+            self._updating_format_controls = False
 
     def _get_current_alignment(self):
         """Get the current alignment string."""
@@ -13757,34 +13962,61 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.before_format_change_state = snapshot_object_state(selected_obj)
             self._update_text_format_controls(selected_obj)
 
-    def _build_inline_editor_pango_font_desc(self, text_obj) -> Tuple[str, str, Pango.FontDescription]:
-        """Build style-matched CSS font-family list, Pango family chain, and scaled FontDescription."""
-        family = (getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans').strip()
-        style_cls = pdf_handler.infer_font_style_class(
-            family,
-            is_serif=bool(getattr(text_obj, 'is_serif', False)),
-            is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
-        )
-        safe_css_fam = family.replace("\\", "\\\\").replace("'", "\\'")
+    def _build_pango_font_desc_for_run(
+        self,
+        family: str,
+        font_size: float,
+        is_bold: bool,
+        is_italic: bool,
+        is_serif: bool = False,
+        is_monospace: bool = False,
+        superscript: bool = False,
+        subscript: bool = False,
+    ) -> Tuple[str, str, Pango.FontDescription]:
+        """Build style-matched CSS family chain, Pango family chain, and zoom-scaled FontDescription."""
+        fam = (family or 'Liberation Sans').strip()
+        style_cls = pdf_handler.infer_font_style_class(fam, is_serif=is_serif, is_monospace=is_monospace)
+        safe_css_fam = fam.replace("\\", "\\\\").replace("'", "\\'")
         if style_cls == "serif":
             css_chain = f"'{safe_css_fam}', 'Liberation Serif', 'DejaVu Serif', serif"
-            pango_chain = f"{family}, Liberation Serif, DejaVu Serif, serif"
+            pango_chain = f"{fam}, Liberation Serif, DejaVu Serif, serif"
         elif style_cls == "monospace":
             css_chain = f"'{safe_css_fam}', 'Liberation Mono', 'DejaVu Sans Mono', monospace"
-            pango_chain = f"{family}, Liberation Mono, DejaVu Sans Mono, monospace"
+            pango_chain = f"{fam}, Liberation Mono, DejaVu Sans Mono, monospace"
         else:
             css_chain = f"'{safe_css_fam}', 'Liberation Sans', 'DejaVu Sans', sans-serif"
-            pango_chain = f"{family}, Liberation Sans, DejaVu Sans, sans-serif"
+            pango_chain = f"{fam}, Liberation Sans, DejaVu Sans, sans-serif"
 
-        scaled_font_size = max(6.0, float(getattr(text_obj, 'font_size', 11.0)) * float(getattr(self, 'zoom_level', 1.0)))
+        script_scale = 0.65 if (superscript or subscript) else 1.0
+        scaled_font_size = max(4.0, float(font_size) * script_scale * float(getattr(self, 'zoom_level', 1.0)))
         desc = Pango.FontDescription.from_string(pango_chain)
-        desc.set_weight(Pango.Weight.BOLD if getattr(text_obj, 'is_bold', False) else Pango.Weight.NORMAL)
-        desc.set_style(Pango.Style.ITALIC if getattr(text_obj, 'is_italic', False) else Pango.Style.NORMAL)
+        desc.set_weight(Pango.Weight.BOLD if is_bold else Pango.Weight.NORMAL)
+        desc.set_style(Pango.Style.ITALIC if is_italic else Pango.Style.NORMAL)
         desc.set_absolute_size(int(round(scaled_font_size * Pango.SCALE)))
         return css_chain, pango_chain, desc
 
+    def _build_inline_editor_pango_font_desc(self, text_obj) -> Tuple[str, str, Pango.FontDescription]:
+        """Build style-matched CSS font-family list, Pango family chain, and scaled FontDescription."""
+        return self._build_pango_font_desc_for_run(
+            getattr(text_obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans',
+            float(getattr(text_obj, 'font_size', 11.0)),
+            bool(getattr(text_obj, 'is_bold', False)),
+            bool(getattr(text_obj, 'is_italic', False)),
+            is_serif=bool(getattr(text_obj, 'is_serif', False)),
+            is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
+        )
+
+    @staticmethod
+    def _rgb_tuple_to_hex(col) -> str:
+        if isinstance(col, (tuple, list)) and len(col) >= 3:
+            r = max(0, min(255, int(round(float(col[0]) * 255))))
+            g = max(0, min(255, int(round(float(col[1]) * 255))))
+            b = max(0, min(255, int(round(float(col[2]) * 255))))
+            return f"#{r:02x}{g:02x}{b:02x}"
+        return "#000000"
+
     def _sync_inline_editor_buffer_tag(self, buf=None) -> None:
-        """Apply live WYSIWYG Pango TextTag (font, size, bold, italic, underline, strikethrough, color) across buffer."""
+        """Apply live WYSIWYG Pango TextTags (box default + per-run partial overrides) across buffer."""
         tv = getattr(self, 'inline_editor_tv', None)
         text_obj = getattr(self, 'inline_editor_text_obj', None)
         if tv is None or text_obj is None:
@@ -13794,19 +14026,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
 
         _css_chain, _pango_chain, font_desc = self._build_inline_editor_pango_font_desc(text_obj)
-        col = getattr(text_obj, 'color', (0, 0, 0))
-        if isinstance(col, (tuple, list)) and len(col) >= 3:
-            r = max(0, min(255, int(round(float(col[0]) * 255))))
-            g = max(0, min(255, int(round(float(col[1]) * 255))))
-            b = max(0, min(255, int(round(float(col[2]) * 255))))
-        else:
-            r, g, b = 0, 0, 0
-        hex_col = f"#{r:02x}{g:02x}{b:02x}"
+        hex_col = self._rgb_tuple_to_hex(getattr(text_obj, 'color', (0, 0, 0)))
 
         tag_table = target_buf.get_tag_table()
         tag = tag_table.lookup("inline_wysiwyg") if tag_table is not None else None
         if tag is None:
             tag = target_buf.create_tag("inline_wysiwyg")
+
+        zoom = float(getattr(self, 'zoom_level', 1.0) or 1.0)
+        base_fs = max(4.0, float(getattr(text_obj, 'font_size', 11.0) or 11.0))
+        box_cspace = float(getattr(text_obj, 'char_spacing', 0.0) or 0.0)
 
         tag.set_property("font-desc", font_desc)
         tag.set_property("foreground", hex_col)
@@ -13815,10 +14044,78 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             Pango.Underline.SINGLE if getattr(text_obj, 'is_underline', False) else Pango.Underline.NONE,
         )
         tag.set_property("strikethrough", bool(getattr(text_obj, 'is_strikethrough', False)))
+        if hasattr(tag.props, "letter_spacing"):
+            tag.set_property("letter-spacing", int(round(box_cspace * zoom * Pango.SCALE)))
 
         start_it = target_buf.get_start_iter()
         end_it = target_buf.get_end_iter()
         target_buf.apply_tag(tag, start_it, end_it)
+
+        # Live line & paragraph spacing preview inside Gtk.TextView
+        line_spacing = max(0.5, min(4.0, float(getattr(text_obj, 'line_spacing', 1.2) or 1.2)))
+        para_spacing = max(0.0, float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0))
+        extra_line_px = max(0, int(round((line_spacing - 1.2) * base_fs * zoom)))
+        para_px = max(0, int(round(para_spacing * zoom)))
+        tv.set_pixels_inside_wrap(extra_line_px)
+        tv.set_pixels_below_lines(extra_line_px + para_px)
+
+        # Clear previously applied per-run tags
+        old_run_tags = getattr(self, '_inline_editor_run_tags', None) or []
+        for old_tag in old_run_tags:
+            try:
+                target_buf.remove_tag(old_tag, start_it, end_it)
+            except Exception:
+                pass
+        self._inline_editor_run_tags = []
+
+        if hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs():
+            current_text = target_buf.get_text(start_it, end_it, True)
+            if "".join(r.text for r in (text_obj.rich_text_runs or [])) != current_text:
+                text_obj.replace_text_preserving_runs(current_text)
+
+            offset = 0
+            for idx, run in enumerate(text_obj.get_effective_runs()):
+                r_len = len(run.text or "")
+                if r_len == 0:
+                    continue
+                _c, _p, run_fd = self._build_pango_font_desc_for_run(
+                    run.font_family or text_obj.font_family_base,
+                    float(run.font_size if run.font_size is not None else base_fs),
+                    bool(run.bold),
+                    bool(run.italic),
+                    is_serif=bool(getattr(text_obj, 'is_serif', False)),
+                    is_monospace=bool(getattr(text_obj, 'is_monospace', False)),
+                    superscript=bool(run.superscript),
+                    subscript=bool(run.subscript),
+                )
+                run_tag_name = f"rich_run_{idx}"
+                rtag = tag_table.lookup(run_tag_name) if tag_table is not None else None
+                if rtag is None:
+                    rtag = target_buf.create_tag(run_tag_name)
+                rtag.set_property("font-desc", run_fd)
+                rtag.set_property("foreground", self._rgb_tuple_to_hex(run.color))
+                rtag.set_property(
+                    "underline",
+                    Pango.Underline.SINGLE if run.underline else Pango.Underline.NONE,
+                )
+                rtag.set_property("strikethrough", bool(run.strikethrough))
+                r_fs = float(run.font_size if run.font_size is not None else base_fs)
+                if run.superscript:
+                    rise_val = int(round(r_fs * 0.35 * zoom * Pango.SCALE))
+                elif run.subscript:
+                    rise_val = -int(round(r_fs * 0.20 * zoom * Pango.SCALE))
+                else:
+                    rise_val = 0
+                rtag.set_property("rise", rise_val)
+                if hasattr(rtag.props, "letter_spacing"):
+                    r_csp = float(run.char_spacing if run.char_spacing is not None else 0.0)
+                    rtag.set_property("letter-spacing", int(round(r_csp * zoom * Pango.SCALE)))
+
+                s_it = target_buf.get_iter_at_offset(offset)
+                e_it = target_buf.get_iter_at_offset(offset + r_len)
+                target_buf.apply_tag(rtag, s_it, e_it)
+                self._inline_editor_run_tags.append(rtag)
+                offset += r_len
 
     def _apply_inline_editor_style(self):
         """Apply full live WYSIWYG typography styling (font, size, weight, italic, underline, strikethrough, color, alignment)."""
@@ -13906,6 +14203,44 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         # Apply live Pango TextTag (handles underline, strikethrough, exact font/size/color across buffer)
         self._sync_inline_editor_buffer_tag()
 
+    def _on_inline_editor_mark_set(self, buffer, location, mark):
+        """Sync toolbar format controls to the active partial selection or caret position inside inline editor."""
+        if getattr(self, '_updating_format_controls', False) is True:
+            return
+        tv = getattr(self, 'inline_editor_tv', None)
+        text_obj = getattr(self, 'inline_editor_text_obj', None)
+        if tv is None or text_obj is None or not hasattr(text_obj, 'get_style_at_range'):
+            return
+        try:
+            m_name = mark.get_name() if mark is not None else ""
+        except Exception:
+            m_name = ""
+        if m_name not in ("insert", "selection_bound"):
+            return
+
+        bounds = buffer.get_selection_bounds()
+        if isinstance(bounds, tuple) and len(bounds) == 2:
+            has_sel, s_it, e_it = True, bounds[0], bounds[1]
+        elif isinstance(bounds, tuple) and len(bounds) == 3:
+            has_sel, s_it, e_it = bool(bounds[0]), bounds[1], bounds[2]
+        else:
+            has_sel, s_it, e_it = False, None, None
+
+        if has_sel and s_it is not None and e_it is not None:
+            s_off = s_it.get_offset()
+            e_off = e_it.get_offset()
+            self._inline_last_selection_range = (s_off, e_off) if s_off < e_off else None
+        else:
+            ins_mark = buffer.get_insert()
+            ins_it = buffer.get_iter_at_mark(ins_mark) if ins_mark is not None else location
+            s_off = ins_it.get_offset() if ins_it is not None else 0
+            e_off = s_off
+            self._inline_last_selection_range = None
+
+        style = text_obj.get_style_at_range(s_off, e_off)
+        if hasattr(self, '_update_text_format_controls'):
+            self._update_text_format_controls(text_obj, style_override=style)
+
     def _on_inline_editor_text_changed(self, buffer):
         """Dynamically re-apply WYSIWYG tag and expand inline editor width and height as text is typed."""
         if not getattr(self, 'inline_editor_widget', None) or not getattr(self, 'inline_editor_tv', None):
@@ -13915,8 +14250,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return
 
         buf = self.inline_editor_tv.get_buffer()
-        self._sync_inline_editor_buffer_tag(buf)
         current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        if hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs():
+            text_obj.replace_text_preserving_runs(current_text)
+        self._sync_inline_editor_buffer_tag(buf)
 
         base_w = getattr(self, '_inline_editor_base_w', 60)
         base_h = getattr(self, '_inline_editor_base_h', 24)
@@ -14023,6 +14360,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         buf.set_enable_undo(True)
         buf.select_range(buf.get_start_iter(), buf.get_end_iter())
         buf.connect("changed", self._on_inline_editor_text_changed)
+        buf.connect("mark-set", self._on_inline_editor_mark_set)
 
         tv.add_css_class("inline-editor-tv")
         frame.set_child(tv)
@@ -14075,6 +14413,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _hide_inline_editor(self):
         """Hide inline editor and clean up references."""
+        self._inline_editor_run_tags = []
+        self._inline_last_selection_range = None
         if hasattr(self, '_inline_editor_css_provider') and self._inline_editor_css_provider:
             try:
                 if self.inline_editor_tv:
@@ -14249,6 +14589,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return
         except Exception:
             pass
+        more_pop = getattr(self, 'more_format_popover', None)
+        if more_pop is not None:
+            try:
+                if more_pop.get_visible():
+                    return
+            except Exception:
+                pass
         format_containers = tuple(
             w for w in (
                 getattr(self, 'main_toolbar', None),
@@ -14256,6 +14603,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 getattr(self, 'property_bar', None),
                 getattr(self, 'format_toolbar', None),
                 getattr(self, 'header_bar', None),
+                more_pop,
             )
             if w is not None
         )
@@ -17700,6 +18048,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             new_text_obj.is_strikethrough = is_strikethrough
             new_text_obj.alignment = alignment
             new_text_obj.pdf_fontname_base14 = target_base14
+            new_text_obj.line_spacing = float(getattr(self, '_last_line_spacing', 1.2) or 1.2)
+            new_text_obj.paragraph_spacing = float(getattr(self, '_last_paragraph_spacing', 0.0) or 0.0)
+            new_text_obj.char_spacing = float(getattr(self, '_last_char_spacing', 0.0) or 0.0)
+            new_text_obj.horizontal_scale = float(getattr(self, '_last_horizontal_scale', 100.0) or 100.0)
+            new_text_obj.list_style = getattr(self, '_last_list_style', 'none') or 'none'
             new_text_obj.page_number = self.current_page_index
 
             clicked_patch = self._find_image_at_pos(page_x_unzoomed, page_y_unzoomed)
@@ -17783,12 +18136,55 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             target.pdf_fontname_base14 = base14_code
 
     def on_text_format_changed(self, widget=None, *args):
-        """Apply typography updates (font family, size, style, color, alignment) to selected text."""
+        """Apply typography updates (font family, size, style, color, alignment, spacing, lists) to selection."""
+        if getattr(self, '_updating_format_controls', False) is True:
+            return
         if getattr(self, 'is_saving', False) is True:
             return
 
         if self.font_scan_in_progress:
             return
+
+        def _safe_active(btn, default=False):
+            if btn is None:
+                return default
+            try:
+                v = btn.get_active()
+                return v if isinstance(v, bool) else default
+            except Exception:
+                return default
+
+        def _safe_spin(spin, default):
+            if spin is None:
+                return default
+            try:
+                v = spin.get_value()
+                return float(v) if isinstance(v, (int, float)) else default
+            except (TypeError, ValueError):
+                return default
+
+        # Mutual exclusion for linked toggle pairs inside More Format popover
+        sup_btn = getattr(self, 'superscript_button', None)
+        sub_btn = getattr(self, 'subscript_button', None)
+        bul_btn = getattr(self, 'list_bullet_button', None)
+        num_btn = getattr(self, 'list_numbered_button', None)
+        if widget is not None:
+            if widget is sup_btn and _safe_active(sup_btn) and sub_btn is not None and _safe_active(sub_btn):
+                sub_btn.handler_block_by_func(self.on_text_format_changed)
+                sub_btn.set_active(False)
+                sub_btn.handler_unblock_by_func(self.on_text_format_changed)
+            elif widget is sub_btn and _safe_active(sub_btn) and sup_btn is not None and _safe_active(sup_btn):
+                sup_btn.handler_block_by_func(self.on_text_format_changed)
+                sup_btn.set_active(False)
+                sup_btn.handler_unblock_by_func(self.on_text_format_changed)
+            elif widget is bul_btn and _safe_active(bul_btn) and num_btn is not None and _safe_active(num_btn):
+                num_btn.handler_block_by_func(self.on_text_format_changed)
+                num_btn.set_active(False)
+                num_btn.handler_unblock_by_func(self.on_text_format_changed)
+            elif widget is num_btn and _safe_active(num_btn) and bul_btn is not None and _safe_active(bul_btn):
+                bul_btn.handler_block_by_func(self.on_text_format_changed)
+                bul_btn.set_active(False)
+                bul_btn.handler_unblock_by_func(self.on_text_format_changed)
 
         iter = self.font_combo.get_active_iter()
         if iter:
@@ -17796,17 +18192,53 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._last_font_size = self.font_size_spin.get_value()
         self._last_is_bold = self.bold_button.get_active() if self.bold_button else False
         self._last_is_italic = self.italic_button.get_active() if self.italic_button else False
-        self._last_is_strikethrough = self.strikethrough_button.get_active() if getattr(self, 'strikethrough_button', None) else False
+        self._last_is_strikethrough = _safe_active(getattr(self, 'strikethrough_button', None), False)
         rgba = self.color_button.get_rgba()
         self._last_color = (rgba.red, rgba.green, rgba.blue)
-        
+
+        prev_sup = getattr(self, '_last_is_superscript', False)
+        prev_sub = getattr(self, '_last_is_subscript', False)
+        is_superscript = _safe_active(sup_btn, prev_sup if isinstance(prev_sup, bool) else False)
+        is_subscript = _safe_active(sub_btn, prev_sub if isinstance(prev_sub, bool) else False)
+        if is_superscript and is_subscript:
+            if widget is sub_btn:
+                is_superscript = False
+            else:
+                is_subscript = False
+        if _safe_active(bul_btn, False):
+            list_style = "bullet"
+        elif _safe_active(num_btn, False):
+            list_style = "numbered"
+        else:
+            prev_list = getattr(self, '_last_list_style', 'none')
+            list_style = prev_list if isinstance(prev_list, str) and prev_list in ("none", "bullet", "numbered") else "none"
+            if widget is bul_btn or widget is num_btn:
+                list_style = "none"
+
+        prev_ls = getattr(self, '_last_line_spacing', 1.2)
+        prev_ps = getattr(self, '_last_paragraph_spacing', 0.0)
+        prev_hs = getattr(self, '_last_horizontal_scale', 100.0)
+        prev_cs = getattr(self, '_last_char_spacing', 0.0)
+        line_spacing = _safe_spin(getattr(self, 'line_spacing_spin', None), float(prev_ls) if isinstance(prev_ls, (int, float)) else 1.2)
+        paragraph_spacing = _safe_spin(getattr(self, 'paragraph_spacing_spin', None), float(prev_ps) if isinstance(prev_ps, (int, float)) else 0.0)
+        horizontal_scale = _safe_spin(getattr(self, 'horizontal_scale_spin', None), float(prev_hs) if isinstance(prev_hs, (int, float)) else 100.0)
+        char_spacing = _safe_spin(getattr(self, 'char_spacing_spin', None), float(prev_cs) if isinstance(prev_cs, (int, float)) else 0.0)
+
+        self._last_is_superscript = is_superscript
+        self._last_is_subscript = is_subscript
+        self._last_list_style = list_style
+        self._last_line_spacing = line_spacing
+        self._last_paragraph_spacing = paragraph_spacing
+        self._last_horizontal_scale = horizontal_scale
+        self._last_char_spacing = char_spacing
+
         font_family_key = self._last_font_family
         font_size = self._last_font_size
         color = self._last_color
         is_bold = self._last_is_bold
         is_italic = self._last_is_italic
-        is_underline = self.underline_button.get_active() if getattr(self, 'underline_button', None) else False
-        is_strikethrough = self.strikethrough_button.get_active() if getattr(self, 'strikethrough_button', None) else False
+        is_underline = _safe_active(getattr(self, 'underline_button', None), False)
+        is_strikethrough = _safe_active(getattr(self, 'strikethrough_button', None), False)
         align_btns = [b for b in (getattr(self, 'align_left_button', None), getattr(self, 'align_center_button', None),
                                    getattr(self, 'align_right_button', None), getattr(self, 'align_justify_button', None)) if b is not None]
         if widget and widget in align_btns and not widget.get_active():
@@ -17828,7 +18260,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         alignment = self._get_current_alignment()
         self._last_alignment = alignment
-        
+
         if hasattr(self, 'inline_editor_tv') and self.inline_editor_tv:
             if alignment == 'center':
                 self.inline_editor_tv.set_justification(Gtk.Justification.CENTER)
@@ -17838,7 +18270,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.inline_editor_tv.set_justification(Gtk.Justification.FILL)
             else:
                 self.inline_editor_tv.set_justification(Gtk.Justification.LEFT)
-        
+
         if hasattr(self, 'inline_editor_tv') and self.inline_editor_tv and self.inline_editor_text_obj:
             buf = self.inline_editor_tv.get_buffer()
             bounds = buf.get_selection_bounds()
@@ -17857,65 +18289,93 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 )
                 if is_partial_sel:
                     target_obj = self.inline_editor_text_obj
-                    self._hide_inline_editor()
-                    target_obj.text = current_text
-                    spans = target_obj.split_at_range(start_char, end_char, compensate_rotation=False)
-                else:
-                    target_obj = None
-                    spans = []
+                    target_obj.replace_text_preserving_runs(current_text)
 
-                if target_obj is not None and len(spans) > 1:
-                    mid_index = 0 if start_char == 0 else 1
-                    mid_span = spans[mid_index]
-                    PdfEditorWindow._apply_font_family_metadata(mid_span, font_family_key)
-                    mid_span.font_size = font_size
-                    mid_span.color = color
-                    mid_span.is_bold = is_bold
-                    mid_span.is_italic = is_italic
-                    mid_span.is_underline = is_underline
-                    mid_span.is_strikethrough = is_strikethrough
-                    mid_span.alignment = alignment
+                    lspace_spin = getattr(self, 'line_spacing_spin', None)
+                    pspace_spin = getattr(self, 'paragraph_spacing_spin', None)
+                    hscale_spin = getattr(self, 'horizontal_scale_spin', None)
+                    cspace_spin = getattr(self, 'char_spacing_spin', None)
 
-                    new_mid_w = measure_text_width(
-                        mid_span.text, mid_span.font_family_base, mid_span.font_size,
-                        mid_span.is_bold, mid_span.is_italic, mid_span
-                    )
-                    mx0, my0, mx1, my1 = mid_span.bbox
-                    mid_span.bbox = (mx0, my0, mx0 + new_mid_w, my1)
-                    mid_span.original_bbox = mid_span.bbox
-                    dx = (mx0 + new_mid_w) - mx1
+                    run_delta: Dict[str, Any] = {}
+                    if widget is self.font_combo and font_family_key:
+                        run_delta["font_family"] = font_family_key
+                    elif widget is self.font_size_spin:
+                        run_delta["font_size"] = font_size
+                    elif widget is self.color_button:
+                        run_delta["color"] = color
+                    elif widget is self.bold_button:
+                        run_delta["bold"] = is_bold
+                    elif widget is self.italic_button:
+                        run_delta["italic"] = is_italic
+                    elif widget is getattr(self, 'underline_button', None):
+                        run_delta["underline"] = is_underline
+                    elif widget is getattr(self, 'strikethrough_button', None):
+                        run_delta["strikethrough"] = is_strikethrough
+                    elif widget is sup_btn and sup_btn is not None:
+                        run_delta["superscript"] = is_superscript
+                        if is_superscript:
+                            run_delta["subscript"] = False
+                    elif widget is sub_btn and sub_btn is not None:
+                        run_delta["subscript"] = is_subscript
+                        if is_subscript:
+                            run_delta["superscript"] = False
+                    elif widget is cspace_spin and cspace_spin is not None:
+                        run_delta["char_spacing"] = char_spacing
+                    elif widget is hscale_spin and hscale_spin is not None:
+                        run_delta["horizontal_scale"] = horizontal_scale
+                    elif widget in align_btns or widget in (lspace_spin, pspace_spin, bul_btn, num_btn):
+                        target_obj.alignment = alignment
+                        target_obj.line_spacing = line_spacing
+                        target_obj.paragraph_spacing = paragraph_spacing
+                        target_obj.list_style = list_style
+                    elif widget is None:
+                        cur_style = target_obj.get_style_at_range(start_char, end_char)
+                        mixed = cur_style.get("mixed", set())
+                        if font_family_key and (font_family_key != cur_style.get("font_family") or "font_family" in mixed):
+                            run_delta["font_family"] = font_family_key
+                        if abs(float(font_size) - float(cur_style.get("font_size") or 0.0)) > 1e-3 or "font_size" in mixed:
+                            run_delta["font_size"] = font_size
+                        cur_col = cur_style.get("color") or (0.0, 0.0, 0.0)
+                        if any(abs(a - b) > 1e-3 for a, b in zip(color[:3], cur_col[:3])) or "color" in mixed:
+                            run_delta["color"] = color
+                        if is_bold != bool(cur_style.get("bold")) or "bold" in mixed:
+                            run_delta["bold"] = is_bold
+                        if is_italic != bool(cur_style.get("italic")) or "italic" in mixed:
+                            run_delta["italic"] = is_italic
+                        if is_underline != bool(cur_style.get("underline")) or "underline" in mixed:
+                            run_delta["underline"] = is_underline
+                        if is_strikethrough != bool(cur_style.get("strikethrough")) or "strikethrough" in mixed:
+                            run_delta["strikethrough"] = is_strikethrough
+                        if is_superscript != bool(cur_style.get("superscript")) or "superscript" in mixed:
+                            run_delta["superscript"] = is_superscript
+                        if is_subscript != bool(cur_style.get("subscript")) or "subscript" in mixed:
+                            run_delta["subscript"] = is_subscript
+                        if abs(char_spacing - float(cur_style.get("char_spacing") or 0.0)) > 1e-3 or "char_spacing" in mixed:
+                            run_delta["char_spacing"] = char_spacing
+                        if abs(horizontal_scale - float(cur_style.get("horizontal_scale") or 100.0)) > 1e-3 or "horizontal_scale" in mixed:
+                            run_delta["horizontal_scale"] = horizontal_scale
+                        target_obj.alignment = alignment
+                        target_obj.line_spacing = line_spacing
+                        target_obj.paragraph_spacing = paragraph_spacing
+                        target_obj.list_style = list_style
 
-                    for s_idx in range(mid_index + 1, len(spans)):
-                        post_span = spans[s_idx]
-                        px0, py0, px1, py1 = post_span.bbox
-                        post_span.bbox = (px0 + dx, py0, px1 + dx, py1)
-                        post_span.original_bbox = post_span.bbox
-                        post_span.x = post_span.bbox[0]
+                    if run_delta:
+                        target_obj.apply_style_to_range(start_char, end_char, **run_delta)
+                    target_obj._pango_render_cache = None
 
-                    rot = getattr(target_obj, 'rotation', 0.0) % 360.0
-                    if rot != 0.0 and target_obj.bbox:
-                        p_cx = (target_obj.bbox[0] + target_obj.bbox[2]) / 2.0
-                        p_cy = (target_obj.bbox[1] + target_obj.bbox[3]) / 2.0
-                        for span in spans:
-                            span.compensate_for_rotation((p_cx, p_cy), rot)
-                    
-                    target_page_num = getattr(target_obj, 'page_number', self.current_page_index)
-                    commands = [DeleteObjectCommand(self, target_obj)]
-                    for span in spans:
-                        span.is_new = True
-                        span.is_baked = True
-                        span.page_number = target_page_num
-                        commands.append(AddObjectCommand(self, span))
-                    
-                    batch_cmd = CompositeCommand(self, commands)
-                    batch_cmd.execute()
-                    self.undo_manager.add_command(batch_cmd)
-                    self.selected_text = mid_span
-                    self.pending_format_change_obj = mid_span
-                    if hasattr(self, '_update_text_format_controls'):
-                        self._update_text_format_controls(mid_span)
+                    self._apply_inline_editor_style()
+                    self._on_inline_editor_text_changed(buf)
+                    self._updating_format_controls = True
+                    try:
+                        s_it = buf.get_iter_at_offset(start_char)
+                        e_it = buf.get_iter_at_offset(end_char)
+                        buf.select_range(s_it, e_it)
+                        self._inline_last_selection_range = (start_char, end_char)
+                    finally:
+                        self._updating_format_controls = False
                     self._update_ui_state()
-                    self.pdf_view.queue_draw()
+                    if hasattr(self, 'pdf_view') and self.pdf_view:
+                        self.pdf_view.queue_draw()
                     return
 
         if getattr(self, 'word_selection_mode', False) and self.selected_text and hasattr(self, 'selected_word_start_char') and hasattr(self, 'selected_word_end_char'):
@@ -18119,7 +18579,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._update_ui_state()
                 return
 
-        target_text = self.selected_text
+        target_text = self.selected_text or getattr(self, 'inline_editor_text_obj', None)
         if target_text:
             if self.pending_format_change_obj is not target_text:
                 if self.pending_format_change_obj:
@@ -18127,72 +18587,122 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.pending_format_change_obj = target_text
                 self.before_format_change_state = snapshot_object_state(target_text)
             changed = False
+            obj = self.pending_format_change_obj
+            whole_run_updates: Dict[str, Any] = {}
 
-            if font_family_key and self.pending_format_change_obj.font_family_base != font_family_key:
-                PdfEditorWindow._apply_font_family_metadata(self.pending_format_change_obj, font_family_key)
+            if font_family_key and obj.font_family_base != font_family_key:
+                PdfEditorWindow._apply_font_family_metadata(obj, font_family_key)
+                whole_run_updates["font_family"] = obj.font_family_base
                 changed = True
-            
-            if self.pending_format_change_obj.font_size != font_size:
-                self.pending_format_change_obj.font_size = font_size
+
+            if obj.font_size != font_size:
+                obj.font_size = font_size
+                whole_run_updates["font_size"] = font_size
                 changed = True
-                obj = self.pending_format_change_obj
-                if obj.bbox:
+                if obj.bbox and not getattr(obj, 'wrap_to_box', False):
                     x1, y1, x2, y2 = obj.bbox
                     old_h = y2 - y1
                     old_w = x2 - x1
                     try:
-                        _surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-                        _cr = cairo.Context(_surf)
-                        _layout = PangoCairo.create_layout(_cr)
+                        _surf, _cr, _layout = _get_pango_measure_layout()
                         _fd_str = f"{obj.font_family_base} {font_size}"
                         if obj.is_bold: _fd_str += " Bold"
                         if obj.is_italic: _fd_str += " Italic"
+                        _layout.set_width(-1)
                         _layout.set_font_description(Pango.FontDescription.from_string(_fd_str))
                         _layout.set_text(obj.text if obj.text else "Ay", -1)
                         _p_w, _p_h = _layout.get_size()
-                        
+
                         _w = (_p_w / Pango.SCALE) * 0.75
                         _h = (_p_h / Pango.SCALE) * 0.75
-                        
+
                         new_w = max(_w, old_w) if _w > 0 else old_w
                         new_h = _h if _h > 0 else old_h
                         obj.bbox = (x1, y1, x1 + new_w, y1 + new_h)
                     except Exception as e:
                         print(f"DEBUG: Error recalculating text bbox: {e}")
-                        pass
-                
-            if self.pending_format_change_obj.is_bold != is_bold:
-                self.pending_format_change_obj.is_bold = is_bold
+
+            if obj.is_bold != is_bold:
+                obj.is_bold = is_bold
+                whole_run_updates["bold"] = is_bold
                 changed = True
-            if self.pending_format_change_obj.is_italic != is_italic:
-                self.pending_format_change_obj.is_italic = is_italic
+            if obj.is_italic != is_italic:
+                obj.is_italic = is_italic
+                whole_run_updates["italic"] = is_italic
                 changed = True
-            if getattr(self.pending_format_change_obj, 'is_underline', False) != is_underline:
-                self.pending_format_change_obj.is_underline = is_underline
+            if getattr(obj, 'is_underline', False) != is_underline:
+                obj.is_underline = is_underline
+                whole_run_updates["underline"] = is_underline
                 changed = True
-            if getattr(self.pending_format_change_obj, 'is_strikethrough', False) != is_strikethrough:
-                self.pending_format_change_obj.is_strikethrough = is_strikethrough
+            if getattr(obj, 'is_strikethrough', False) != is_strikethrough:
+                obj.is_strikethrough = is_strikethrough
+                whole_run_updates["strikethrough"] = is_strikethrough
                 changed = True
-            if getattr(self.pending_format_change_obj, 'alignment', 'left') != alignment:
-                self.pending_format_change_obj.alignment = alignment
+            if getattr(obj, 'alignment', 'left') != alignment:
+                obj.alignment = alignment
+                changed = True
+            if obj.color != color:
+                obj.color = color
+                whole_run_updates["color"] = color
                 changed = True
 
-            if self.pending_format_change_obj.color != color:
-                self.pending_format_change_obj.color = color
+            if abs(float(getattr(obj, 'line_spacing', 1.2) or 1.2) - line_spacing) > 1e-3:
+                obj.line_spacing = line_spacing
                 changed = True
-                
-            if changed and self.pending_format_change_obj.bbox:
-                obj = self.pending_format_change_obj
+            if abs(float(getattr(obj, 'paragraph_spacing', 0.0) or 0.0) - paragraph_spacing) > 1e-3:
+                obj.paragraph_spacing = paragraph_spacing
+                changed = True
+            if abs(float(getattr(obj, 'char_spacing', 0.0) or 0.0) - char_spacing) > 1e-3:
+                obj.char_spacing = char_spacing
+                whole_run_updates["char_spacing"] = char_spacing
+                changed = True
+            if abs(float(getattr(obj, 'horizontal_scale', 100.0) or 100.0) - horizontal_scale) > 1e-3:
+                obj.horizontal_scale = horizontal_scale
+                whole_run_updates["horizontal_scale"] = horizontal_scale
+                changed = True
+            if getattr(obj, 'list_style', 'none') != list_style:
+                obj.list_style = list_style
+                changed = True
+
+            if widget is sup_btn and sup_btn is not None:
+                whole_run_updates["superscript"] = is_superscript
+                if is_superscript:
+                    whole_run_updates["subscript"] = False
+                changed = True
+            elif widget is sub_btn and sub_btn is not None:
+                whole_run_updates["subscript"] = is_subscript
+                if is_subscript:
+                    whole_run_updates["superscript"] = False
+                changed = True
+
+            if whole_run_updates and (
+                (hasattr(obj, 'has_rich_runs') and obj.has_rich_runs())
+                or "superscript" in whole_run_updates
+                or "subscript" in whole_run_updates
+            ):
+                if getattr(obj, 'text', None):
+                    obj.apply_style_to_range(0, len(obj.text), **whole_run_updates)
+
+            if changed and obj.bbox:
                 x1, y1, x2, y2 = obj.bbox
                 try:
-                    new_w = measure_text_width(
-                        obj.text if obj.text else "Ay", obj.font_family_base, obj.font_size,
-                        obj.is_bold, obj.is_italic, obj
-                    )
-                    old_w = x2 - x1
-                    final_w = max(new_w, old_w) if getattr(obj, 'alignment', 'left') != 'left' else new_w
-                    new_h = max(y2 - y1, obj.font_size * 1.15)
-                    obj.bbox = (x1, y1, x1 + final_w, y1 + new_h)
+                    if getattr(obj, 'wrap_to_box', False):
+                        old_w = max(24.0, x2 - x1)
+                        req_h = (
+                            self._measure_editable_text_wrapped_height(obj, old_w)
+                            if hasattr(self, '_measure_editable_text_wrapped_height')
+                            else max(y2 - y1, obj.font_size * 1.15)
+                        )
+                        obj.bbox = (x1, y1, x1 + old_w, y1 + max(y2 - y1, req_h))
+                    else:
+                        new_w = measure_text_width(
+                            obj.text if obj.text else "Ay", obj.font_family_base, obj.font_size,
+                            obj.is_bold, obj.is_italic, obj
+                        )
+                        old_w = x2 - x1
+                        final_w = max(new_w, old_w) if getattr(obj, 'alignment', 'left') != 'left' else new_w
+                        new_h = max(y2 - y1, obj.font_size * 1.15)
+                        obj.bbox = (x1, y1, x1 + final_w, y1 + new_h)
                 except Exception as e:
                     print(f"DEBUG: Error recalculating text bbox on format change: {e}")
 
@@ -23970,6 +24480,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             new_text.is_bold = is_bold
             new_text.is_italic = is_italic
             new_text.is_strikethrough = is_strikethrough
+            new_text.line_spacing = float(getattr(self, '_last_line_spacing', 1.2) or 1.2)
+            new_text.paragraph_spacing = float(getattr(self, '_last_paragraph_spacing', 0.0) or 0.0)
+            new_text.char_spacing = float(getattr(self, '_last_char_spacing', 0.0) or 0.0)
+            new_text.horizontal_scale = float(getattr(self, '_last_horizontal_scale', 100.0) or 100.0)
+            new_text.list_style = getattr(self, '_last_list_style', 'none') or 'none'
             new_text.page_number = self.current_page_index
             
             command = AddObjectCommand(self, new_text)
