@@ -39,7 +39,7 @@ from .models import (
     PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke,
     DocumentSession, PageObjectsCache, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
     StickyNoteObject, PatchObject, RedactionMark, TocEntry, measure_text_width, snapshot_object_state,
-    simplify_stroke_points, decompose_font_name
+    simplify_stroke_points, decompose_font_name, layout_text_box_lines, _get_pango_measure_layout
 )
 from .ui_components import (
     PageThumbnailFactory, show_error_dialog, show_info_dialog, show_confirm_dialog,
@@ -9470,9 +9470,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 layout.set_text(self.dragged_object.text, -1)
                 align = getattr(self.dragged_object, 'alignment', 'left')
                 if ghost_w > 0:
-                    nat_pw, _ = layout.get_size()
-                    w_to_set = max(ghost_w, nat_pw / Pango.SCALE)
-                    layout.set_width(int(w_to_set * Pango.SCALE))
+                    if getattr(self.dragged_object, 'wrap_to_box', False):
+                        layout.set_width(int(ghost_w * Pango.SCALE))
+                        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+                    else:
+                        nat_pw, _ = layout.get_size()
+                        w_to_set = max(ghost_w, nat_pw / Pango.SCALE)
+                        layout.set_width(int(w_to_set * Pango.SCALE))
                     if align == 'center':
                         layout.set_alignment(Pango.Alignment.CENTER)
                     elif align == 'right':
@@ -9635,9 +9639,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             align = getattr(text_obj, 'alignment', 'left')
             box_w = (x2 - x1)
             if box_w > 0:
-                nat_pw, _ = layout.get_size()
-                w_to_set = max(box_w, nat_pw / Pango.SCALE)
-                layout.set_width(int(w_to_set * Pango.SCALE))
+                if getattr(text_obj, 'wrap_to_box', False):
+                    layout.set_width(int(box_w * Pango.SCALE))
+                    layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+                else:
+                    nat_pw, _ = layout.get_size()
+                    w_to_set = max(box_w, nat_pw / Pango.SCALE)
+                    layout.set_width(int(w_to_set * Pango.SCALE))
                 if align == 'center':
                     layout.set_alignment(Pango.Alignment.CENTER)
                 elif align == 'right':
@@ -10091,7 +10099,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.restore()
 
             is_text = isinstance(selected_obj, EditableText)
-            if not is_text:
+            hide_resize_handles = is_text and (getattr(self, 'word_selection_mode', False) is True)
+            if not hide_resize_handles:
                 handle_size = 8.0 / self.zoom_level
                 
                 handles = [
@@ -13096,7 +13105,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if math.hypot(px - rot_hx, py - rot_hy) <= rot_tolerance:
                 return "rotate"
         
-        if isinstance(selected_obj, EditableText):
+        if isinstance(selected_obj, EditableText) and (getattr(self, 'word_selection_mode', False) is True):
             return None
         
         handle_size = 8.0 / self.zoom_level
@@ -13909,30 +13918,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._sync_inline_editor_buffer_tag(buf)
         current_text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
 
+        base_w = getattr(self, '_inline_editor_base_w', 60)
+        base_h = getattr(self, '_inline_editor_base_h', 24)
+        pinned_wrap = bool(getattr(text_obj, 'wrap_to_box', False))
+
         try:
             pango_ctx = self.inline_editor_tv.get_pango_context()
             layout = Pango.Layout(pango_ctx)
             _css_chain, _pango_chain, font_desc = self._build_inline_editor_pango_font_desc(text_obj)
             layout.set_font_description(font_desc)
+            if pinned_wrap:
+                layout.set_width(int(max(20, base_w - 6) * Pango.SCALE))
+                layout.set_wrap(Pango.WrapMode.WORD_CHAR)
             layout.set_text(current_text or " ", -1)
             pw, ph = layout.get_size()
-            calc_w = int(pw / Pango.SCALE) + 26
+            calc_w = base_w if pinned_wrap else (int(pw / Pango.SCALE) + 26)
             calc_h = int(ph / Pango.SCALE) + 10
         except Exception:
-            calc_w = getattr(self, '_inline_editor_base_w', 60)
-            calc_h = getattr(self, '_inline_editor_base_h', 24)
+            calc_w = base_w
+            calc_h = base_h
 
-        base_w = getattr(self, '_inline_editor_base_w', 60)
-        base_h = getattr(self, '_inline_editor_base_h', 24)
-
-        new_w = max(base_w, calc_w)
+        new_w = base_w if pinned_wrap else max(base_w, calc_w)
         new_h = max(base_h, calc_h)
 
         da_w = max(self.pdf_view.get_allocated_width(), self.current_pdf_page_width)
         max_w = max(base_w, int(da_w - getattr(self, '_inline_editor_base_x', 0) - 20))
-        clamped_w = min(new_w, max_w)
+        clamped_w = base_w if pinned_wrap else min(new_w, max_w)
 
-        if calc_w > max_w:
+        if pinned_wrap or calc_w > max_w:
             self.inline_editor_tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         else:
             self.inline_editor_tv.set_wrap_mode(Gtk.WrapMode.NONE)
@@ -13952,6 +13965,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         page_offset_x, page_offset_y, _, _ = self.get_page_canvas_rect(self.current_page_index)
 
+        wrap_pinned = bool(getattr(text_obj, 'wrap_to_box', False))
         target_box = target_rect or getattr(text_obj, 'bbox', None)
         if target_box:
             page = self.doc[self.current_page_index]
@@ -13959,7 +13973,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             ed_x = int(page_offset_x + vis_rect.x0 * self.zoom_level) - 2
             ed_y = int(page_offset_y + vis_rect.y0 * self.zoom_level) - 2
             scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
-            ed_w = max(60, int(vis_rect.width * self.zoom_level) + 20)
+            pad_w = 6 if wrap_pinned else 20
+            ed_w = max(40 if wrap_pinned else 60, int(vis_rect.width * self.zoom_level) + pad_w)
             ed_h = max(int(scaled_font * 1.3) + 6, int(vis_rect.height * self.zoom_level) + 6)
         elif click_x is not None and click_y is not None:
             ed_x = int(click_x) - 2
@@ -13987,7 +14002,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         frame.set_margin_top(ed_y)
         frame.set_size_request(ed_w, ed_h)
 
-        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE)
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR if wrap_pinned else Gtk.WrapMode.NONE)
         tv.set_left_margin(3)
         tv.set_right_margin(3)
         tv.set_top_margin(1)
@@ -14097,24 +14112,47 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         self._hide_inline_editor()
 
-        def _calc_bbox(obj, text):
+        def _calc_bbox(props, text, fallback_bbox=None):
             """Calculate updated bounding box after text modification."""
-            x1, y1 = obj.x, obj.y
-            _surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-            _cr = cairo.Context(_surf)
-            layout = PangoCairo.create_layout(_cr)
-            family = getattr(obj, 'font_family_base', 'Liberation Sans') or 'Liberation Sans'
+            bbox_ref = props.get('bbox') if isinstance(props, dict) else getattr(props, 'bbox', None)
+            x1 = float((props['x'] if isinstance(props, dict) else props.x))
+            y1 = float((props['y'] if isinstance(props, dict) else props.y))
+            if bbox_ref and len(bbox_ref) >= 4:
+                x1, y1 = float(bbox_ref[0]), float(bbox_ref[1])
+            _surf, _cr, layout = _get_pango_measure_layout()
+            family = (props.get('font_family_base') if isinstance(props, dict) else getattr(props, 'font_family_base', 'Liberation Sans')) or 'Liberation Sans'
+            is_bold = bool(props.get('is_bold') if isinstance(props, dict) else getattr(props, 'is_bold', False))
+            is_italic = bool(props.get('is_italic') if isinstance(props, dict) else getattr(props, 'is_italic', False))
+            fsize = float(props.get('font_size') if isinstance(props, dict) else getattr(props, 'font_size', 11.0))
+            align = (props.get('alignment', 'left') if isinstance(props, dict) else getattr(props, 'alignment', 'left'))
+            wrap_pinned = bool(props.get('wrap_to_box', False) if isinstance(props, dict) else getattr(props, 'wrap_to_box', False))
+
             desc = Pango.FontDescription.from_string(family)
-            if getattr(obj, 'is_bold', False): desc.set_weight(Pango.Weight.BOLD)
-            if getattr(obj, 'is_italic', False): desc.set_style(Pango.Style.ITALIC)
-            desc.set_absolute_size(int(obj.font_size * Pango.SCALE))
+            if is_bold:
+                desc.set_weight(Pango.Weight.BOLD)
+            if is_italic:
+                desc.set_style(Pango.Style.ITALIC)
+            desc.set_absolute_size(int(fsize * Pango.SCALE))
             layout.set_font_description(desc)
+
+            ref_box = fallback_bbox or bbox_ref
+            if wrap_pinned and ref_box and len(ref_box) >= 4:
+                old_w = max(24.0, float(ref_box[2]) - float(ref_box[0]))
+                old_h = max(12.0, float(ref_box[3]) - float(ref_box[1]))
+                layout.set_width(int(old_w * Pango.SCALE))
+                layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+                layout.set_text(text or "A", -1)
+                _pw, ph = layout.get_size()
+                layout.set_width(-1)
+                return (x1, y1, x1 + old_w, y1 + max(old_h, ph / Pango.SCALE))
+
+            layout.set_width(-1)
             layout.set_text(text or "A", -1)
             pw, ph = layout.get_size()
             calc_w = pw / Pango.SCALE
-            if getattr(obj, 'bbox', None):
-                old_w = obj.bbox[2] - obj.bbox[0]
-                final_w = max(calc_w, old_w) if getattr(obj, 'alignment', 'left') != 'left' else calc_w
+            if ref_box and len(ref_box) >= 4:
+                old_w = float(ref_box[2]) - float(ref_box[0])
+                final_w = max(calc_w, old_w) if align != 'left' else calc_w
             else:
                 final_w = calc_w
             return (x1, y1, x1 + final_w, y1 + ph / Pango.SCALE)
@@ -14130,7 +14168,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.pdf_view.queue_draw()
                 return
 
-            text_obj_to_apply.text = new_text
+            if hasattr(text_obj_to_apply, 'has_rich_runs') and text_obj_to_apply.has_rich_runs():
+                text_obj_to_apply.replace_text_preserving_runs(new_text)
+            else:
+                text_obj_to_apply.text = new_text
             text_obj_to_apply.is_baked = True
             text_obj_to_apply.bbox = _calc_bbox(text_obj_to_apply, new_text)
             command = AddObjectCommand(self, text_obj_to_apply)
@@ -14149,6 +14190,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.pdf_view.queue_draw()
                 return
 
+            if hasattr(text_obj_to_apply, 'has_rich_runs') and text_obj_to_apply.has_rich_runs():
+                text_obj_to_apply.replace_text_preserving_runs(new_text)
             new_properties = snapshot_object_state(text_obj_to_apply)
             new_properties['text'] = new_text
             if not getattr(text_obj_to_apply, 'original_bbox', None):
@@ -14165,28 +14208,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     'is_strikethrough',
                     'color',
                     'alignment',
+                    'wrap_to_box',
+                    'line_spacing',
+                    'paragraph_spacing',
+                    'char_spacing',
+                    'horizontal_scale',
+                    'list_style',
+                    'rich_text_runs',
                 )
             )
             if old_properties.get('text') != new_text or format_changed:
-                x1, y1 = new_properties['bbox'][0], new_properties['bbox'][1]
-                _surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-                _cr = cairo.Context(_surf)
-                layout = PangoCairo.create_layout(_cr)
-                family = new_properties.get('font_family_base', 'Liberation Sans') or 'Liberation Sans'
-                desc = Pango.FontDescription.from_string(family)
-                if new_properties.get('is_bold'): desc.set_weight(Pango.Weight.BOLD)
-                if new_properties.get('is_italic'): desc.set_style(Pango.Style.ITALIC)
-                desc.set_absolute_size(int(new_properties['font_size'] * Pango.SCALE))
-                layout.set_font_description(desc)
-                layout.set_text(new_text or "A", -1)
-                pw, ph = layout.get_size()
-                calc_w = pw / Pango.SCALE
-                if old_properties.get('bbox'):
-                    old_w = old_properties['bbox'][2] - old_properties['bbox'][0]
-                    final_w = max(calc_w, old_w) if new_properties.get('alignment', 'left') != 'left' else calc_w
-                else:
-                    final_w = calc_w
-                new_properties['bbox'] = (x1, y1, x1 + final_w, y1 + ph / Pango.SCALE)
+                new_properties['bbox'] = _calc_bbox(new_properties, new_text, fallback_bbox=old_properties.get('bbox'))
                 text_obj_to_apply.__dict__.update(old_properties)
                 command = EditObjectCommand(self, text_obj_to_apply, old_properties, new_properties)
                 command.execute()
@@ -16034,7 +16066,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         ed_x = int(page_offset_x + vis_rect.x0 * self.zoom_level) - 2
         ed_y = int(page_offset_y + vis_rect.y0 * self.zoom_level) - 2
         scaled_font = max(9.0, text_obj.font_size * self.zoom_level)
-        ed_w = max(60, int(vis_rect.width * self.zoom_level) + 14)
+        wrap_pinned = bool(getattr(text_obj, 'wrap_to_box', False))
+        pad_w = 6 if wrap_pinned else 14
+        ed_w = max(40 if wrap_pinned else 60, int(vis_rect.width * self.zoom_level) + pad_w)
         ed_h = max(int(scaled_font * 1.3) + 6, int(vis_rect.height * self.zoom_level) + 6)
 
         self._inline_editor_base_x = ed_x
@@ -19836,20 +19870,53 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         self.pdf_view.queue_draw()
 
+    def _measure_editable_text_wrapped_height(self, text_obj: EditableText, box_width: float) -> float:
+        """Compute minimum wrapped height in PDF points for an EditableText container of width `box_width`."""
+        font_size = max(4.0, float(getattr(text_obj, 'font_size', 11.0) or 11.0))
+        line_spacing = max(0.5, min(4.0, float(getattr(text_obj, 'line_spacing', 1.2) or 1.2)))
+        para_spacing = max(0.0, min(100.0, float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0)))
+        cspace = float(getattr(text_obj, 'char_spacing', 0.0) or 0.0)
+        hscale = float(getattr(text_obj, 'horizontal_scale', 100.0) or 100.0)
+        list_style = getattr(text_obj, 'list_style', 'none') or 'none'
+        has_rich = hasattr(text_obj, 'has_rich_runs') and text_obj.has_rich_runs()
+
+        if has_rich or abs(line_spacing - 1.2) > 1e-3 or para_spacing > 0.0 or abs(cspace) > 1e-3 or abs(hscale - 100.0) > 1e-3 or list_style != 'none':
+            info = layout_text_box_lines(text_obj, box_width=max(12.0, float(box_width)))
+            return max(font_size * line_spacing, float(info.get('content_height', font_size * line_spacing)))
+
+        try:
+            _surf, _cr, layout = _get_pango_measure_layout()
+            font_desc, attr_list, _url_spans = _get_editable_text_pango_cache(text_obj)
+            layout.set_font_description(font_desc)
+            layout.set_attributes(attr_list)
+            layout.set_width(int(max(12.0, float(box_width)) * Pango.SCALE))
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            layout.set_text(getattr(text_obj, 'text', '') or " ", -1)
+            _pw, ph = layout.get_size()
+            layout.set_width(-1)
+            return max(font_size * 1.15, float(ph) / float(Pango.SCALE))
+        except Exception:
+            info = layout_text_box_lines(text_obj, box_width=max(12.0, float(box_width)))
+            return max(font_size * line_spacing, float(info.get('content_height', font_size * line_spacing)))
+
     def _handle_resize_update(self, offset_x, offset_y, gesture=None):
         """Handle resize update."""
         if not self.resize_handle or not self.resize_start_bbox or not self.dragged_object:
             return
 
         shift_pressed = False
-        if gesture is not None:
-            try:
-                state = gesture.get_current_event_state()
-                shift_pressed = bool(state & Gdk.ModifierType.SHIFT_MASK)
-            except Exception:
-                pass
-        if not shift_pressed and getattr(self, '_shift_pressed', False):
+        if isinstance(self.dragged_object, EditableText):
+            # Acrobat-style free-form container resize for text boxes (reflows text without stretching font size)
             shift_pressed = True
+        else:
+            if gesture is not None:
+                try:
+                    state = gesture.get_current_event_state()
+                    shift_pressed = bool(state & Gdk.ModifierType.SHIFT_MASK)
+                except Exception:
+                    pass
+            if not shift_pressed and getattr(self, '_shift_pressed', False):
+                shift_pressed = True
 
         delta_x, delta_y = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
 
@@ -19892,6 +19959,38 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     new_y2 = new_y1 + side
             self.dragged_object.rect = (new_x1, new_y1, new_x2, new_y2)
             self._update_form_field_overlay_positions()
+        elif isinstance(self.dragged_object, EditableText):
+            txt_obj = self.dragged_object
+            font_sz = max(4.0, float(getattr(txt_obj, 'font_size', 12.0) or 12.0))
+            min_w = max(24.0, font_sz * 1.5)
+            min_h = max(14.0, font_sz * 1.1)
+            if (new_x2 - new_x1) < min_w:
+                if "w" in self.resize_handle and "e" not in self.resize_handle:
+                    new_x1 = new_x2 - min_w
+                else:
+                    new_x2 = new_x1 + min_w
+
+            box_w = new_x2 - new_x1
+            txt_obj.wrap_to_box = True
+            txt_obj._pango_render_cache = None
+
+            wrapped_h = self._measure_editable_text_wrapped_height(txt_obj, box_w)
+            req_h = max(min_h, wrapped_h)
+            if (new_y2 - new_y1) < req_h:
+                if "n" in self.resize_handle and "s" not in self.resize_handle:
+                    new_y1 = new_y2 - req_h
+                else:
+                    new_y2 = new_y1 + req_h
+
+            txt_obj.bbox = (round(new_x1, 2), round(new_y1, 2), round(new_x2, 2), round(new_y2, 2))
+            txt_obj.x = txt_obj.bbox[0]
+            txt_obj.y = txt_obj.bbox[1]
+
+            orig_state = getattr(self, 'drag_begin_state', {}) or {}
+            orig_bbox = orig_state.get('bbox') or self.resize_start_bbox
+            orig_base = orig_state.get('baseline', orig_bbox[1] + font_sz * 0.85)
+            base_offset = float(orig_base) - float(orig_bbox[1])
+            txt_obj.baseline = txt_obj.bbox[1] + base_offset
         else:
             self.dragged_object.bbox = (new_x1, new_y1, new_x2, new_y2)
             self.dragged_object.x = new_x1
@@ -20399,7 +20498,18 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         old_properties = self.drag_begin_state
         
         if isinstance(self.dragged_object, EditableText):
-            self.dragged_object.sync_char_boxes_to_bbox()
+            ob = old_properties.get('bbox') if isinstance(old_properties, dict) else None
+            nb = getattr(self.dragged_object, 'bbox', None)
+            was_resized = bool(
+                ob and nb and (
+                    abs((ob[2] - ob[0]) - (nb[2] - nb[0])) > 0.5
+                    or abs((ob[3] - ob[1]) - (nb[3] - nb[1])) > 0.5
+                )
+            )
+            if was_resized:
+                self.dragged_object.char_boxes = []
+            else:
+                self.dragged_object.sync_char_boxes_to_bbox()
         new_properties = snapshot_object_state(self.dragged_object)
 
         dragged_obj_ref = self.dragged_object

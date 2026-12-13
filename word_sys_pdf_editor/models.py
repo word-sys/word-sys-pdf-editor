@@ -2,10 +2,11 @@ import gi
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GObject, GdkPixbuf, Gio
 from dataclasses import dataclass, field
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple, Callable
 import os
 import uuid
 import math
+import difflib
 import collections
 import functools
 from .utils import normalize_color
@@ -335,7 +336,7 @@ def snapshot_object_state(obj_or_dict: Any) -> Optional[Dict[str, Any]]:
         elif k == 'char_boxes' and isinstance(v, list):
             out[k] = [dict(cb) for cb in v]
         elif k == 'rich_text_runs' and isinstance(v, list):
-            out[k] = [copy.deepcopy(r) for r in v]
+            out[k] = [r.clone() if hasattr(r, 'clone') else copy.deepcopy(r) for r in v]
         elif k in ('points', 'original_points') and isinstance(v, list):
             out[k] = list(v)
         elif isinstance(v, list):
@@ -347,10 +348,75 @@ def snapshot_object_state(obj_or_dict: Any) -> Optional[Dict[str, Any]]:
     return out
 
 
+_RICH_RUN_STYLE_KEYS = frozenset({
+    "font_family", "font_size", "color", "bold", "italic",
+    "underline", "strikethrough", "superscript", "subscript",
+    "char_spacing", "horizontal_scale",
+})
+
+
+@dataclass
+class TextSpanRun:
+    """Styled text run inside a rich-text EditableText container."""
+    text: str = ""
+    font_family: Optional[str] = None
+    font_size: Optional[float] = None
+    color: Optional[Tuple[float, float, float]] = None
+    bold: Optional[bool] = None
+    italic: Optional[bool] = None
+    underline: Optional[bool] = None
+    strikethrough: Optional[bool] = None
+    superscript: bool = False
+    subscript: bool = False
+    char_spacing: Optional[float] = None
+    horizontal_scale: Optional[float] = None
+
+    def clone(self, text: Optional[str] = None) -> "TextSpanRun":
+        """Return a fast shallow copy of this run, optionally overriding text."""
+        col = tuple(self.color[:3]) if self.color is not None else None
+        return TextSpanRun(
+            text=self.text if text is None else text,
+            font_family=self.font_family,
+            font_size=self.font_size,
+            color=col,
+            bold=self.bold,
+            italic=self.italic,
+            underline=self.underline,
+            strikethrough=self.strikethrough,
+            superscript=bool(self.superscript),
+            subscript=bool(self.subscript),
+            char_spacing=self.char_spacing,
+            horizontal_scale=self.horizontal_scale,
+        )
+
+    def style_key(self) -> Tuple[Any, ...]:
+        """Return a canonical hashable key representing all styling fields except text."""
+        col = tuple(round(float(c), 4) for c in self.color[:3]) if self.color is not None else None
+        fsize = round(float(self.font_size), 3) if self.font_size is not None else None
+        cspace = round(float(self.char_spacing), 3) if self.char_spacing is not None else None
+        hscale = round(float(self.horizontal_scale), 3) if self.horizontal_scale is not None else None
+        return (
+            self.font_family,
+            fsize,
+            col,
+            self.bold,
+            self.italic,
+            self.underline,
+            self.strikethrough,
+            bool(self.superscript),
+            bool(self.subscript),
+            cspace,
+            hscale,
+        )
+
+
 class EditableText:
     """Data model representing extracted or newly added editable text on a PDF page."""
     def __init__(self, x, y, text, font_size=11, font_family="Liberation Sans",
-                 color=(0, 0, 0), span_data=None, is_new=False, baseline=None, rotation=0.0, page_number=None, alignment="left", link_url=None):
+                 color=(0, 0, 0), span_data=None, is_new=False, baseline=None, rotation=0.0, page_number=None, alignment="left", link_url=None,
+                 rich_text_runs: Optional[List[TextSpanRun]] = None, wrap_to_box: bool = False,
+                 line_spacing: float = 1.2, paragraph_spacing: float = 0.0,
+                 char_spacing: float = 0.0, horizontal_scale: float = 100.0, list_style: str = "none"):
         self.x = x
         self.y = y
         self.text = text
@@ -423,6 +489,263 @@ class EditableText:
         
         self.text_spans = []
         self.linked_patch = None
+        self.wrap_to_box: bool = bool(wrap_to_box)
+        self.line_spacing: float = max(0.5, min(4.0, float(line_spacing if line_spacing is not None else 1.2)))
+        self.paragraph_spacing: float = max(0.0, min(100.0, float(paragraph_spacing or 0.0)))
+        self.char_spacing: float = float(char_spacing or 0.0)
+        self.horizontal_scale: float = max(25.0, min(300.0, float(horizontal_scale if horizontal_scale is not None else 100.0)))
+        self.list_style: str = list_style if list_style in ("none", "bullet", "numbered") else "none"
+        self.rich_text_runs: List[TextSpanRun] = [
+            r.clone() if isinstance(r, TextSpanRun) else TextSpanRun(**dict(r))
+            for r in (rich_text_runs or [])
+        ]
+        if self.rich_text_runs:
+            if not self.text:
+                self.text = "".join(r.text for r in self.rich_text_runs)
+            self.normalize_runs()
+
+    def _resolve_run(self, run: TextSpanRun) -> TextSpanRun:
+        """Return a TextSpanRun with None fields filled from box-level defaults."""
+        col = run.color if run.color is not None else self.color
+        col = normalize_color(col)
+        return TextSpanRun(
+            text=run.text or "",
+            font_family=run.font_family if run.font_family is not None else self.font_family_base,
+            font_size=float(run.font_size if run.font_size is not None else self.font_size),
+            color=col,
+            bold=bool(self.is_bold if run.bold is None else run.bold),
+            italic=bool(self.is_italic if run.italic is None else run.italic),
+            underline=bool(self.is_underline if run.underline is None else run.underline),
+            strikethrough=bool(self.is_strikethrough if run.strikethrough is None else run.strikethrough),
+            superscript=bool(run.superscript),
+            subscript=bool(run.subscript),
+            char_spacing=float(self.char_spacing if run.char_spacing is None else run.char_spacing),
+            horizontal_scale=max(25.0, min(300.0, float(self.horizontal_scale if run.horizontal_scale is None else run.horizontal_scale))),
+        )
+
+    def has_rich_runs(self) -> bool:
+        """Return True if this text box uses per-run overrides or multiple distinct runs."""
+        runs = getattr(self, 'rich_text_runs', None) or []
+        if not runs:
+            return False
+        if len(runs) > 1:
+            return True
+        only = runs[0]
+        if only.superscript or only.subscript:
+            return True
+        box_key = self._resolve_run(TextSpanRun(text="")).style_key()
+        return self._resolve_run(only).style_key() != box_key
+
+    def get_effective_runs(self) -> List[TextSpanRun]:
+        """Return resolved TextSpanRun instances covering the entire text content."""
+        txt = self.text or ""
+        runs = getattr(self, 'rich_text_runs', None) or []
+        if runs and "".join(r.text for r in runs) == txt:
+            return [self._resolve_run(r) for r in runs]
+        return [self._resolve_run(TextSpanRun(text=txt))]
+
+    def ensure_runs(self) -> List[TextSpanRun]:
+        """Ensure rich_text_runs exists and stays synchronized with self.text."""
+        txt = self.text or ""
+        runs = getattr(self, 'rich_text_runs', None)
+        if not runs:
+            self.rich_text_runs = [TextSpanRun(text=txt)] if txt else []
+        elif "".join(r.text for r in runs) != txt:
+            self.replace_text_preserving_runs(txt)
+        return self.rich_text_runs
+
+    def normalize_runs(self) -> None:
+        """Coalesce adjacent runs sharing resolved styles, drop empty runs, and sync self.text."""
+        runs = getattr(self, 'rich_text_runs', None) or []
+        merged: List[TextSpanRun] = []
+        last_key = None
+        for run in runs:
+            if not run.text:
+                continue
+            resolved = self._resolve_run(run)
+            key = resolved.style_key()
+            if merged and key == last_key:
+                merged[-1].text += resolved.text
+            else:
+                merged.append(resolved)
+                last_key = key
+        self.rich_text_runs = merged
+        self.text = "".join(r.text for r in merged)
+        self._pango_render_cache = None
+
+    def apply_style_to_range(self, start_idx: int, end_idx: int, **attrs) -> bool:
+        """Apply formatting attributes to character slice [start_idx, end_idx) without splitting the box."""
+        filtered = {k: v for k, v in attrs.items() if k in _RICH_RUN_STYLE_KEYS}
+        if not filtered:
+            return False
+        txt = self.text or ""
+        n = len(txt)
+        start_idx = max(0, min(int(start_idx), n))
+        end_idx = max(start_idx, min(int(end_idx), n))
+        if start_idx == end_idx:
+            return False
+
+        if filtered.get("superscript") is True:
+            filtered["subscript"] = False
+        elif filtered.get("subscript") is True:
+            filtered["superscript"] = False
+        if "color" in filtered and filtered["color"] is not None:
+            filtered["color"] = normalize_color(filtered["color"])
+        if "font_size" in filtered and filtered["font_size"] is not None:
+            filtered["font_size"] = max(4.0, float(filtered["font_size"]))
+        if "horizontal_scale" in filtered and filtered["horizontal_scale"] is not None:
+            filtered["horizontal_scale"] = max(25.0, min(300.0, float(filtered["horizontal_scale"])))
+
+        self.ensure_runs()
+        new_runs: List[TextSpanRun] = []
+        cursor = 0
+        for run in self.rich_text_runs:
+            r_len = len(run.text)
+            r_start = cursor
+            r_end = cursor + r_len
+            cursor = r_end
+            if r_len == 0:
+                continue
+            if r_end <= start_idx or r_start >= end_idx:
+                new_runs.append(run.clone())
+                continue
+            rel_s = max(0, start_idx - r_start)
+            rel_e = min(r_len, end_idx - r_start)
+            if rel_s > 0:
+                new_runs.append(run.clone(text=run.text[:rel_s]))
+            mid_run = run.clone(text=run.text[rel_s:rel_e])
+            for k, v in filtered.items():
+                setattr(mid_run, k, v)
+            new_runs.append(mid_run)
+            if rel_e < r_len:
+                new_runs.append(run.clone(text=run.text[rel_e:]))
+
+        self.rich_text_runs = new_runs
+        self.normalize_runs()
+
+        # Mirror full-box selection updates onto scalar box defaults for compatibility
+        if start_idx == 0 and end_idx == n:
+            if "font_family" in filtered and filtered["font_family"]:
+                self.font_family_base = filtered["font_family"]
+            if "font_size" in filtered and filtered["font_size"] is not None:
+                self.font_size = float(filtered["font_size"])
+            if "color" in filtered and filtered["color"] is not None:
+                self.color = filtered["color"]
+            if "bold" in filtered and filtered["bold"] is not None:
+                self.is_bold = bool(filtered["bold"])
+            if "italic" in filtered and filtered["italic"] is not None:
+                self.is_italic = bool(filtered["italic"])
+            if "underline" in filtered and filtered["underline"] is not None:
+                self.is_underline = bool(filtered["underline"])
+            if "strikethrough" in filtered and filtered["strikethrough"] is not None:
+                self.is_strikethrough = bool(filtered["strikethrough"])
+            if "char_spacing" in filtered and filtered["char_spacing"] is not None:
+                self.char_spacing = float(filtered["char_spacing"])
+            if "horizontal_scale" in filtered and filtered["horizontal_scale"] is not None:
+                self.horizontal_scale = float(filtered["horizontal_scale"])
+        return True
+
+    def get_style_at_range(self, start_idx: int, end_idx: int) -> Dict[str, Any]:
+        """Return resolved styling attributes across [start_idx, end_idx) and a 'mixed' set of differing keys."""
+        runs = self.get_effective_runs()
+        txt_len = len(self.text or "")
+        s = max(0, min(int(start_idx), txt_len))
+        e = max(s, min(int(end_idx), txt_len))
+        if s == e and txt_len > 0:
+            probe = max(0, min(s - 1, txt_len - 1)) if s > 0 else 0
+            s, e = probe, probe + 1
+
+        overlapping: List[TextSpanRun] = []
+        cursor = 0
+        for run in runs:
+            r_end = cursor + len(run.text)
+            if r_end > s and cursor < e:
+                overlapping.append(run)
+            cursor = r_end
+
+        if not overlapping:
+            base = self._resolve_run(TextSpanRun(text=""))
+            overlapping = [base]
+
+        first = overlapping[0]
+        result: Dict[str, Any] = {
+            "font_family": first.font_family,
+            "font_size": first.font_size,
+            "color": first.color,
+            "bold": first.bold,
+            "italic": first.italic,
+            "underline": first.underline,
+            "strikethrough": first.strikethrough,
+            "superscript": first.superscript,
+            "subscript": first.subscript,
+            "char_spacing": first.char_spacing,
+            "horizontal_scale": first.horizontal_scale,
+            "mixed": set(),
+        }
+        if len(overlapping) > 1:
+            for k in _RICH_RUN_STYLE_KEYS:
+                first_val = getattr(first, k)
+                for other in overlapping[1:]:
+                    other_val = getattr(other, k)
+                    if k == "color" and first_val is not None and other_val is not None:
+                        if any(abs(a - b) > 1e-3 for a, b in zip(first_val[:3], other_val[:3])):
+                            result["mixed"].add(k)
+                            break
+                    elif other_val != first_val:
+                        result["mixed"].add(k)
+                        break
+        return result
+
+    def replace_text_preserving_runs(self, new_text: str) -> None:
+        """Update text content while preserving per-character styling across unchanged slices."""
+        new_text = new_text or ""
+        runs = getattr(self, 'rich_text_runs', None) or []
+        if not runs:
+            self.text = new_text
+            self._pango_render_cache = None
+            return
+
+        old_text = "".join(r.text for r in runs)
+        if old_text == new_text:
+            self.normalize_runs()
+            return
+
+        if not new_text:
+            self.rich_text_runs = []
+            self.text = ""
+            self._pango_render_cache = None
+            return
+
+        char_styles: List[TextSpanRun] = []
+        for r in runs:
+            proto = self._resolve_run(r)
+            proto.text = ""
+            for _ch in r.text:
+                char_styles.append(proto)
+
+        fallback_proto = char_styles[0] if char_styles else self._resolve_run(TextSpanRun(text=""))
+        out_runs: List[TextSpanRun] = []
+        sm = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for idx_old, ch in zip(range(i1, i2), new_text[j1:j2]):
+                    proto = char_styles[idx_old] if idx_old < len(char_styles) else fallback_proto
+                    out_runs.append(proto.clone(text=ch))
+            elif tag in ("replace", "insert"):
+                if i1 > 0 and (i1 - 1) < len(char_styles):
+                    proto = char_styles[i1 - 1]
+                elif i1 < len(char_styles):
+                    proto = char_styles[i1]
+                elif out_runs:
+                    proto = out_runs[-1]
+                else:
+                    proto = fallback_proto
+                slice_txt = new_text[j1:j2]
+                if slice_txt:
+                    out_runs.append(proto.clone(text=slice_txt))
+
+        self.rich_text_runs = out_runs
+        self.normalize_runs()
         
     def set_rotation(self, angle):
         """Set rotation in degrees (0-360)."""
@@ -692,6 +1015,208 @@ class EditableText:
         memo[id(self)] = clone
         clone.__dict__.update(snapshot_object_state(self.__dict__))
         return clone
+
+
+def _default_measure_text_segment(
+    text_str: str,
+    font_family: Optional[str],
+    font_size: float,
+    is_bold: bool,
+    is_italic: bool,
+) -> float:
+    """Pure-Python deterministic text width estimator when no custom measurer is supplied."""
+    if not text_str:
+        return 0.0
+    fam_low = (font_family or "").lower()
+    is_mono = any(tok in fam_low for tok in ("mono", "courier", "consolas", "fixed"))
+    factor = 0.60 if is_mono else (0.56 if is_bold else 0.52)
+    return float(len(text_str)) * float(font_size) * factor
+
+
+def layout_text_box_lines(
+    text_obj: EditableText,
+    box_width: Optional[float] = None,
+    measure_fn: Optional[Callable[[str, Optional[str], float, bool, bool], float]] = None,
+) -> Dict[str, Any]:
+    """Compute wrapped visual lines, run segments, list indents, and container height for an EditableText."""
+    measurer = measure_fn or _default_measure_text_segment
+    box_fs = max(4.0, float(getattr(text_obj, 'font_size', 11.0) or 11.0))
+    line_spacing = max(0.5, min(4.0, float(getattr(text_obj, 'line_spacing', 1.2) or 1.2)))
+    para_spacing = max(0.0, min(100.0, float(getattr(text_obj, 'paragraph_spacing', 0.0) or 0.0)))
+    list_style = getattr(text_obj, 'list_style', 'none') or 'none'
+    if list_style not in ("none", "bullet", "numbered"):
+        list_style = "none"
+
+    runs = text_obj.get_effective_runs()
+
+    def _measure_seg(seg_txt: str, run: TextSpanRun) -> Tuple[float, float]:
+        scale_sub = 0.65 if (run.superscript or run.subscript) else 1.0
+        eff_fs = max(3.0, float(run.font_size if run.font_size is not None else box_fs) * scale_sub)
+        if not seg_txt:
+            return 0.0, eff_fs
+        base_w = float(measurer(seg_txt, run.font_family, eff_fs, bool(run.bold), bool(run.italic)))
+        hscale = max(0.25, min(3.0, float(run.horizontal_scale if run.horizontal_scale is not None else 100.0) / 100.0))
+        cspace = float(run.char_spacing if run.char_spacing is not None else 0.0)
+        return max(0.0, base_w * hscale + cspace * len(seg_txt)), eff_fs
+
+    # 1. Split runs on explicit '\n' into logical paragraphs
+    paragraphs: List[List[Tuple[TextSpanRun, str]]] = [[]]
+    for run in runs:
+        parts = (run.text or "").split("\n")
+        for p_idx, part in enumerate(parts):
+            if p_idx > 0:
+                paragraphs.append([])
+            if part:
+                paragraphs[-1].append((run, part))
+
+    wrap_w = float(box_width) if (box_width is not None and float(box_width) > 0.0) else None
+    box_default_run = text_obj._resolve_run(TextSpanRun(text=""))
+
+    all_lines: List[Dict[str, Any]] = []
+    y_cursor = 0.0
+    max_content_w = 0.0
+
+    for p_idx, para_runs in enumerate(paragraphs):
+        list_prefix = ""
+        if list_style == "bullet":
+            list_prefix = "\u2022 "
+        elif list_style == "numbered":
+            list_prefix = f"{p_idx + 1}. "
+
+        if list_prefix:
+            indent_x, _ = _measure_seg(list_prefix, box_default_run)
+        else:
+            indent_x = 0.0
+
+        avail_w = max(8.0, wrap_w - indent_x) if wrap_w is not None else None
+
+        # Tokenize paragraph into word clusters and whitespace clusters across run boundaries
+        tokens: List[Tuple[bool, List[Tuple[TextSpanRun, str]]]] = []
+        cur_kind: Optional[bool] = None  # True = space cluster, False = word cluster
+        cur_pieces: List[Tuple[TextSpanRun, str]] = []
+        for run, part in para_runs:
+            i = 0
+            n = len(part)
+            while i < n:
+                ch_is_space = part[i].isspace()
+                j = i + 1
+                while j < n and (part[j].isspace() == ch_is_space):
+                    j += 1
+                slice_str = part[i:j]
+                if cur_kind is None:
+                    cur_kind = ch_is_space
+                    cur_pieces = [(run, slice_str)]
+                elif cur_kind == ch_is_space:
+                    cur_pieces.append((run, slice_str))
+                else:
+                    tokens.append((cur_kind, cur_pieces))
+                    cur_kind = ch_is_space
+                    cur_pieces = [(run, slice_str)]
+                i = j
+        if cur_pieces and cur_kind is not None:
+            tokens.append((cur_kind, cur_pieces))
+
+        raw_para_lines: List[List[Tuple[TextSpanRun, str]]] = []
+        curr_line: List[Tuple[TextSpanRun, str]] = []
+        curr_w = 0.0
+        pending_space: List[Tuple[TextSpanRun, str]] = []
+        pending_space_w = 0.0
+
+        def _flush_line():
+            nonlocal curr_line, curr_w
+            raw_para_lines.append(curr_line)
+            curr_line = []
+            curr_w = 0.0
+
+        for is_space, pieces in tokens:
+            piece_w = sum(_measure_seg(s, r)[0] for r, s in pieces)
+            if is_space:
+                if not curr_line and not raw_para_lines:
+                    curr_line.extend(pieces)
+                    curr_w += piece_w
+                else:
+                    pending_space.extend(pieces)
+                    pending_space_w += piece_w
+                continue
+
+            needed_w = (pending_space_w if pending_space else 0.0) + piece_w
+            if avail_w is not None and curr_line and (curr_w + needed_w > avail_w + 1e-6):
+                _flush_line()
+                pending_space = []
+                pending_space_w = 0.0
+            elif pending_space:
+                curr_line.extend(pending_space)
+                curr_w += pending_space_w
+                pending_space = []
+                pending_space_w = 0.0
+
+            if avail_w is not None and not curr_line and piece_w > avail_w + 1e-6:
+                for run, slice_str in pieces:
+                    for ch in slice_str:
+                        ch_w, _ = _measure_seg(ch, run)
+                        if curr_line and (curr_w + ch_w > avail_w + 1e-6):
+                            _flush_line()
+                        curr_line.append((run, ch))
+                        curr_w += ch_w
+            else:
+                curr_line.extend(pieces)
+                curr_w += piece_w
+
+        if pending_space and curr_line:
+            curr_line.extend(pending_space)
+        if curr_line or not raw_para_lines:
+            raw_para_lines.append(curr_line)
+
+        num_para_lines = len(raw_para_lines)
+        for l_idx, line_pieces in enumerate(raw_para_lines):
+            # Merge adjacent pieces having the same run style key
+            merged_segs: List[Dict[str, Any]] = []
+            x_off = indent_x
+            line_max_fs = box_fs
+            for run, seg_txt in line_pieces:
+                if merged_segs and merged_segs[-1]["run"].style_key() == run.style_key():
+                    merged_segs[-1]["text"] += seg_txt
+                else:
+                    merged_segs.append({"run": run, "text": seg_txt})
+
+            for seg in merged_segs:
+                sw, eff_fs = _measure_seg(seg["text"], seg["run"])
+                seg["x_offset"] = x_off
+                seg["width"] = sw
+                seg["eff_font_size"] = eff_fs
+                x_off += sw
+                if eff_fs > line_max_fs:
+                    line_max_fs = eff_fs
+
+            line_w = x_off - indent_x
+            line_h = line_max_fs * line_spacing
+            total_line_w = indent_x + line_w
+            if total_line_w > max_content_w:
+                max_content_w = total_line_w
+
+            all_lines.append({
+                "segments": merged_segs,
+                "plain_text": "".join(seg["text"] for seg in merged_segs),
+                "paragraph_index": p_idx,
+                "is_first_in_paragraph": (l_idx == 0),
+                "is_last_in_paragraph": (l_idx == num_para_lines - 1),
+                "list_prefix": list_prefix if l_idx == 0 else "",
+                "indent_x": indent_x,
+                "width": line_w,
+                "max_font_size": line_max_fs,
+                "line_height": line_h,
+                "y_offset": y_cursor,
+            })
+            y_cursor += line_h
+
+        if p_idx < len(paragraphs) - 1:
+            y_cursor += para_spacing
+
+    return {
+        "lines": all_lines,
+        "content_width": max_content_w,
+        "content_height": y_cursor,
+    }
 
 class EditableImage:
     """Data model representing an extracted or inserted image, rubber stamp, or texture clone patch on a PDF page."""

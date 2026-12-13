@@ -80,7 +80,7 @@ from gi.repository import GdkPixbuf, Gdk, Pango, PangoCairo, GLib
 from .models import (
     EditableText, FLAG_BOLD, FLAG_ITALIC, EditableImage, EditableShape, EditableStroke,
     AcroFormField, decompose_font_name, extract_font_properties, get_base14_font_variant,
-    MeasurementObject, StickyNoteObject
+    MeasurementObject, StickyNoteObject, layout_text_box_lines
 )
 from .form_fields import (
     FIELD_FLAG_RICH_TEXT,
@@ -7085,9 +7085,49 @@ def _apply_single_object_to_page(doc, page, obj):
             align = getattr(obj, 'alignment', 'left')
             box_w = (obj.bbox[2] - obj.bbox[0]) if obj.bbox and (obj.bbox[2] > obj.bbox[0]) else None
 
-            for i, line in enumerate(lines):
+            line_spacing = max(0.5, min(4.0, float(getattr(obj, 'line_spacing', 1.2) or 1.2)))
+            para_spacing = max(0.0, float(getattr(obj, 'paragraph_spacing', 0.0) or 0.0))
+            list_style = getattr(obj, 'list_style', 'none') or 'none'
+            wrap_to_box = bool(getattr(obj, 'wrap_to_box', False))
+
+            if (wrap_to_box and box_w and box_w > 0) or abs(line_spacing - 1.2) > 1e-3 or para_spacing > 0.0 or list_style != 'none':
+                def _measure_layout_seg(seg_txt, _fam, fs, _b, _i):
+                    if font_obj:
+                        try:
+                            return font_obj.text_length(seg_txt, fontsize=fs)
+                        except Exception:
+                            pass
+                    return fitz.get_text_length(seg_txt, fontname=calc_font, fontsize=fs)
+
+                layout_info = layout_text_box_lines(
+                    obj,
+                    box_width=(box_w if wrap_to_box else None),
+                    measure_fn=_measure_layout_seg,
+                )
+                line_records = [
+                    (
+                        linfo["plain_text"],
+                        obj.baseline + linfo["y_offset"],
+                        linfo["indent_x"],
+                        linfo["list_prefix"],
+                        not linfo["is_last_in_paragraph"],
+                    )
+                    for linfo in layout_info["lines"]
+                ]
+            else:
+                line_records = [
+                    (ln, obj.baseline + (idx * line_height), 0.0, "", idx < len(lines) - 1)
+                    for idx, ln in enumerate(lines)
+                ]
+
+            for line, line_y, indent_x, list_prefix, can_justify in line_records:
+                if list_prefix:
+                    prefix_pos = fitz.Point(obj.x, line_y)
+                    page.insert_text(prefix_pos, list_prefix, fontsize=obj.font_size,
+                                     color=obj.color, overlay=True, morph=morph, **font_arg)
+
                 links = list(re.finditer(r'(https?://[^\s]+|www\.[^\s]+)', line))
-                
+
                 if font_obj:
                     try:
                         text_len = font_obj.text_length(line, fontsize=obj.font_size)
@@ -7096,17 +7136,19 @@ def _apply_single_object_to_page(doc, page, obj):
                 else:
                     text_len = fitz.get_text_length(line, fontname=calc_font, fontsize=obj.font_size)
 
-                w_avail = box_w if box_w and box_w > text_len else text_len
+                content_x0 = obj.x + indent_x
+                avail_box_w = max(8.0, box_w - indent_x) if box_w else None
+                w_avail = avail_box_w if avail_box_w and avail_box_w > text_len else text_len
                 if align == 'center':
-                    line_start_x = obj.x + max(0.0, (w_avail - text_len) / 2.0)
+                    line_start_x = content_x0 + max(0.0, (w_avail - text_len) / 2.0)
                 elif align == 'right':
-                    line_start_x = obj.x + max(0.0, w_avail - text_len)
+                    line_start_x = content_x0 + max(0.0, w_avail - text_len)
                 else:
-                    line_start_x = obj.x
+                    line_start_x = content_x0
 
                 has_obj_link = bool(getattr(obj, 'link_url', None))
                 if not links and not has_obj_link:
-                    is_justified = (align == 'justify' and box_w and box_w > text_len and i < len(lines) - 1)
+                    is_justified = (align == 'justify' and avail_box_w and avail_box_w > text_len and can_justify)
                     words = line.split(' ') if is_justified else None
                     if is_justified and words and len(words) > 1:
                         word_lens = []
@@ -7120,34 +7162,34 @@ def _apply_single_object_to_page(doc, page, obj):
                                 wl = fitz.get_text_length(w, fontname=calc_font, fontsize=obj.font_size)
                             word_lens.append(wl)
                         total_w = sum(word_lens)
-                        space_w = (box_w - total_w) / (len(words) - 1)
-                        curr_wx = obj.x
+                        space_w = (avail_box_w - total_w) / (len(words) - 1)
+                        curr_wx = content_x0
                         for w, wl in zip(words, word_lens):
                             if w:
-                                pos = fitz.Point(curr_wx, obj.baseline + (i * line_height))
+                                pos = fitz.Point(curr_wx, line_y)
                                 page.insert_text(pos, w, fontsize=obj.font_size,
                                                  color=obj.color, overlay=True, morph=morph, **font_arg)
                             curr_wx += wl + space_w
-                        line_draw_x = obj.x
-                        draw_len = box_w
+                        line_draw_x = content_x0
+                        draw_len = avail_box_w
                     else:
-                        pos = fitz.Point(line_start_x, obj.baseline + (i * line_height))
+                        pos = fitz.Point(line_start_x, line_y)
                         page.insert_text(pos, line, fontsize=obj.font_size,
                                          color=obj.color, overlay=True, morph=morph, **font_arg)
                         line_draw_x = line_start_x
                         draw_len = text_len
-                    
+
                     if getattr(obj, 'is_underline', False):
-                        p1 = fitz.Point(line_draw_x, obj.baseline + (i * line_height) + 1.5)
-                        p2 = fitz.Point(line_draw_x + draw_len, obj.baseline + (i * line_height) + 1.5)
+                        p1 = fitz.Point(line_draw_x, line_y + 1.5)
+                        p2 = fitz.Point(line_draw_x + draw_len, line_y + 1.5)
                         if mat:
                             p1 = p1 * mat
                             p2 = p2 * mat
                         page.draw_line(p1, p2, color=obj.color, width=0.8)
 
                     if getattr(obj, 'is_strikethrough', False):
-                        sp1 = fitz.Point(line_draw_x, obj.baseline + (i * line_height) - (obj.font_size * 0.3))
-                        sp2 = fitz.Point(line_draw_x + draw_len, obj.baseline + (i * line_height) - (obj.font_size * 0.3))
+                        sp1 = fitz.Point(line_draw_x, line_y - (obj.font_size * 0.3))
+                        sp2 = fitz.Point(line_draw_x + draw_len, line_y - (obj.font_size * 0.3))
                         if mat:
                             sp1 = sp1 * mat
                             sp2 = sp2 * mat
@@ -7166,7 +7208,7 @@ def _apply_single_object_to_page(doc, page, obj):
                             last_idx = end
                         if last_idx < len(line):
                             segments.append((line[last_idx:], False, None))
-                        
+
                     current_x = line_start_x
                     for seg_item in segments:
                         seg_text = seg_item[0]
@@ -7174,12 +7216,12 @@ def _apply_single_object_to_page(doc, page, obj):
                         seg_uri = seg_item[2] if len(seg_item) > 2 else (seg_text if is_seg_link else None)
                         if not seg_text:
                             continue
-                        
+
                         seg_color = obj.color if getattr(obj, 'link_url', None) else ((0.0, 0.33, 0.8) if is_seg_link else obj.color)
-                        pos = fitz.Point(current_x, obj.baseline + (i * line_height))
+                        pos = fitz.Point(current_x, line_y)
                         page.insert_text(pos, seg_text, fontsize=obj.font_size,
                                          color=seg_color, overlay=True, morph=morph, **font_arg)
-                        
+
                         if font_obj:
                             try:
                                 seg_len = font_obj.text_length(seg_text, fontsize=obj.font_size)
@@ -7187,37 +7229,37 @@ def _apply_single_object_to_page(doc, page, obj):
                                 seg_len = fitz.get_text_length(seg_text, fontname=calc_font, fontsize=obj.font_size)
                         else:
                             seg_len = fitz.get_text_length(seg_text, fontname=calc_font, fontsize=obj.font_size)
-                        
+
                         if is_seg_link or getattr(obj, 'is_underline', False):
-                            p1 = fitz.Point(current_x, obj.baseline + (i * line_height) + 1.5)
-                            p2 = fitz.Point(current_x + seg_len, obj.baseline + (i * line_height) + 1.5)
+                            p1 = fitz.Point(current_x, line_y + 1.5)
+                            p2 = fitz.Point(current_x + seg_len, line_y + 1.5)
                             if mat:
                                 p1 = p1 * mat
                                 p2 = p2 * mat
                             page.draw_line(p1, p2, color=seg_color, width=0.8)
 
                         if getattr(obj, 'is_strikethrough', False):
-                            sp1 = fitz.Point(current_x, obj.baseline + (i * line_height) - (obj.font_size * 0.3))
-                            sp2 = fitz.Point(current_x + seg_len, obj.baseline + (i * line_height) - (obj.font_size * 0.3))
+                            sp1 = fitz.Point(current_x, line_y - (obj.font_size * 0.3))
+                            sp2 = fitz.Point(current_x + seg_len, line_y - (obj.font_size * 0.3))
                             if mat:
                                 sp1 = sp1 * mat
                                 sp2 = sp2 * mat
                             page.draw_line(sp1, sp2, color=seg_color, width=0.8)
-                            
+
                         if is_seg_link:
-                            y0 = obj.baseline + (i * line_height) - obj.font_size
-                            y1 = obj.baseline + (i * line_height) + (obj.font_size * 0.2)
+                            y0 = line_y - obj.font_size
+                            y1 = line_y + (obj.font_size * 0.2)
                             link_rect = fitz.Rect(current_x, y0, current_x + seg_len, y1)
-                            
+
                             uri = seg_uri or seg_text
                             if not uri.startswith(("http://", "https://", "mailto:")):
                                 uri = "https://" + uri
-                                
+
                             link_from = link_rect.quad * mat if mat else link_rect.quad
                             rect = link_from.rect if hasattr(link_from, 'rect') else fitz.Rect(link_from)
                             link_data = {"kind": fitz.LINK_URI, "from": rect, "uri": uri}
                             page.insert_link(link_data)
-                            
+
                         current_x += seg_len
                         
     elif isinstance(obj, EditableImage):
