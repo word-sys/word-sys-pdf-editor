@@ -1,8 +1,10 @@
 """Regression tests for View-Mode zero-extraction fast path and debounced Edit-Mode loading."""
 
+import fnmatch
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -22,6 +24,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk
 
 from word_sys_pdf_editor import i18n, pdf_handler
+from word_sys_pdf_editor.constants import APP_VERSION
 from word_sys_pdf_editor.models import DocumentSession, EditableText
 from word_sys_pdf_editor.settings_manager import SettingsManager
 from word_sys_pdf_editor.window import PdfEditorWindow, ScrollVelocityTracker
@@ -606,6 +609,177 @@ class TestViewModeDiscoverabilityUI(unittest.TestCase):
                 except Exception:
                     pass
                 win.destroy()
+
+
+class TestAppImageUpdateMetadata(unittest.TestCase):
+    """Verify AppImage update metadata, dynamic versioning, zsync sidecars, and CI verification."""
+
+    @staticmethod
+    def _repo_root() -> Path:
+        return Path(__file__).resolve().parent.parent
+
+    @classmethod
+    def _read_build_script(cls) -> str:
+        return (cls._repo_root() / "build-appimage.sh").read_text(encoding="utf-8")
+
+    def test_build_script_exports_update_metadata_and_zsync(self):
+        script_path = self._repo_root() / "build-appimage.sh"
+        syntax_res = subprocess.run(
+            ["bash", "-n", str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(syntax_res.returncode, 0, f"bash -n failed: {syntax_res.stderr}")
+
+        desktop_src = (self._repo_root() / "word-sys-pdf-editor.desktop").read_text(encoding="utf-8")
+        self.assertNotIn("X-AppImage-", desktop_src)
+
+        script = self._read_build_script()
+        for expected_token in (
+            'LDAI_OUTPUT="${APPIMAGE_FILENAME}"',
+            'OUTPUT="${APPIMAGE_FILENAME}"',
+            'LDAI_UPDATE_INFORMATION="${APPIMAGE_UPDATE_INFO}"',
+            'UPDATE_INFORMATION="${APPIMAGE_UPDATE_INFO}"',
+            'LDAI_VERSION="${APP_VERSION}"',
+            'VERSION="${APP_VERSION}"',
+            'ARCH="${ARCH_NAME}"',
+            "LC_ALL=C grep -a -q",
+            'zsyncmake -u "$APPIMAGE_FILENAME" -o "$ZSYNC_FILENAME" "$APPIMAGE_FILENAME"',
+            "APPIMAGE_REQUIRE_ZSYNC",
+        ):
+            self.assertIn(expected_token, script)
+
+    def test_build_script_dynamic_version_resolution(self):
+        script = self._read_build_script()
+        match = re.search(
+            r"(# Resolve application version dynamically.*?)(?:\nrm -rf AppDir build_tmp)",
+            script,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Dynamic version resolution block not found in build-appimage.sh")
+        snippet = (
+            'set -e\nARCH_NAME="x86_64"\n'
+            + match.group(1)
+            + '\nprintf "%s\\n" "$APP_VERSION"\n'
+        )
+
+        repo_root = str(self._repo_root())
+        base_env = {"PATH": f"{os.path.dirname(sys.executable)}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+        cases = [
+            ({}, APP_VERSION),
+            ({"GITHUB_REF": "refs/tags/v1.13.0"}, "1.13.0"),
+            ({"GITHUB_REF": "refs/heads/main"}, APP_VERSION),
+            ({"VERSION": "v2.4.0", "GITHUB_REF": "refs/tags/v1.13.0"}, "2.4.0"),
+        ]
+        for extra_env, expected in cases:
+            env = dict(base_env)
+            env.update(extra_env)
+            res = subprocess.run(
+                ["bash", "-c", snippet],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"Version snippet failed ({extra_env}): {res.stderr}")
+            resolved = res.stdout.strip().splitlines()[-1]
+            self.assertEqual(resolved, expected, f"Mismatch for {extra_env}: got {resolved!r}")
+
+    def test_generated_appimage_desktop_entry_valid_and_no_duplicates(self):
+        script = self._read_build_script()
+        match = re.search(
+            r'(APPIMAGE_DESKTOP="build_tmp/word-sys-pdf-editor\.desktop".*?^EOF)',
+            script,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "Desktop enrichment block not found in build-appimage.sh")
+        snippet = match.group(1)
+        validator = shutil.which("desktop-file-validate")
+
+        for arch in ("x86_64", "aarch64"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_path = Path(tmpdir)
+                (tmp_path / "build_tmp").mkdir()
+                shutil.copy2(self._repo_root() / "word-sys-pdf-editor.desktop", tmp_path / "word-sys-pdf-editor.desktop")
+
+                env = os.environ.copy()
+                env["APP_VERSION"] = APP_VERSION
+                env["ARCH_NAME"] = arch
+                res = subprocess.run(
+                    ["bash", "-c", f"set -e\n{snippet}\n"],
+                    cwd=tmpdir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, f"Desktop generation failed for {arch}: {res.stderr}")
+
+                out_desktop = tmp_path / "build_tmp" / "word-sys-pdf-editor.desktop"
+                self.assertTrue(out_desktop.is_file())
+                lines = out_desktop.read_text(encoding="utf-8").splitlines()
+
+                expected_lines = [
+                    "X-AppImage-Name=word-sys PDF Editor",
+                    f"X-AppImage-Version={APP_VERSION}",
+                    f"X-AppImage-Arch={arch}",
+                    "X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor",
+                    "X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor",
+                ]
+                for expected_line in expected_lines:
+                    self.assertEqual(
+                        sum(1 for ln in lines if ln == expected_line),
+                        1,
+                        f"Expected exactly 1 '{expected_line}' for {arch}, got lines={lines}",
+                    )
+
+                if validator:
+                    val_res = subprocess.run(
+                        [validator, str(out_desktop)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(val_res.returncode, 0, f"desktop-file-validate failed: {val_res.stdout} {val_res.stderr}")
+
+    def test_gh_releases_zsync_glob_pattern_matching(self):
+        pat_x64 = "word-sys-pdf-editor-*x86_64.AppImage.zsync"
+        pat_arm = "word-sys-pdf-editor-*aarch64.AppImage.zsync"
+
+        self.assertTrue(fnmatch.fnmatch("word-sys-pdf-editor-x86_64.AppImage.zsync", pat_x64))
+        self.assertTrue(fnmatch.fnmatch("word-sys-pdf-editor-1.13.0-x86_64.AppImage.zsync", pat_x64))
+        self.assertFalse(fnmatch.fnmatch("word-sys-pdf-editor-aarch64.AppImage.zsync", pat_x64))
+        self.assertFalse(fnmatch.fnmatch("word-sys-pdf-editor-x86_64.AppImage", pat_x64))
+
+        self.assertTrue(fnmatch.fnmatch("word-sys-pdf-editor-aarch64.AppImage.zsync", pat_arm))
+        self.assertTrue(fnmatch.fnmatch("word-sys-pdf-editor-1.13.0-aarch64.AppImage.zsync", pat_arm))
+        self.assertFalse(fnmatch.fnmatch("word-sys-pdf-editor-x86_64.AppImage.zsync", pat_arm))
+
+    def test_github_workflow_zsync_and_metadata_verification(self):
+        wf_path = self._repo_root() / ".github" / "workflows" / "build.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+
+        try:
+            import yaml
+            parsed = yaml.safe_load(wf_text)
+            self.assertIsInstance(parsed, dict)
+            self.assertIn("jobs", parsed)
+        except ImportError:
+            pass
+
+        for required in (
+            "zsync",
+            "desktop-file-utils",
+            'APPIMAGE_REQUIRE_ZSYNC: "1"',
+            "readelf -p .upd_info",
+            "desktop-file-validate",
+            "*.AppImage.zsync",
+            "release-assets/*.AppImage.zsync",
+        ):
+            self.assertIn(required, wf_text)
 
 
 if __name__ == "__main__":

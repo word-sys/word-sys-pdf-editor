@@ -30,6 +30,24 @@ case "$ARCH" in
         ;;
 esac
 
+# Resolve application version dynamically at build time (no hardcoded version)
+APP_VERSION=""
+if [ -n "${VERSION:-}" ]; then
+    APP_VERSION="${VERSION#v}"
+elif [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+    APP_VERSION="${GITHUB_REF#refs/tags/}"
+    APP_VERSION="${APP_VERSION#v}"
+fi
+if [ -z "$APP_VERSION" ] && [ -f "word_sys_pdf_editor/constants.py" ] && command -v python3 >/dev/null 2>&1; then
+    APP_VERSION="$(python3 -c "import ast; tree = ast.parse(open('word_sys_pdf_editor/constants.py', encoding='utf-8').read()); vals = [n.value.value for n in tree.body if isinstance(n, ast.Assign) and any(getattr(t, 'id', None) == 'APP_VERSION' for t in n.targets) and isinstance(n.value, ast.Constant)]; print(vals[0] if vals else '')" 2>/dev/null || true)"
+    APP_VERSION="${APP_VERSION#v}"
+fi
+if [ -z "$APP_VERSION" ] && command -v git >/dev/null 2>&1; then
+    APP_VERSION="$(git describe --tags --always 2>/dev/null | sed 's/^v//' || true)"
+fi
+APP_VERSION="${APP_VERSION:-0.0.0}"
+echo "=== Version: $APP_VERSION | Architecture: $ARCH_NAME ==="
+
 rm -rf AppDir build_tmp
 mkdir -p AppDir/usr build_tmp
 
@@ -97,8 +115,21 @@ exec "$SELF_DIR/python3" -s -B "$SELF_DIR/word-sys-pdf-editor.py" "$@"
 EOF
 chmod +x AppDir/usr/bin/word-sys-pdf-editor
 
+APPIMAGE_DESKTOP="build_tmp/word-sys-pdf-editor.desktop"
+grep -v '^X-AppImage-' word-sys-pdf-editor.desktop > "$APPIMAGE_DESKTOP"
+cat << EOF >> "$APPIMAGE_DESKTOP"
+X-AppImage-Name=word-sys PDF Editor
+X-AppImage-Version=${APP_VERSION}
+X-AppImage-Arch=${ARCH_NAME}
+X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor
+X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor
+EOF
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$APPIMAGE_DESKTOP"
+fi
+
 mkdir -p AppDir/usr/share/applications
-cp word-sys-pdf-editor.desktop AppDir/usr/share/applications/
+cp "$APPIMAGE_DESKTOP" AppDir/usr/share/applications/word-sys-pdf-editor.desktop
 
 mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps
 cp word_sys_pdf_editor/img/f-pv1.svg AppDir/usr/share/icons/hicolor/scalable/apps/
@@ -127,7 +158,7 @@ if [ -z "$ADWAITA_SO" ]; then
 fi
 
 echo "--- Running linuxdeploy ---"
-build_tmp/linuxdeploy --appdir AppDir --plugin gtk --desktop-file=word-sys-pdf-editor.desktop --icon-file=word_sys_pdf_editor/img/f-pv1.png -l "$ADWAITA_SO"
+build_tmp/linuxdeploy --appdir AppDir --plugin gtk --desktop-file="$APPIMAGE_DESKTOP" --icon-file=word_sys_pdf_editor/img/f-pv1.png -l "$ADWAITA_SO"
 
 cp AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/ 2>/dev/null || true
 cp AppDir/usr/lib/librsvg-2.so* AppDir/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/ 2>/dev/null || true
@@ -151,12 +182,49 @@ if [ -d "/usr/share/glib-2.0/schemas" ] && [ ! -f "AppDir/usr/share/glib-2.0/sch
 fi
 
 echo "--- Generating AppImage ---"
-build_tmp/linuxdeploy --appdir AppDir --output appimage --desktop-file=word-sys-pdf-editor.desktop --icon-file=word_sys_pdf_editor/img/f-pv1.png
+APPIMAGE_FILENAME="word-sys-pdf-editor-${ARCH_NAME}.AppImage"
+ZSYNC_FILENAME="${APPIMAGE_FILENAME}.zsync"
+APPIMAGE_UPDATE_INFO="gh-releases-zsync|word-sys|word-sys-pdf-editor|latest|word-sys-pdf-editor-*${ARCH_NAME}.AppImage.zsync"
 
-# Standardized AppImage naming for architecture (separated by arch)
-GENERATED_APPIMAGE="$(ls word*${LINUXDEPLOY_ARCH}.AppImage 2>/dev/null || ls *.AppImage 2>/dev/null | head -n 1)"
-if [ -f "$GENERATED_APPIMAGE" ]; then
-    mv "$GENERATED_APPIMAGE" "word-sys-pdf-editor-${ARCH_NAME}.AppImage"
+export ARCH="${ARCH_NAME}"
+export VERSION="${APP_VERSION}"
+export LDAI_VERSION="${APP_VERSION}"
+export LDAI_OUTPUT="${APPIMAGE_FILENAME}"
+export OUTPUT="${APPIMAGE_FILENAME}"
+export LDAI_UPDATE_INFORMATION="${APPIMAGE_UPDATE_INFO}"
+export UPDATE_INFORMATION="${APPIMAGE_UPDATE_INFO}"
+
+rm -f "$APPIMAGE_FILENAME" "$ZSYNC_FILENAME"
+build_tmp/linuxdeploy --appdir AppDir --output appimage --desktop-file="$APPIMAGE_DESKTOP" --icon-file=word_sys_pdf_editor/img/f-pv1.png
+
+# Fallback rename if linuxdeploy plugin ignored LDAI_OUTPUT
+if [ ! -f "$APPIMAGE_FILENAME" ]; then
+    GENERATED_APPIMAGE="$(ls word*${LINUXDEPLOY_ARCH}.AppImage 2>/dev/null || ls *.AppImage 2>/dev/null | head -n 1)"
+    if [ -f "$GENERATED_APPIMAGE" ]; then
+        mv "$GENERATED_APPIMAGE" "$APPIMAGE_FILENAME"
+        rm -f "${GENERATED_APPIMAGE}.zsync"
+    fi
+fi
+
+if [ -f "$APPIMAGE_FILENAME" ]; then
+    NEED_ZSYNC_REGEN=0
+    if [ ! -f "$ZSYNC_FILENAME" ]; then
+        NEED_ZSYNC_REGEN=1
+    elif ! LC_ALL=C grep -a -q "^Filename: ${APPIMAGE_FILENAME}\$" "$ZSYNC_FILENAME" \
+      || ! LC_ALL=C grep -a -q "^URL: ${APPIMAGE_FILENAME}\$" "$ZSYNC_FILENAME"; then
+        NEED_ZSYNC_REGEN=1
+    fi
+    if [ "$NEED_ZSYNC_REGEN" -eq 1 ]; then
+        if command -v zsyncmake >/dev/null 2>&1; then
+            echo "--- Generating matching .zsync metadata ($ZSYNC_FILENAME) ---"
+            zsyncmake -u "$APPIMAGE_FILENAME" -o "$ZSYNC_FILENAME" "$APPIMAGE_FILENAME"
+        elif [ "${CI:-}" = "true" ] || [ "${APPIMAGE_REQUIRE_ZSYNC:-0}" = "1" ]; then
+            echo "ERROR: zsyncmake is required to generate $ZSYNC_FILENAME in CI/release builds." >&2
+            exit 1
+        else
+            echo "WARNING: zsyncmake not found; skipping $ZSYNC_FILENAME generation for local build." >&2
+        fi
+    fi
 fi
 echo "--- Building Debian package ---"
 mkdir -p debian_build

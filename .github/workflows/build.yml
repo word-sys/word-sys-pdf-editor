@@ -49,14 +49,43 @@ jobs:
             gir1.2-gtk-4.0 \
             gir1.2-adw-1 \
             debhelper \
+            desktop-file-utils \
             rsync \
             zip \
+            zsync \
             p7zip-full
 
       - name: Run build script
+        env:
+          APPIMAGE_REQUIRE_ZSYNC: "1"
         run: |
           chmod +x build-appimage.sh
           ./build-appimage.sh
+
+      - name: Verify AppImage update metadata and zsync
+        run: |
+          APPIMAGE="word-sys-pdf-editor-${{ matrix.arch }}.AppImage"
+          ZSYNC="${APPIMAGE}.zsync"
+          EXPECTED_UPD="gh-releases-zsync|word-sys|word-sys-pdf-editor|latest|word-sys-pdf-editor-*${{ matrix.arch }}.AppImage.zsync"
+
+          test -s "$APPIMAGE"
+          test -s "$ZSYNC"
+          LC_ALL=C grep -a -q "^Filename: ${APPIMAGE}\$" "$ZSYNC"
+          LC_ALL=C grep -a -q "^URL: ${APPIMAGE}\$" "$ZSYNC"
+
+          UPD_INFO="$(readelf -p .upd_info "$APPIMAGE")"
+          echo "$UPD_INFO"
+          echo "$UPD_INFO" | grep -Fq "$EXPECTED_UPD"
+
+          DESKTOP_FILE="AppDir/word-sys-pdf-editor.desktop"
+          test -s "$DESKTOP_FILE"
+          desktop-file-validate "$DESKTOP_FILE"
+          test "$(grep -c '^X-AppImage-Name=word-sys PDF Editor$' "$DESKTOP_FILE")" -eq 1
+          test "$(grep -c '^X-AppImage-Version=' "$DESKTOP_FILE")" -eq 1
+          grep -Eq '^X-AppImage-Version=[^[:space:]]+$' "$DESKTOP_FILE"
+          test "$(grep -c "^X-AppImage-Arch=${{ matrix.arch }}\$" "$DESKTOP_FILE")" -eq 1
+          test "$(grep -c '^X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor$' "$DESKTOP_FILE")" -eq 1
+          test "$(grep -c '^X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor$' "$DESKTOP_FILE")" -eq 1
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -64,6 +93,7 @@ jobs:
           name: release-artifacts-${{ matrix.arch }}
           path: |
             *.AppImage
+            *.AppImage.zsync
             *.tar.gz
             *.tar.xz
             *.zip
@@ -93,6 +123,7 @@ jobs:
         with:
           files: |
             release-assets/*.AppImage
+            release-assets/*.AppImage.zsync
             release-assets/*.tar.gz
             release-assets/*.tar.xz
             release-assets/*.zip
