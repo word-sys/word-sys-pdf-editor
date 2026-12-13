@@ -275,10 +275,10 @@ class DigitalSignatureDialog(Adw.Window):
         self.pades_profile_row = Adw.ActionRow()
         self.pades_profile_row.set_title(_("sig_pades_profile"))
         self._pades_profiles = [
-            (PADES_B_B, "PAdES B-B (Basic Cryptographic Signature)"),
-            (PADES_B_T, "PAdES B-T (Includes RFC 3161 Trusted Timestamp)"),
-            (PADES_B_LT, "PAdES B-LT (Long-Term Validation with /DSS)"),
-            (PADES_B_LTA, "PAdES B-LTA (Long-Term Archive with DocTimeStamp)"),
+            (PADES_B_B, _("sig_pades_bb")),
+            (PADES_B_T, _("sig_pades_bt")),
+            (PADES_B_LT, _("sig_pades_blt")),
+            (PADES_B_LTA, _("sig_pades_blta")),
         ]
         self.pades_combo = Gtk.DropDown.new_from_strings([label for _, label in self._pades_profiles])
         self.pades_combo.set_valign(Gtk.Align.CENTER)
@@ -378,8 +378,8 @@ class DigitalSignatureDialog(Adw.Window):
 
         # Certify Document (DocMDP) row
         self.certify_row = Adw.ActionRow()
-        self.certify_row.set_title("Certify Document (DocMDP)")
-        self.certify_row.set_subtitle("Apply as primary author certification restricting future document modifications.")
+        self.certify_row.set_title(_("sig_certify_title"))
+        self.certify_row.set_subtitle(_("sig_certify_desc"))
         self.certify_row.set_subtitle_lines(0)
         self.certify_switch = Gtk.Switch()
         self.certify_switch.set_valign(Gtk.Align.CENTER)
@@ -390,11 +390,11 @@ class DigitalSignatureDialog(Adw.Window):
 
         # DocMDP permissions dropdown row
         self.docmdp_row = Adw.ActionRow()
-        self.docmdp_row.set_title("Permitted Changes")
+        self.docmdp_row.set_title(_("sig_docmdp_permitted"))
         self.docmdp_combo = Gtk.DropDown.new_from_strings([
-            "Level 1: No Changes Permitted (Document Sealed)",
-            "Level 2: Form Filling & Signing Permitted",
-            "Level 3: Annotations, Form Filling & Signing Permitted",
+            _("sig_docmdp_level_1"),
+            _("sig_docmdp_level_2"),
+            _("sig_docmdp_level_3"),
         ])
         self.docmdp_combo.set_selected(1)
         self.docmdp_combo.set_valign(Gtk.Align.CENTER)
@@ -682,7 +682,7 @@ class DigitalSignatureDialog(Adw.Window):
             for c in certs:
                 lbl = c.get("subject_cn") or c.get("label") or "Certificate"
                 if c.get("is_qualified"):
-                    lbl += " [Qualified Signing]"
+                    lbl += " " + _("sig_qualified_badge")
                 labels.append(lbl)
             self.hw_cert_combo.set_model(Gtk.StringList.new(labels))
             self.hw_cert_combo.set_selected(0)
@@ -707,11 +707,14 @@ class DigitalSignatureDialog(Adw.Window):
             self.hw_status_icon.set_from_icon_name("emblem-ok-symbolic")
             name = c.get("subject_cn") or "Hardware Signer"
             if c.get("is_qualified"):
-                name += " [Qualified Signing / Non-Repudiation]"
-            sub = f"Issuer: {c.get('issuer_cn', 'CA')}"
+                name += " " + _("sig_qualified_full_badge")
+            issuer_cn = c.get("issuer_cn", "CA")
             expiry = c.get("not_after")
             if expiry:
-                sub += f" | Valid to: {expiry.strftime('%Y-%m-%d') if hasattr(expiry, 'strftime') else expiry}"
+                exp_str = expiry.strftime('%Y-%m-%d') if hasattr(expiry, 'strftime') else str(expiry)
+                sub = _("sig_cert_issuer_valid_fmt", issuer_cn, exp_str)
+            else:
+                sub = _("sig_cert_issuer_fmt", issuer_cn)
             self.hw_status_row.set_title(name)
             self.hw_status_row.set_subtitle(sub)
         else:
@@ -822,7 +825,7 @@ class DigitalSignatureDialog(Adw.Window):
                 self.cert_file_row.set_subtitle(filename)
                 self._verify_credentials()
             except Exception as e:
-                self.cert_file_row.set_subtitle(f"Error reading file: {e}")
+                self.cert_file_row.set_subtitle(_("sig_err_read_file", e))
 
         show_open_file_dialog(
             self,
@@ -850,7 +853,7 @@ class DigitalSignatureDialog(Adw.Window):
                 self.image_row.set_subtitle(os.path.basename(path))
                 self.clear_image_btn.set_sensitive(True)
             except Exception as e:
-                self.image_row.set_subtitle(f"Error: {e}")
+                self.image_row.set_subtitle(_("sig_err_generic", e))
 
         show_open_file_dialog(
             self,
@@ -922,9 +925,10 @@ class DigitalSignatureDialog(Adw.Window):
             issuer_name = info.get("issuer_cn") or info.get("issuer_friendly") or "CA"
             expiry = info.get("not_after")
             expiry_str = expiry.strftime("%Y-%m-%d") if expiry else ""
-            status_text = f"Issuer: {issuer_name}"
             if expiry_str:
-                status_text += f" | Valid to: {expiry_str}"
+                status_text = _("sig_cert_issuer_valid_fmt", issuer_name, expiry_str)
+            else:
+                status_text = _("sig_cert_issuer_fmt", issuer_name)
             self.status_row.set_title(signer_name)
             self.status_row.set_subtitle(status_text)
             self.sign_btn.set_sensitive(True)
@@ -1098,12 +1102,12 @@ class SignatureDetailsDialog(Adw.Window):
                     icon.add_css_class("success")
                     status_row.add_prefix(icon)
                     status_row.set_title(_("sig_status_valid"))
-                    status_row.set_subtitle("Cryptographically intact and verified against trusted roots.")
+                    status_row.set_subtitle(_("sig_status_valid_trusted_desc"))
                 else:
                     icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
                     status_row.add_prefix(icon)
-                    status_row.set_title("Cryptographically Valid (Untrusted Root)")
-                    status_row.set_subtitle("Signature is intact, but the certificate authority is not in the trusted store.")
+                    status_row.set_title(_("sig_status_untrusted_title"))
+                    status_row.set_subtitle(_("sig_status_untrusted_desc"))
             else:
                 icon = Gtk.Image.new_from_icon_name("dialog-error-symbolic")
                 icon.add_css_class("error")
@@ -1128,17 +1132,17 @@ class SignatureDetailsDialog(Adw.Window):
                 ts_time = sig.get("tsa_timestamp")
                 ts_str = ts_time.strftime("%Y-%m-%d %H:%M:%S %Z") if hasattr(ts_time, "strftime") else str(ts_time or "")
                 tsa_cn = sig.get("tsa_cn") or "TSA"
-                valid_txt = " (Cryptographically Intact)" if sig.get("tsa_valid") else ""
+                valid_txt = _("sig_tsa_intact_suffix") if sig.get("tsa_valid") else ""
                 tsa_row.set_subtitle(f"{tsa_cn}: {ts_str}{valid_txt}")
                 group.add(tsa_row)
 
             # Certification / DocMDP Row
             if sig.get("is_certification", False):
                 cert_row = Adw.ActionRow()
-                cert_row.set_title("Document Certification (DocMDP)")
+                cert_row.set_title(_("sig_detail_certification"))
                 perm_name = sig.get("docmdp_permission_name") or "NO_CHANGES"
                 perm_level = sig.get("docmdp_permission") or 1
-                cert_row.set_subtitle(f"Level {perm_level}: {perm_name}")
+                cert_row.set_subtitle(_("sig_detail_docmdp_level", perm_level, perm_name))
                 group.add(cert_row)
 
             # Signer Details
@@ -1193,13 +1197,13 @@ class SignatureDetailsDialog(Adw.Window):
 
             # Adobe LTV Status
             ltv_row = Adw.ActionRow()
-            ltv_row.set_title("Long-Term Validation (LTV)")
+            ltv_row.set_title(_("sig_detail_ltv"))
             if sig.get("has_ltv", False):
-                ltv_row.set_subtitle("Enabled (Embedded revocation information in /DSS)")
+                ltv_row.set_subtitle(_("sig_ltv_enabled"))
             elif sig.get("has_dss", False):
-                ltv_row.set_subtitle("Present in Document Security Store (/DSS)")
+                ltv_row.set_subtitle(_("sig_ltv_dss_present"))
             else:
-                ltv_row.set_subtitle("Not embedded (Document valid at time of signing)")
+                ltv_row.set_subtitle(_("sig_ltv_not_embedded"))
             group.add(ltv_row)
 
             # Scope / Coverage
@@ -1250,12 +1254,12 @@ class SignatureDetailsDialog(Adw.Window):
         initial_name = f"{clean_name or 'certificate'}.cer"
 
         f_cer = Gtk.FileFilter()
-        f_cer.set_name("DER Encoded Certificate (*.cer, *.crt)")
+        f_cer.set_name(_("sig_filter_der"))
         f_cer.add_pattern("*.cer")
         f_cer.add_pattern("*.crt")
 
         f_pem = Gtk.FileFilter()
-        f_pem.set_name("PEM Certificate (*.pem)")
+        f_pem.set_name(_("sig_filter_pem"))
         f_pem.add_pattern("*.pem")
 
         f_all = Gtk.FileFilter()

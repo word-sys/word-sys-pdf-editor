@@ -406,7 +406,7 @@ class SplitImposeDialog(Adw.PreferencesWindow):
         )
         dlg.set_current_name(suggested_name)
         pdf_filter = Gtk.FileFilter()
-        pdf_filter.set_name("PDF (*.pdf)")
+        pdf_filter.set_name(_("filter_pdf"))
         pdf_filter.add_pattern("*.pdf")
         dlg.add_filter(pdf_filter)
         self._active_chooser = dlg

@@ -209,9 +209,10 @@ class DummyPdfEditorWindow:
 
 
 def test_window_stamp_single_click_placement(temp_stamps_dir):
+    from word_sys_pdf_editor.i18n import _
     win = DummyPdfEditorWindow(temp_stamps_dir)
     assert win.active_stamp is not None
-    assert win.active_stamp.name == "APPROVED"
+    assert win.active_stamp.name == _("stamp_builtin_approved")
 
     # Simulate single click: start pos (150, 200), minimal drag (< 12 pt)
     win.drag_start_page_pos = (150.0, 200.0)
@@ -245,7 +246,7 @@ def test_window_stamp_single_click_placement(temp_stamps_dir):
     assert len(win.editable_images) == 1
     placed = win.editable_images[0]
     assert placed.is_stamp is True
-    assert placed.stamp_name == "APPROVED"
+    assert placed.stamp_name == _("stamp_builtin_approved")
     assert placed.bbox == (70.0, 173.0, 230.0, 227.0)
 
     # Undo removes the placed stamp
@@ -255,7 +256,7 @@ def test_window_stamp_single_click_placement(temp_stamps_dir):
     # Redo restores the placed stamp
     win.undo_manager.redo()
     assert len(win.editable_images) == 1
-    assert win.editable_images[0].stamp_name == "APPROVED"
+    assert win.editable_images[0].stamp_name == _("stamp_builtin_approved")
 
 
 def test_window_stamp_drag_placement(temp_stamps_dir):

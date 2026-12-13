@@ -1321,7 +1321,7 @@ class TestExportLocalization(unittest.TestCase):
 
     def test_all_languages_have_export_keys(self):
         supported_langs = [code for code, _ in i18n.get_supported_languages()]
-        self.assertEqual(len(supported_langs), 7)
+        self.assertEqual(len(supported_langs), 10)
 
         for lang in supported_langs:
             table = i18n._STRINGS.get(lang)

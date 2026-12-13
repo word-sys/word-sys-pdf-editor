@@ -989,7 +989,12 @@ class TargetPageCard(Gtk.Box):
 
         role_str = "A" if page_entry.get("source_role") == "source_a" else "B"
         src_page = page_entry.get("page_index", 0) + 1
-        src_badge = Gtk.Label(label=f"Doc {role_str} : p.{src_page}", hexpand=True, xalign=0.0, ellipsize=Pango.EllipsizeMode.END)
+        src_badge = Gtk.Label(
+            label=_("merge_card_source_badge", role_str, src_page),
+            hexpand=True,
+            xalign=0.0,
+            ellipsize=Pango.EllipsizeMode.END,
+        )
         src_badge.add_css_class("dim-label")
         src_badge.add_css_class("caption")
         header_box.append(src_badge)

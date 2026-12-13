@@ -250,13 +250,18 @@ class TestImageExtractionReplacement(unittest.TestCase):
 
     def test_image_context_popover_buttons(self):
         """Verify that right-clicking an image sets up Extract Image and Replace Image options."""
-        from gi.repository import Gtk
-        
-        # Test labels match i18n
-        lbl_extract = _("menu_extract_image")
-        lbl_replace = _("menu_replace_image")
-        lbl_delete = _("menu_delete_image")
-        
+        from word_sys_pdf_editor import i18n
+
+        # Test labels match i18n in English locale
+        orig_lang = i18n._active_lang
+        try:
+            i18n._active_lang = "en"
+            lbl_extract = _("menu_extract_image")
+            lbl_replace = _("menu_replace_image")
+            lbl_delete = _("menu_delete_image")
+        finally:
+            i18n._active_lang = orig_lang
+
         self.assertEqual(lbl_extract, "Extract Image")
         self.assertEqual(lbl_replace, "Replace Image")
         self.assertEqual(lbl_delete, "Delete Image")

@@ -694,7 +694,7 @@ class CompressionCompareDialog(Adw.Window):
         suggested_name = f"{base_name}_compressed.pdf"
 
         filter_pdf = Gtk.FileFilter()
-        filter_pdf.set_name("PDF Documents (*.pdf)")
+        filter_pdf.set_name(_("filter_pdf"))
         filter_pdf.add_mime_type("application/pdf")
         filter_pdf.add_pattern("*.pdf")
 

@@ -35,7 +35,7 @@ class TrustStoreDialog(Adw.Window):
             self.set_transient_for(parent_window)
             self.set_modal(True)
 
-        self.set_title(_("trust_dialog_title") if "_" in dir() else "Certificate Trust Store")
+        self.set_title(_("trust_dialog_title"))
         self.set_default_size(580, 620)
 
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -43,7 +43,7 @@ class TrustStoreDialog(Adw.Window):
 
         # HeaderBar
         header = Adw.HeaderBar()
-        import_btn = Gtk.Button(label=_("trust_btn_import") if "_" in dir() else "Import Certificate")
+        import_btn = Gtk.Button(label=_("trust_btn_import"))
         import_btn.add_css_class("suggested-action")
         import_btn.connect("clicked", self._on_import_clicked)
         header.pack_end(import_btn)
@@ -75,11 +75,8 @@ class TrustStoreDialog(Adw.Window):
 
         # 1. Global Trust Anchors Group
         global_group = Adw.PreferencesGroup()
-        global_group.set_title(_safe_markup(_("trust_group_global_title") if "_" in dir() else "Global Trust Anchors"))
-        global_group.set_description(
-            _safe_markup(_("trust_group_global_desc") if "_" in dir() else
-            "Anchored to Mozilla / certifi bundle and OS system trust store (AATL & EUTL compatible).")
-        )
+        global_group.set_title(_safe_markup(_("trust_group_global_title")))
+        global_group.set_description(_safe_markup(_("trust_group_global_desc")))
         self.content_box.append(global_group)
 
         global_row = Adw.ActionRow()
@@ -89,35 +86,23 @@ class TrustStoreDialog(Adw.Window):
         all_roots = get_all_trust_roots() if is_trust_manager_available() else []
         custom_roots = list_custom_trusted_roots() if is_trust_manager_available() else []
         global_count = max(0, len(all_roots) - len(custom_roots))
-        global_row.set_title(
-            _safe_markup(_("trust_global_status_title", global_count) if "_" in dir() else
-            f"{global_count} Pre-installed Global Root Certificates Active")
-        )
-        global_row.set_subtitle(
-            _safe_markup(_("trust_global_status_subtitle") if "_" in dir() else
-            "Commercial and qualified e-signatures (DigiCert, GlobalSign, Sectigo, etc.) validate automatically.")
-        )
+        global_row.set_title(_safe_markup(_("trust_global_status_title", global_count)))
+        global_row.set_subtitle(_safe_markup(_("trust_global_status_subtitle")))
         global_row.set_subtitle_lines(0)
         global_group.add(global_row)
 
         # 2. Custom Enterprise / National Roots Group
         custom_group = Adw.PreferencesGroup()
-        custom_group.set_title(_safe_markup(_("trust_group_custom_title") if "_" in dir() else "Custom Enterprise & National Roots"))
-        custom_group.set_description(
-            _safe_markup(_("trust_group_custom_desc") if "_" in dir() else
-            "User-installed root CAs (TÜBİTAK Kamu SM, government PKIs, internal company authorities).")
-        )
+        custom_group.set_title(_safe_markup(_("trust_group_custom_title")))
+        custom_group.set_description(_safe_markup(_("trust_group_custom_desc")))
         self.content_box.append(custom_group)
 
         if not custom_roots:
             empty_row = Adw.ActionRow()
             empty_icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
             empty_row.add_prefix(empty_icon)
-            empty_row.set_title(_safe_markup(_("trust_custom_empty_title") if "_" in dir() else "No Custom Roots Installed"))
-            empty_row.set_subtitle(
-                _safe_markup(_("trust_custom_empty_desc") if "_" in dir() else
-                "Click 'Import Certificate' to add .crt, .cer, or .pem trust anchors.")
-            )
+            empty_row.set_title(_safe_markup(_("trust_custom_empty_title")))
+            empty_row.set_subtitle(_safe_markup(_("trust_custom_empty_desc")))
             empty_row.set_subtitle_lines(0)
             custom_group.add(empty_row)
             return
@@ -132,10 +117,10 @@ class TrustStoreDialog(Adw.Window):
             title_text = f"{cn} ({org})" if org else cn
             row.set_title(_safe_markup(title_text))
 
-            issuer = item.get("issuer_cn") or "Self-signed"
+            issuer = item.get("issuer_cn") or _("trust_self_signed")
             fp = item.get("sha256_fingerprint", "")
             short_fp = f"{fp[:16]}..." if len(fp) >= 16 else fp
-            sub_text = f"Issuer: {issuer} | SHA-256: {short_fp}"
+            sub_text = _("trust_issuer_fingerprint_fmt", issuer, short_fp)
             row.set_subtitle(_safe_markup(sub_text))
             row.set_subtitle_lines(0)
 
@@ -144,7 +129,7 @@ class TrustStoreDialog(Adw.Window):
             del_btn.add_css_class("flat")
             del_btn.add_css_class("destructive-action")
             del_btn.set_valign(Gtk.Align.CENTER)
-            del_btn.set_tooltip_text(_("trust_btn_remove") if "_" in dir() else "Remove Certificate")
+            del_btn.set_tooltip_text(_("trust_btn_remove"))
             target_fn = item.get("filename") or ""
             del_btn.connect("clicked", lambda b, fn=target_fn: self._on_delete_clicked(fn))
             row.add_suffix(del_btn)
@@ -154,14 +139,14 @@ class TrustStoreDialog(Adw.Window):
     def _on_import_clicked(self, button):
         """Open file dialog to import .crt, .cer, or .pem certificate."""
         f_cert = Gtk.FileFilter()
-        f_cert.set_name("X.509 Certificates (*.crt, *.cer, *.pem)")
+        f_cert.set_name(_("trust_filter_certs"))
         f_cert.add_pattern("*.crt")
         f_cert.add_pattern("*.cer")
         f_cert.add_pattern("*.pem")
         f_cert.add_pattern("*.der")
 
         f_all = Gtk.FileFilter()
-        f_all.set_name("All Files (*)")
+        f_all.set_name(_("filter_all_files"))
         f_all.add_pattern("*")
 
         def on_selected(gfile):
@@ -176,13 +161,13 @@ class TrustStoreDialog(Adw.Window):
             else:
                 show_error_dialog(
                     self,
-                    err or "Invalid certificate format.",
-                    title="Certificate Import Failed",
+                    err or _("trust_err_invalid_format"),
+                    title=_("trust_err_import_title"),
                 )
 
         show_open_file_dialog(
             self,
-            "Select Root Certificate to Trust",
+            _("trust_select_root_title"),
             filters=[f_cert, f_all],
             default_filter=f_cert,
             callback=on_selected,
@@ -194,8 +179,8 @@ class TrustStoreDialog(Adw.Window):
             return
         accepted = show_confirm_dialog(
             self,
-            f"Are you sure you want to remove '{filename}' from trusted roots?",
-            title="Remove Trusted Certificate",
+            _("trust_remove_confirm_msg", filename),
+            title=_("trust_remove_confirm_title"),
             destructive=True,
         )
         if accepted:

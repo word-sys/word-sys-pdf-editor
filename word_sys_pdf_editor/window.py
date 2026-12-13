@@ -1816,7 +1816,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             page = session.tab_page
             display_title = session.display_title
             page.set_title(display_title)
-            page.set_tooltip(session.pdf_path or _("untitled_document") if "_" in dir() else (session.pdf_path or "Untitled Document"))
+            page.set_tooltip(session.pdf_path or _("untitled_document"))
             is_secured = getattr(session, 'is_vault', False) or getattr(session, 'pdf_password', None) is not None
             page.set_icon(Gio.ThemedIcon.new("channel-secure-symbolic" if is_secured else "application-pdf-symbolic"))
             page.set_needs_attention(session.is_modified)
@@ -6113,12 +6113,29 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "About": _("about_tab_about"),
             "Credits": _("about_tab_credits"),
             "License": _("about_tab_license"),
+            "Created by": _("about_credit_created_by"),
         }
         def _localize_about_tabs(widget):
             if isinstance(widget, Gtk.Label):
-                txt = widget.get_label()
+                txt = widget.get_text()
+                lbl = widget.get_label()
                 if txt in tab_map:
-                    widget.set_label(tab_map[txt])
+                    translated = tab_map[txt]
+                    if widget.get_use_markup() and "<" in lbl:
+                        widget.set_markup(
+                            f'<span size="small">{GLib.markup_escape_text(translated)}</span>'
+                        )
+                    else:
+                        widget.set_label(translated)
+                elif lbl in tab_map:
+                    widget.set_label(tab_map[lbl])
+            elif isinstance(widget, Gtk.Stack):
+                if not getattr(widget, "_ws_i18n_hooked", False):
+                    widget._ws_i18n_hooked = True
+                    widget.connect(
+                        "notify::visible-child",
+                        lambda *_a: _localize_about_tabs(about_dialog),
+                    )
             child = widget.get_first_child() if hasattr(widget, 'get_first_child') else None
             while child:
                 _localize_about_tabs(child)
@@ -8682,7 +8699,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 fallback_font = text_obj.font_fallback_used
                 break
         if fallback_font:
-            self.status_label.set_text(f"font cannot be determinated, using {fallback_font}")
+            self.status_label.set_text(_("status_font_fallback", fallback_font))
         
         if self.doc and not getattr(self, 'view_mode', False):
             key = (id(self.doc), page_index)
@@ -16352,7 +16369,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
 
         if not confirmed:
-            self.status_label.set_text("Sayfa silme iptal edildi.")
+            self.status_label.set_text(_("status_page_delete_cancelled"))
             return
 
         success, message = pdf_handler.delete_page(self.doc, page_to_delete)
@@ -20544,7 +20561,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._refresh_thumbnail(self.current_page_index)
                 self.pdf_view.queue_draw()
                 self._update_ui_state()
-                self.status_label.set_text(f"Added emoji stamp: {symbol}")
+                self.status_label.set_text(_("status_added_emoji_stamp", symbol))
                 return
             except Exception as e:
                 print(f"Error creating emoji stamp: {e}")

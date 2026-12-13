@@ -1107,54 +1107,61 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
                 self.assertIn(key, table, f"Missing guide key '{key}' in '{lang_code}'")
                 self.assertTrue(len(table[key].strip()) > 0)
 
-        dlg = QuickGuideDialog(None)
-        for tab_id in ("tools", "canvas", "security_ocr", "shortcuts"):
-            self.assertIsNotNone(dlg.view_stack.get_child_by_name(tab_id))
-            self.assertTrue(len(dlg._tab_groups[tab_id]) >= 2)
+        orig_lang = i18n._active_lang
+        try:
+            i18n._active_lang = "en"
+            dlg = QuickGuideDialog(None)
+            try:
+                for tab_id in ("tools", "canvas", "security_ocr", "shortcuts"):
+                    self.assertIsNotNone(dlg.view_stack.get_child_by_name(tab_id))
+                    self.assertTrue(len(dlg._tab_groups[tab_id]) >= 2)
 
-        # Verify live search filters rows and switches to matching tab when current tab has 0 matches
-        dlg.view_stack.set_visible_child_name("tools")
-        dlg.search_entry.set_text("PKCS#11")
-        dlg._on_search_changed(dlg.search_entry)
-        self.assertEqual(dlg.view_stack.get_visible_child_name(), "security_ocr")
-        visible_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
-        self.assertGreaterEqual(len(visible_rows), 1)
+                # Verify live search filters rows and switches to matching tab when current tab has 0 matches
+                dlg.view_stack.set_visible_child_name("tools")
+                dlg.search_entry.set_text("PKCS#11")
+                dlg._on_search_changed(dlg.search_entry)
+                self.assertEqual(dlg.view_stack.get_visible_child_name(), "security_ocr")
+                visible_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
+                self.assertGreaterEqual(len(visible_rows), 1)
 
-        # Verify searching for v1.13.0 and core features matches the Quick Guide rows
-        for query in (
-            "--synctex-forward",
-            "ctrl + ,",
-            "ctrl + shift + c",
-            "ctrl + b",
-            "ctrl + k",
-            "f8",
-            "f9",
-            "xref",
-            "bates",
-            "booklet",
-            "regex",
-        ):
-            dlg.search_entry.set_text(query)
-            dlg._on_search_changed(dlg.search_entry)
-            matched_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
-            self.assertGreaterEqual(len(matched_rows), 1, f"Expected Quick Guide search match for {query!r}")
+                # Verify searching for v1.13.0 and core features matches the Quick Guide rows
+                for query in (
+                    "--synctex-forward",
+                    "ctrl + ,",
+                    "ctrl + shift + c",
+                    "ctrl + b",
+                    "ctrl + k",
+                    "f8",
+                    "f9",
+                    "xref",
+                    "bates",
+                    "booklet",
+                    "regex",
+                ):
+                    dlg.search_entry.set_text(query)
+                    dlg._on_search_changed(dlg.search_entry)
+                    matched_rows = [r for r in dlg._filter_records if r["row"].get_visible()]
+                    self.assertGreaterEqual(len(matched_rows), 1, f"Expected Quick Guide search match for {query!r}")
 
-        # Clearing search restores all rows
-        dlg.search_entry.set_text("")
-        dlg._on_search_changed(dlg.search_entry)
-        self.assertTrue(all(r["row"].get_visible() for r in dlg._filter_records))
+                # Clearing search restores all rows
+                dlg.search_entry.set_text("")
+                dlg._on_search_changed(dlg.search_entry)
+                self.assertTrue(all(r["row"].get_visible() for r in dlg._filter_records))
 
-        # Verify wide multi-shortcut badges stack vertically so row titles/descriptions are not squeezed
-        from gi.repository import Gtk
-        from word_sys_pdf_editor.quick_guide_dialog import make_keycap_box
+                # Verify wide multi-shortcut badges stack vertically so row titles/descriptions are not squeezed
+                from gi.repository import Gtk
+                from word_sys_pdf_editor.quick_guide_dialog import make_keycap_box
 
-        short_box = make_keycap_box("R", "E")
-        self.assertEqual(short_box.get_orientation(), Gtk.Orientation.HORIZONTAL)
-        wide_box = make_keycap_box("Ctrl + Shift + C", "Ctrl + Shift + V", "Ctrl + Shift + D")
-        self.assertEqual(wide_box.get_orientation(), Gtk.Orientation.VERTICAL)
-        _min_w, nat_w, _mb, _nb = wide_box.measure(Gtk.Orientation.HORIZONTAL, -1)
-        self.assertLessEqual(nat_w, 220, f"Wrapped keycap stack too wide ({nat_w}px)")
-        dlg.destroy()
+                short_box = make_keycap_box("R", "E")
+                self.assertEqual(short_box.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                wide_box = make_keycap_box("Ctrl + Shift + C", "Ctrl + Shift + V", "Ctrl + Shift + D")
+                self.assertEqual(wide_box.get_orientation(), Gtk.Orientation.VERTICAL)
+                _min_w, nat_w, _mb, _nb = wide_box.measure(Gtk.Orientation.HORIZONTAL, -1)
+                self.assertLessEqual(nat_w, 220, f"Wrapped keycap stack too wide ({nat_w}px)")
+            finally:
+                dlg.destroy()
+        finally:
+            i18n._active_lang = orig_lang
 
 
 class TestSevenLanguageCompleteness(unittest.TestCase):
@@ -1291,6 +1298,88 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
                     sorted(ph_re.findall(lv)),
                     f"Exact placeholder mismatch for '{k}' in '{lang_code}': {en_val!r} vs {lv!r}",
                 )
+
+    def test_no_broken_dir_guards_or_hardcoded_dialog_english(self):
+        import glob
+        from unittest.mock import patch
+        from gi.repository import Gtk
+        from word_sys_pdf_editor import i18n
+        from word_sys_pdf_editor.signature_dialog import DigitalSignatureDialog
+        from word_sys_pdf_editor.trust_dialog import TrustStoreDialog
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        pkg_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "word_sys_pdf_editor")
+        for py_path in glob.glob(os.path.join(pkg_dir, "*.py")):
+            with open(py_path, "r", encoding="utf-8") as fh:
+                content = fh.read()
+            self.assertNotIn('in dir()', content, f"Broken dir() translation guard found in {os.path.basename(py_path)}")
+
+        orig_lang = i18n._active_lang
+        try:
+            i18n._active_lang = "zh"
+
+            sig_dlg = DigitalSignatureDialog(parent_window=None, page_count=1, current_page=0)
+            try:
+                self.assertEqual(sig_dlg.certify_row.get_title(), i18n._("sig_certify_title"))
+                self.assertNotIn("Certify Document", sig_dlg.certify_row.get_title())
+                self.assertEqual(sig_dlg.docmdp_row.get_title(), i18n._("sig_docmdp_permitted"))
+                pades_item = sig_dlg.pades_combo.get_model().get_item(0).get_string()
+                self.assertEqual(pades_item, i18n._("sig_pades_bb"))
+            finally:
+                sig_dlg.destroy()
+
+            trust_dlg = TrustStoreDialog(parent_window=None)
+            try:
+                self.assertEqual(trust_dlg.get_title(), i18n._("trust_dialog_title"))
+                self.assertNotIn("Trust Store", trust_dlg.get_title())
+            finally:
+                trust_dlg.destroy()
+
+            captured = {}
+
+            def _capture_present(dlg_self):
+                captured["dlg"] = dlg_self
+
+            dummy_win = Gtk.Window()
+            try:
+                with patch.object(Gtk.AboutDialog, "present", _capture_present):
+                    PdfEditorWindow.on_about_activated(dummy_win, None, None)
+                about_dlg = captured["dlg"]
+                try:
+                    stack = None
+                    queue = [about_dlg]
+                    while queue:
+                        cur = queue.pop(0)
+                        if isinstance(cur, Gtk.Stack):
+                            stack = cur
+                            break
+                        ch = cur.get_first_child() if hasattr(cur, "get_first_child") else None
+                        while ch:
+                            queue.append(ch)
+                            ch = ch.get_next_sibling()
+                    self.assertIsNotNone(stack)
+                    for name in ("credits", "page_credits"):
+                        if stack.get_child_by_name(name) is not None:
+                            stack.set_visible_child_name(name)
+                            break
+                    labels = []
+                    q2 = [about_dlg]
+                    while q2:
+                        cur = q2.pop(0)
+                        if isinstance(cur, Gtk.Label):
+                            labels.append(cur.get_text())
+                        ch = cur.get_first_child() if hasattr(cur, "get_first_child") else None
+                        while ch:
+                            q2.append(ch)
+                            ch = ch.get_next_sibling()
+                    self.assertIn(i18n._("about_credit_created_by"), labels)
+                    self.assertNotIn("Created by", labels)
+                finally:
+                    about_dlg.destroy()
+            finally:
+                dummy_win.destroy()
+        finally:
+            i18n._active_lang = orig_lang
 
 
 

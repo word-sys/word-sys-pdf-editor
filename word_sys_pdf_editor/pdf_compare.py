@@ -956,7 +956,7 @@ class PdfCompareDialog(Adw.Window):
             _("btn_cancel"),
         )
         pdf_filter = Gtk.FileFilter()
-        pdf_filter.set_name("PDF (*.pdf)")
+        pdf_filter.set_name(_("filter_pdf"))
         pdf_filter.add_pattern("*.pdf")
         pdf_filter.add_pattern("*.PDF")
         dlg.add_filter(pdf_filter)
@@ -985,7 +985,7 @@ class PdfCompareDialog(Adw.Window):
         )
         dlg.set_current_name("comparison_report.pdf")
         pdf_filter = Gtk.FileFilter()
-        pdf_filter.set_name("PDF (*.pdf)")
+        pdf_filter.set_name(_("filter_pdf"))
         pdf_filter.add_pattern("*.pdf")
         dlg.add_filter(pdf_filter)
         self._active_chooser = dlg

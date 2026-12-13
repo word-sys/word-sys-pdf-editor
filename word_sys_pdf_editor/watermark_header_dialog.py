@@ -538,7 +538,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             _("btn_cancel"),
         )
         img_filter = Gtk.FileFilter()
-        img_filter.set_name("Images (PNG, JPEG, BMP, WebP, TIFF)")
+        img_filter.set_name(_("image_filter_label"))
         for pat in ("*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG", "*.bmp", "*.webp", "*.tif", "*.tiff"):
             img_filter.add_pattern(pat)
         dlg.add_filter(img_filter)
