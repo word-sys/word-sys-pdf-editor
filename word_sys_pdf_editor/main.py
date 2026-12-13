@@ -280,23 +280,14 @@ def main():
             except Exception:
                 pass
 
-    from pathlib import Path
     app_id = os.environ.get('FLATPAK_ID', 'word-sys-pdf-editor')
     GLib.set_prgname(app_id)
     GLib.set_application_name("word-sys's PDF Editor")
     _suppress_glib_noise()
     Adw.init()
 
-    try:
-        from gi.repository import Gdk
-        display = Gdk.Display.get_default()
-        if display:
-            theme = Gtk.IconTheme.get_for_display(display)
-            icons_dir = Path(__file__).resolve().parent / "icons"
-            if icons_dir.exists():
-                theme.add_search_path(str(icons_dir))
-    except Exception as e:
-        print(f"Warning registering icon theme search path: {e}")
+    from . import utils
+    utils.register_bundled_icon_theme_path()
 
     Gtk.Window.set_default_icon_name("f-pv1")
     app = PdfEditorApplication()

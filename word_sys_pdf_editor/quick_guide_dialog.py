@@ -301,7 +301,7 @@ class QuickGuideDialog(Adw.Window):
         self._add_feature_row(
             tab_id, grp_text, rows_text,
             "guide_tool_drag_title", "guide_tool_drag_desc",
-            "drag-handle-symbolic", "M",
+            "list-drag-handle-symbolic", "M",
         )
         page.add(grp_text)
         self._tab_groups[tab_id].append((grp_text, rows_text))

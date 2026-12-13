@@ -1,0 +1,34 @@
+Bundled Fallback Icons License & Attribution
+==========================================
+
+1. Application & Custom Symbolic UI Icons (GPL-3.0-or-later)
+--------------------------------------------------------------
+Copyright (c) 2024-2026 Barın Güzeldemirci (word-sys)
+
+The application icons under `hicolor/scalable/apps/` (`f-pv1.svg`,
+`io.github.word_sys.word-sys-pdf-editor.svg`) and the custom 16x16 symbolic
+fallback icons under `hicolor/scalable/actions/`:
+- `application-pdf-symbolic.svg`
+- `application-x-generic-symbolic.svg`
+- `cloud-download-symbolic.svg`
+- `document-symbolic.svg`
+- `image-crop-symbolic.svg`
+- `marker-symbolic.svg`
+- `straighten-symbolic.svg`
+- `tag-symbolic.svg`
+
+are licensed under the GNU General Public License v3.0 or later
+(`GPL-3.0-or-later`). See the repository root `LICENSE` file.
+
+2. Adwaita Symbolic Icons (GNOME Project)
+-----------------------------------------
+The remaining `*-symbolic.svg` fallback icons in `hicolor/scalable/actions/`
+are sourced from GNOME `adwaita-icon-theme` (GNOME Project,
+https://www.gnome.org):
+
+Metaphors: Claire Alexander, Hylke Bons, Darren Wilson
+Artwork: Jakub Steiner, Lapo Calamandrei, Hylke Bons
+
+Licensed under either:
+- GNU Lesser General Public License v3.0 (`LGPL-3.0`), or
+- Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`).

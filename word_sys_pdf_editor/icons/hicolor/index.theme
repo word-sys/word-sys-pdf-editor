@@ -1,0 +1,18 @@
+[Icon Theme]
+Name=Hicolor
+Comment=Bundled fallback icons for word-sys PDF Editor
+Directories=scalable/actions,scalable/apps
+
+[scalable/actions]
+Size=16
+MinSize=8
+MaxSize=512
+Context=Actions
+Type=Scalable
+
+[scalable/apps]
+Size=16
+MinSize=8
+MaxSize=512
+Context=Applications
+Type=Scalable

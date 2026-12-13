@@ -700,3 +700,34 @@ DECODED_PIXBUF_CACHE = DecodedPixbufCache()
 def get_decoded_pixbuf(image_bytes):
     """Decode (or fetch from cache) a display-sized pixbuf for the canvas."""
     return DECODED_PIXBUF_CACHE.get(image_bytes)
+
+
+def register_bundled_icon_theme_path(display: Any = None) -> Optional[str]:
+    """Register the package's bundled hicolor icon fallback directory on Gtk.IconTheme.
+
+    Preserves the host desktop's configured GTK icon theme (`gtk-icon-theme-name`);
+    GTK4 automatically consults the host theme first and falls back to `hicolor`
+    for any missing symbolic or app icons.
+    """
+    icons_dir = Path(__file__).resolve().parent / "icons"
+    if not icons_dir.is_dir():
+        return None
+    icons_str = str(icons_dir)
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gdk, Gtk
+
+        target_display = display if display is not None else Gdk.Display.get_default()
+        if target_display is None:
+            return None
+        theme = Gtk.IconTheme.get_for_display(target_display)
+        if theme is None:
+            return None
+        existing = list(theme.get_search_path() or ())
+        if icons_str not in existing:
+            theme.add_search_path(icons_str)
+        return icons_str
+    except Exception as exc:
+        print(f"Warning registering bundled icon theme path: {exc}")
+        return None

@@ -22,6 +22,7 @@ All third-party libraries listed below are licensed under permissive or compatib
 11. [cffi & pycparser](#11-cffi--pycparser) - MIT-0 / BSD-3-Clause
 12. [python-pkcs11](#12-python-pkcs11) - MIT License
 13. [fonttools](#13-fonttools) - MIT License
+14. [Adwaita Symbolic Icons (GNOME Project)](#14-adwaita-symbolic-icons-gnome-project) - LGPL-3.0 or CC-BY-SA-3.0
 
 ---
 
@@ -126,6 +127,16 @@ SOFTWARE.
 
 ---
 
+## 14. Adwaita Symbolic Icons (GNOME Project)
+- **Homepage:** https://www.gnome.org
+- **Upstream Repository:** https://download.gnome.org/sources/adwaita-icon-theme/
+- **Copyright:** Copyright (c) 2002-2014 GNOME Project (Claire Alexander, Hylke Bons, Darren Wilson, Jakub Steiner, Lapo Calamandrei)
+- **License:** GNU Lesser General Public License v3.0 (`LGPL-3.0`) or Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`)
+- **GPLv3 Compatibility:** Both LGPL v3.0 and CC-BY-SA 3.0 (compatible one-way under LGPL-3.0 election for GPLv3 combination).
+- **Details:** Bundled as `hicolor/scalable/actions/*-symbolic.svg` fallbacks under `word_sys_pdf_editor/icons/` (see `word_sys_pdf_editor/icons/LICENSE`).
+
+---
+
 ## 6. pyhanko-certvalidator
 - **Homepage:** https://github.com/MatthiasValvekens/pyHanko/tree/master/pkgs/pyhanko-certvalidator
 - **Copyright:** Copyright (c) 2015-2018 Will Bond <will@wbond.net>, Copyright (c) 2020-2026 Matthias Valvekens <dev@mvalvekens.be>
@@ -158,6 +169,16 @@ SOFTWARE.
 
 ---
 
+## 14. Adwaita Symbolic Icons (GNOME Project)
+- **Homepage:** https://www.gnome.org
+- **Upstream Repository:** https://download.gnome.org/sources/adwaita-icon-theme/
+- **Copyright:** Copyright (c) 2002-2014 GNOME Project (Claire Alexander, Hylke Bons, Darren Wilson, Jakub Steiner, Lapo Calamandrei)
+- **License:** GNU Lesser General Public License v3.0 (`LGPL-3.0`) or Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`)
+- **GPLv3 Compatibility:** Both LGPL v3.0 and CC-BY-SA 3.0 (compatible one-way under LGPL-3.0 election for GPLv3 combination).
+- **Details:** Bundled as `hicolor/scalable/actions/*-symbolic.svg` fallbacks under `word_sys_pdf_editor/icons/` (see `word_sys_pdf_editor/icons/LICENSE`).
+
+---
+
 ## 7. asn1crypto
 - **Homepage:** https://github.com/wbond/asn1crypto
 - **Copyright:** Copyright (c) 2015-2026 Will Bond <will@wbond.net>
@@ -184,6 +205,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 14. Adwaita Symbolic Icons (GNOME Project)
+- **Homepage:** https://www.gnome.org
+- **Upstream Repository:** https://download.gnome.org/sources/adwaita-icon-theme/
+- **Copyright:** Copyright (c) 2002-2014 GNOME Project (Claire Alexander, Hylke Bons, Darren Wilson, Jakub Steiner, Lapo Calamandrei)
+- **License:** GNU Lesser General Public License v3.0 (`LGPL-3.0`) or Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`)
+- **GPLv3 Compatibility:** Both LGPL v3.0 and CC-BY-SA 3.0 (compatible one-way under LGPL-3.0 election for GPLv3 combination).
+- **Details:** Bundled as `hicolor/scalable/actions/*-symbolic.svg` fallbacks under `word_sys_pdf_editor/icons/` (see `word_sys_pdf_editor/icons/LICENSE`).
 
 ---
 
@@ -276,6 +307,16 @@ SOFTWARE.
 
 ---
 
+## 14. Adwaita Symbolic Icons (GNOME Project)
+- **Homepage:** https://www.gnome.org
+- **Upstream Repository:** https://download.gnome.org/sources/adwaita-icon-theme/
+- **Copyright:** Copyright (c) 2002-2014 GNOME Project (Claire Alexander, Hylke Bons, Darren Wilson, Jakub Steiner, Lapo Calamandrei)
+- **License:** GNU Lesser General Public License v3.0 (`LGPL-3.0`) or Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`)
+- **GPLv3 Compatibility:** Both LGPL v3.0 and CC-BY-SA 3.0 (compatible one-way under LGPL-3.0 election for GPLv3 combination).
+- **Details:** Bundled as `hicolor/scalable/actions/*-symbolic.svg` fallbacks under `word_sys_pdf_editor/icons/` (see `word_sys_pdf_editor/icons/LICENSE`).
+
+---
+
 ## 13. fonttools
 - **Homepage:** https://github.com/fonttools/fonttools
 - **Copyright:** Copyright (c) 1999-2026 Just van Rossum, Letterror, and individual contributors
@@ -304,3 +345,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 14. Adwaita Symbolic Icons (GNOME Project)
+- **Homepage:** https://www.gnome.org
+- **Upstream Repository:** https://download.gnome.org/sources/adwaita-icon-theme/
+- **Copyright:** Copyright (c) 2002-2014 GNOME Project (Claire Alexander, Hylke Bons, Darren Wilson, Jakub Steiner, Lapo Calamandrei)
+- **License:** GNU Lesser General Public License v3.0 (`LGPL-3.0`) or Creative Commons Attribution-ShareAlike 3.0 United States (`CC-BY-SA-3.0`)
+- **GPLv3 Compatibility:** Both LGPL v3.0 and CC-BY-SA 3.0 (compatible one-way under LGPL-3.0 election for GPLv3 combination).
+- **Details:** Bundled as `hicolor/scalable/actions/*-symbolic.svg` fallbacks under `word_sys_pdf_editor/icons/` (see `word_sys_pdf_editor/icons/LICENSE`).

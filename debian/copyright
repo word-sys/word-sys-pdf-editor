@@ -65,4 +65,7 @@ Comment: Third-Party Dependencies and Compatibility
   - fonttools: MIT License
     Copyright (c) 1999-2026 Just van Rossum, Letterror
  .
+  - Adwaita Symbolic Icons: LGPL-3.0 or CC-BY-SA-3.0
+    Copyright (c) 2002-2014 GNOME Project (https://www.gnome.org)
+ .
  Full third-party copyright texts and notices are documented in THIRD_PARTY_LICENSES.md.

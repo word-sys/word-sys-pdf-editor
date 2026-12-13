@@ -855,6 +855,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        utils.register_bundled_icon_theme_path(display=self.get_display() if hasattr(self, "get_display") else None)
         self.set_title(constants.APP_NAME)
         self.set_default_size(1200, 800)
         self.set_icon_name("f-pv1")
@@ -6101,6 +6102,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 "asn1crypto (MIT / Will Bond)",
                 "python-pkcs11 (MIT / Danielle Madeley)",
                 "fonttools (MIT / Just van Rossum)",
+                "Adwaita Symbolic Icons (LGPL-3.0 or CC-BY-SA-3.0 / GNOME Project)",
             ]
             about_dialog.add_credit_section(
                 safe_title,
