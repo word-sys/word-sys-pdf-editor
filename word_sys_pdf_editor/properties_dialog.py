@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import os
+import threading
 from typing import Any, Callable, Dict, List, Optional
 
 import gi
@@ -69,11 +70,34 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         self._attachment_rows: List[Gtk.Widget] = []
         self._open_file_dialog = None
         self._save_file_dialog = None
+        self._destroyed: bool = False
+        self._geometry_loaded: bool = False
+        self._geometry_loading: bool = False
+        self._geometry_gen: int = 0
+        self._geom_dynamic_rows: List[Gtk.Widget] = []
+        self._size_dynamic_rows: List[Gtk.Widget] = []
+        self._fonts_dynamic_rows: List[Gtk.Widget] = []
 
         self._build_metadata_page()
         self._build_geometry_fonts_page()
         self._build_attachments_page()
         self._build_structure_inspector_page()
+
+        self.connect("notify::visible-page", self._on_visible_page_changed)
+        self.connect("destroy", self._on_destroy_cleanup)
+
+    def _on_destroy_cleanup(self, *_args) -> None:
+        self._destroyed = True
+        self._geometry_gen += 1
+        self._geometry_loading = False
+
+    def _on_visible_page_changed(self, *_args) -> None:
+        try:
+            vis = self.get_visible_page()
+        except Exception:
+            vis = None
+        if vis is getattr(self, "geometry_page", None) and not self._geometry_loaded and not self._geometry_loading:
+            self.load_geometry_tab_async()
 
     def _is_editable(self) -> bool:
         """Return True iff the parent editor window is in Edit Mode (not View Mode)."""
@@ -211,10 +235,44 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         page.set_icon_name("font-x-generic-symbolic")
         self.geometry_page = page
 
-        # Page Geometry group
-        geom = pdf_handler.get_document_page_geometry_summary(self.doc)
-        geom_group = Adw.PreferencesGroup()
-        geom_group.set_title(_escape_markup(_("props_geometry_group_title")))
+        # Page Geometry group (populated lazily when tab becomes visible)
+        self._geom_group = Adw.PreferencesGroup()
+        self._geom_group.set_title(_escape_markup(_("props_geometry_group_title")))
+        geom_wait = Adw.ActionRow()
+        geom_wait.set_title(_escape_markup(_("properties_loading")))
+        self._geom_group.add(geom_wait)
+        self._geom_dynamic_rows = [geom_wait]
+        page.add(self._geom_group)
+
+        # File Size Breakdown group (keeps open_compress_btn immediately wired)
+        self._size_group = Adw.PreferencesGroup()
+        self._size_group.set_title(_escape_markup(_("props_size_breakdown_title")))
+        self.open_compress_btn = Gtk.Button(label=_("props_optimize_pdf_btn"))
+        self.open_compress_btn.set_valign(Gtk.Align.CENTER)
+        self.open_compress_btn.connect("clicked", self._on_optimize_clicked)
+        self._size_group.set_header_suffix(self.open_compress_btn)
+        size_wait = Adw.ActionRow()
+        size_wait.set_title(_escape_markup(_("properties_loading")))
+        self._size_group.add(size_wait)
+        self._size_dynamic_rows = [size_wait]
+        page.add(self._size_group)
+
+        # Fonts group
+        self._fonts_group = Adw.PreferencesGroup()
+        self._fonts_group.set_title(_escape_markup(_("props_fonts_group_title")))
+        fonts_wait = Adw.ActionRow()
+        fonts_wait.set_title(_escape_markup(_("properties_loading")))
+        self._fonts_group.add(fonts_wait)
+        self._fonts_dynamic_rows = [fonts_wait]
+        page.add(self._fonts_group)
+
+        self.add(page)
+
+    def _populate_geometry_fonts_data(self, geom: Dict[str, Any], bd: Dict[str, Any], fonts: List[Dict[str, Any]]) -> None:
+        """Render computed Geometry, Size Breakdown, and Fonts rows into Tab 2 groups."""
+        for row in self._geom_dynamic_rows:
+            self._geom_group.remove(row)
+        self._geom_dynamic_rows.clear()
 
         primary_row = Adw.ActionRow()
         primary_row.set_title(_escape_markup(_("props_primary_page_size")))
@@ -225,7 +283,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
         badge_lbl.add_css_class("dim-label")
         badge_lbl.set_valign(Gtk.Align.CENTER)
         primary_row.add_suffix(badge_lbl)
-        geom_group.add(primary_row)
+        self._geom_group.add(primary_row)
+        self._geom_dynamic_rows.append(primary_row)
 
         if not geom.get("uniform", True):
             for entry in geom.get("sizes", [])[:12]:
@@ -236,19 +295,12 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
                 cnt_lbl.add_css_class("numeric")
                 cnt_lbl.set_valign(Gtk.Align.CENTER)
                 srow.add_suffix(cnt_lbl)
-                geom_group.add(srow)
+                self._geom_group.add(srow)
+                self._geom_dynamic_rows.append(srow)
 
-        page.add(geom_group)
-
-        # File Size Breakdown group
-        bd = pdf_handler.get_document_size_breakdown(self.doc, file_path=self.file_path)
-        size_group = Adw.PreferencesGroup()
-        size_group.set_title(_escape_markup(_("props_size_breakdown_title")))
-
-        self.open_compress_btn = Gtk.Button(label=_("props_optimize_pdf_btn"))
-        self.open_compress_btn.set_valign(Gtk.Align.CENTER)
-        self.open_compress_btn.connect("clicked", self._on_optimize_clicked)
-        size_group.set_header_suffix(self.open_compress_btn)
+        for row in self._size_dynamic_rows:
+            self._size_group.remove(row)
+        self._size_dynamic_rows.clear()
 
         denom = max(1, int(bd.get("file_size_bytes") or bd.get("total_streams") or 1))
         categories = (
@@ -268,29 +320,76 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             vlbl.add_css_class("numeric")
             vlbl.set_valign(Gtk.Align.CENTER)
             crow.add_suffix(vlbl)
-            size_group.add(crow)
+            self._size_group.add(crow)
+            self._size_dynamic_rows.append(crow)
 
-        page.add(size_group)
-
-        # Fonts group
-        fonts = pdf_handler.get_document_fonts_summary(self.doc)
-        fonts_group = Adw.PreferencesGroup()
-        fonts_group.set_title(_escape_markup(_("props_fonts_group_title")))
+        for row in self._fonts_dynamic_rows:
+            self._fonts_group.remove(row)
+        self._fonts_dynamic_rows.clear()
 
         if not fonts:
             empty_row = Adw.ActionRow()
             empty_row.set_title(_escape_markup(_("props_fonts_empty")))
-            fonts_group.add(empty_row)
+            self._fonts_group.add(empty_row)
+            self._fonts_dynamic_rows.append(empty_row)
         else:
             for f in fonts[:80]:
                 frow = Adw.ActionRow()
                 frow.set_title(_escape_markup(f["name"]))
                 status = _("props_font_embedded") if f["embedded"] else _("props_font_not_embedded")
                 frow.set_subtitle(_escape_markup(f"{f['type']} · {status}"))
-                fonts_group.add(frow)
+                self._fonts_group.add(frow)
+                self._fonts_dynamic_rows.append(frow)
 
-        page.add(fonts_group)
-        self.add(page)
+        self._geometry_loaded = True
+        self._geometry_loading = False
+
+    def load_geometry_tab_async(self, on_done: Optional[Callable[[bool], None]] = None) -> None:
+        """Compute Geometry, Size Breakdown, and Fonts summaries in a worker thread."""
+        if self._geometry_loaded or self._geometry_loading or self._destroyed:
+            if on_done:
+                on_done(self._geometry_loaded)
+            return
+        self._geometry_loading = True
+        self._geometry_gen += 1
+        gen = self._geometry_gen
+        doc_ref = self.doc
+        fpath = self.file_path
+
+        def _worker():
+            geom = {"primary_label": "-", "uniform": True, "sizes": []}
+            bd = {"file_size_bytes": 0, "total_streams": 0}
+            fonts: List[Dict[str, Any]] = []
+            try:
+                wdoc, needs_lock = pdf_handler.acquire_worker_doc(doc_ref)
+                if wdoc is None:
+                    wdoc, needs_lock = doc_ref, True
+                lock = pdf_handler.get_doc_lock(doc_ref) if needs_lock else None
+                if lock is not None:
+                    with lock:
+                        geom = pdf_handler.get_document_page_geometry_summary(wdoc)
+                        bd = pdf_handler.get_document_size_breakdown(wdoc, file_path=fpath)
+                        fonts = pdf_handler.get_document_fonts_summary(wdoc)
+                else:
+                    geom = pdf_handler.get_document_page_geometry_summary(wdoc)
+                    bd = pdf_handler.get_document_size_breakdown(wdoc, file_path=fpath)
+                    fonts = pdf_handler.get_document_fonts_summary(wdoc)
+            except Exception:
+                pass
+
+            def _apply():
+                if self._destroyed or self._geometry_gen != gen:
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self._populate_geometry_fonts_data(geom, bd, fonts)
+                if on_done:
+                    on_done(True)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True, name="props-geometry-worker").start()
 
     def _on_optimize_clicked(self, _btn: Gtk.Button) -> None:
         self.close()
@@ -584,6 +683,8 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
 
         self.inspect_xref(catalog_xref)
 
+    MAX_XREF_VIEW_CHARS = 65536
+
     def inspect_xref(self, xref: int) -> Dict[str, Any]:
         """Inspect and render the raw PDF dictionary for `xref` inside the monospace viewer."""
         info = pdf_handler.inspect_pdf_xref(self.doc, int(xref))
@@ -592,7 +693,16 @@ class DocumentPropertiesDialog(Adw.PreferencesWindow):
             buf.set_text(str(info["error"]))
             self.xref_meta_label.set_text("")
         else:
-            buf.set_text(info.get("object_text") or "")
+            raw_text = info.get("object_text") or ""
+            if len(raw_text) > self.MAX_XREF_VIEW_CHARS:
+                remaining = len(raw_text) - self.MAX_XREF_VIEW_CHARS
+                display_text = (
+                    raw_text[:self.MAX_XREF_VIEW_CHARS]
+                    + f"\n\n... [truncated {remaining:,} characters for UI responsiveness]"
+                )
+            else:
+                display_text = raw_text
+            buf.set_text(display_text)
             if info.get("is_stream"):
                 self.xref_meta_label.set_text(
                     _("props_xref_stream_badge").format(info["xref"], _format_bytes(info.get("stream_size", 0)))

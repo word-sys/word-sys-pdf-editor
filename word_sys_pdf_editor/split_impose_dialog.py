@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import html
 import os
-from typing import List, Optional, Tuple
+import threading
+from typing import Callable, List, Optional, Tuple
 
+import fitz
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -53,9 +55,26 @@ class SplitImposeDialog(Adw.PreferencesWindow):
             else "document"
         )
         self._active_chooser = None
+        self._destroyed = False
+        self._op_gen = 0
+        self._action_buttons: List[Gtk.Button] = []
+        self._busy_spinner = Gtk.Spinner()
+        self._busy_spinner.set_visible(False)
+
+        self.connect("close-request", self._on_dialog_close)
+        self.connect("destroy", self._on_dialog_destroy)
 
         self._build_split_extract_page()
         self._build_resize_impose_page()
+
+    def _on_dialog_close(self, *_args) -> bool:
+        self._destroyed = True
+        self._op_gen += 1
+        return False
+
+    def _on_dialog_destroy(self, *_args) -> None:
+        self._destroyed = True
+        self._op_gen += 1
 
     # ------------------------------------------------------------------
     # Tab 1: Split PDF & Extract Pages
@@ -76,7 +95,12 @@ class SplitImposeDialog(Adw.PreferencesWindow):
         self.split_run_btn.add_css_class("suggested-action")
         self.split_run_btn.set_valign(Gtk.Align.CENTER)
         self.split_run_btn.connect("clicked", lambda _b: self._prompt_split_folder())
-        split_group.set_header_suffix(self.split_run_btn)
+        self._action_buttons.append(self.split_run_btn)
+        header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header_box.set_valign(Gtk.Align.CENTER)
+        header_box.append(self._busy_spinner)
+        header_box.append(self.split_run_btn)
+        split_group.set_header_suffix(header_box)
 
         self._split_modes = ("ranges", "chunks", "chapters")
         mode_row = Adw.ActionRow()
@@ -137,7 +161,8 @@ class SplitImposeDialog(Adw.PreferencesWindow):
 
         self.extract_run_btn = Gtk.Button(label=_("extract_btn_save"))
         self.extract_run_btn.set_valign(Gtk.Align.CENTER)
-        self.extract_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_extracted.pdf", self.run_extract_to_file))
+        self.extract_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_extracted.pdf", "extract"))
+        self._action_buttons.append(self.extract_run_btn)
         ext_group.set_header_suffix(self.extract_run_btn)
 
         ext_range_row = Adw.ActionRow()
@@ -190,7 +215,8 @@ class SplitImposeDialog(Adw.PreferencesWindow):
 
         self.resize_run_btn = Gtk.Button(label=_("resize_btn_save"))
         self.resize_run_btn.set_valign(Gtk.Align.CENTER)
-        self.resize_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_resized.pdf", self.run_resize_to_file))
+        self.resize_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_resized.pdf", "resize"))
+        self._action_buttons.append(self.resize_run_btn)
         resize_group.set_header_suffix(self.resize_run_btn)
 
         r_size_row = Adw.ActionRow()
@@ -223,7 +249,8 @@ class SplitImposeDialog(Adw.PreferencesWindow):
 
         self.nup_run_btn = Gtk.Button(label=_("nup_btn_save"))
         self.nup_run_btn.set_valign(Gtk.Align.CENTER)
-        self.nup_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_nup.pdf", self.run_nup_to_file))
+        self.nup_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_nup.pdf", "nup"))
+        self._action_buttons.append(self.nup_run_btn)
         nup_group.set_header_suffix(self.nup_run_btn)
 
         nup_count_row = Adw.ActionRow()
@@ -284,7 +311,8 @@ class SplitImposeDialog(Adw.PreferencesWindow):
         self.booklet_run_btn = Gtk.Button(label=_("booklet_btn_save"))
         self.booklet_run_btn.add_css_class("suggested-action")
         self.booklet_run_btn.set_valign(Gtk.Align.CENTER)
-        self.booklet_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_booklet.pdf", self.run_booklet_to_file))
+        self.booklet_run_btn.connect("clicked", lambda _b: self._prompt_save_pdf(f"{self._base_stem}_booklet.pdf", "booklet"))
+        self._action_buttons.append(self.booklet_run_btn)
         booklet_group.set_header_suffix(self.booklet_run_btn)
 
         bk_paper_row = Adw.ActionRow()
@@ -337,6 +365,16 @@ class SplitImposeDialog(Adw.PreferencesWindow):
             except Exception:
                 pass
 
+    def _set_busy(self, busy: bool) -> None:
+        for btn in self._action_buttons:
+            btn.set_sensitive(not busy)
+        if busy:
+            self._busy_spinner.set_visible(True)
+            self._busy_spinner.start()
+        else:
+            self._busy_spinner.stop()
+            self._busy_spinner.set_visible(False)
+
     def _prompt_split_folder(self) -> None:
         dlg = Gtk.FileChooserNative.new(
             _("split_btn_to_folder"),
@@ -351,14 +389,14 @@ class SplitImposeDialog(Adw.PreferencesWindow):
             if response == Gtk.ResponseType.ACCEPT:
                 gfile = chooser.get_file()
                 if gfile is not None and gfile.get_path():
-                    self.run_split_to_directory(gfile.get_path())
+                    self.run_split_to_directory_async(gfile.get_path())
             chooser.destroy()
             self._active_chooser = None
 
         dlg.connect("response", _on_resp)
         dlg.show()
 
-    def _prompt_save_pdf(self, suggested_name: str, callback) -> None:
+    def _prompt_save_pdf(self, suggested_name: str, operation) -> None:
         dlg = Gtk.FileChooserNative.new(
             suggested_name,
             self,
@@ -380,19 +418,31 @@ class SplitImposeDialog(Adw.PreferencesWindow):
                     out_path = gfile.get_path()
                     if not out_path.lower().endswith(".pdf"):
                         out_path += ".pdf"
-                    callback(out_path)
+                    if callable(operation):
+                        operation(out_path)
+                    else:
+                        self._dispatch_async_operation(operation, out_path)
             chooser.destroy()
             self._active_chooser = None
 
         dlg.connect("response", _on_resp)
         dlg.show()
 
+    def _dispatch_async_operation(self, op_name: str, out_path: str) -> None:
+        if op_name == "extract":
+            self.run_extract_to_file_async(out_path)
+        elif op_name == "resize":
+            self.run_resize_to_file_async(out_path)
+        elif op_name == "nup":
+            self.run_nup_to_file_async(out_path)
+        elif op_name == "booklet":
+            self.run_booklet_to_file_async(out_path)
+
     # ------------------------------------------------------------------
-    # Execution entry points (also callable directly in automated tests)
+    # Parameter snapshots & background worker execution
     # ------------------------------------------------------------------
 
-    def run_split_to_directory(self, output_dir: str, mode: Optional[str] = None) -> Tuple[bool, List[str]]:
-        """Execute active split strategy into `output_dir` and return `(ok, written_paths)`."""
+    def _collect_split_groups(self, mode: Optional[str] = None) -> List[Tuple[str, List[int]]]:
         eff_mode = self._get_split_mode() if mode is None else mode
         groups: List[Tuple[str, List[int]]] = []
         if eff_mode == "ranges":
@@ -406,6 +456,187 @@ class SplitImposeDialog(Adw.PreferencesWindow):
                 groups.append((f"{self._base_stem}_part_{idx:02d}", pages))
         elif eff_mode == "chapters":
             groups = pdf_handler.compute_toc_chapter_split_groups(self.doc)
+        return groups
+
+    def _run_with_worker_doc(self, fn: Callable, *args):
+        """Execute a read-only PDF transformation on a private worker fitz.Document."""
+        with pdf_handler.acquire_worker_doc(self.doc, filepath=self.file_path) as (worker_doc, needs_main_lock):
+            if needs_main_lock or worker_doc is self.doc:
+                # Snapshot in-memory / dirty document under doc_lock if available so
+                # background work does not contend with main-thread rendering.
+                doc_lock = getattr(self.editor_window, "doc_lock", None)
+                if doc_lock is not None:
+                    with doc_lock:
+                        raw_bytes = self.doc.tobytes()
+                else:
+                    raw_bytes = self.doc.tobytes()
+                snapshot = fitz.open(stream=raw_bytes, filetype="pdf")
+                try:
+                    return fn(snapshot, *args)
+                finally:
+                    snapshot.close()
+            return fn(worker_doc, *args)
+
+    def _spawn_async_job(self, worker_fn: Callable[[], object], done_cb: Callable[[object], None]) -> None:
+        self._op_gen += 1
+        op_gen = self._op_gen
+        self._set_busy(True)
+
+        def _worker():
+            try:
+                result = worker_fn()
+                err = None
+            except Exception as exc:
+                result = None
+                err = str(exc)
+
+            def _finish():
+                if self._destroyed or op_gen != self._op_gen:
+                    return False
+                self._set_busy(False)
+                if err is not None:
+                    self._notify(err)
+                else:
+                    done_cb(result)
+                return False
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def run_split_to_directory_async(self, output_dir: str, mode: Optional[str] = None) -> None:
+        groups = self._collect_split_groups(mode=mode)
+        if not groups:
+            self._notify(_("split_no_valid_groups"))
+            return
+
+        def _work():
+            return self._run_with_worker_doc(
+                pdf_handler.split_pdf_to_directory,
+                groups,
+                output_dir,
+                self._base_stem,
+            )
+
+        def _done(res):
+            ok, paths, err = res
+            if ok:
+                self._notify(_("split_success_status").format(len(paths)))
+            else:
+                self._notify(err or _("split_no_valid_groups"))
+
+        self._spawn_async_job(_work, _done)
+
+    def run_extract_to_file_async(self, output_path: str, page_spec: Optional[str] = None, open_tab: Optional[bool] = None) -> None:
+        spec = self.extract_pages_entry.get_text() if page_spec is None else str(page_spec)
+        indices = pdf_handler.parse_page_range_spec(spec, self._page_count)
+        if not indices:
+            self._notify(_("split_no_valid_groups"))
+            return
+        should_open = open_tab is True or (open_tab is None and self.open_in_tab_switch.get_active())
+
+        def _work():
+            return self._run_with_worker_doc(pdf_handler.extract_pages_to_pdf, indices, output_path)
+
+        def _done(res):
+            ok, err = res
+            if ok:
+                self._notify(_("extract_success_status").format(len(indices)))
+                if should_open:
+                    self._maybe_open_in_tab(output_path)
+            else:
+                self._notify(err or _("split_no_valid_groups"))
+
+        self._spawn_async_job(_work, _done)
+
+    def run_resize_to_file_async(self, output_path: str, open_tab: Optional[bool] = None) -> None:
+        paper = self.PAPER_SIZES[int(self.resize_paper_dropdown.get_selected())]
+        orient = self._resize_orient_ids[int(self.resize_orient_dropdown.get_selected())]
+        should_open = open_tab is True or (open_tab is None and self.open_in_tab_switch.get_active())
+
+        def _work():
+            return self._run_with_worker_doc(
+                lambda d: pdf_handler.resize_pages_to_pdf(d, output_path, paper_size=paper, orientation=orient)
+            )
+
+        def _done(res):
+            ok, count, err = res
+            if ok:
+                self._notify(_("impose_success_status").format(count))
+                if should_open:
+                    self._maybe_open_in_tab(output_path)
+            else:
+                self._notify(err)
+
+        self._spawn_async_job(_work, _done)
+
+    def run_nup_to_file_async(self, output_path: str, open_tab: Optional[bool] = None) -> None:
+        n_up = self.NUP_COUNTS[int(self.nup_count_dropdown.get_selected())]
+        paper = self.PAPER_SIZES[int(self.nup_paper_dropdown.get_selected())]
+        orient = self._nup_orient_ids[int(self.nup_orient_dropdown.get_selected())]
+        margin = float(self.nup_margin_spin.get_value())
+        borders = bool(self.nup_borders_switch.get_active())
+        should_open = open_tab is True or (open_tab is None and self.open_in_tab_switch.get_active())
+
+        def _work():
+            return self._run_with_worker_doc(
+                lambda d: pdf_handler.impose_nup_to_pdf(
+                    d,
+                    output_path,
+                    n_up=n_up,
+                    paper_size=paper,
+                    orientation=orient,
+                    margin_pt=margin,
+                    draw_borders=borders,
+                )
+            )
+
+        def _done(res):
+            ok, sheets, err = res
+            if ok:
+                self._notify(_("impose_success_status").format(sheets))
+                if should_open:
+                    self._maybe_open_in_tab(output_path)
+            else:
+                self._notify(err)
+
+        self._spawn_async_job(_work, _done)
+
+    def run_booklet_to_file_async(self, output_path: str, open_tab: Optional[bool] = None) -> None:
+        paper = self.PAPER_SIZES[int(self.booklet_paper_dropdown.get_selected())]
+        margin = float(self.booklet_margin_spin.get_value())
+        borders = bool(self.booklet_borders_switch.get_active())
+        should_open = open_tab is True or (open_tab is None and self.open_in_tab_switch.get_active())
+
+        def _work():
+            return self._run_with_worker_doc(
+                lambda d: pdf_handler.impose_booklet_to_pdf(
+                    d,
+                    output_path,
+                    paper_size=paper,
+                    margin_pt=margin,
+                    draw_borders=borders,
+                )
+            )
+
+        def _done(res):
+            ok, sides, err = res
+            if ok:
+                self._notify(_("impose_success_status").format(sides))
+                if should_open:
+                    self._maybe_open_in_tab(output_path)
+            else:
+                self._notify(err)
+
+        self._spawn_async_job(_work, _done)
+
+    # ------------------------------------------------------------------
+    # Execution entry points (also callable directly in automated tests)
+    # ------------------------------------------------------------------
+
+    def run_split_to_directory(self, output_dir: str, mode: Optional[str] = None) -> Tuple[bool, List[str]]:
+        """Execute active split strategy into `output_dir` and return `(ok, written_paths)`."""
+        groups = self._collect_split_groups(mode=mode)
 
         if not groups:
             self._notify(_("split_no_valid_groups"))

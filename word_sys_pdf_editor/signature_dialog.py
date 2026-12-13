@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import Optional, Callable, Dict, Any, List, Tuple
 from datetime import datetime
 
@@ -92,6 +93,9 @@ class DigitalSignatureDialog(Adw.Window):
         self.cancel_btn.connect("clicked", lambda b: self.close())
         header.pack_start(self.cancel_btn)
         self._cleaned_up = False
+        self._hw_gen = 0
+        self._sw_gen = 0
+        self._sw_debounce_id: Optional[int] = None
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._on_destroy_cleanup)
 
@@ -226,12 +230,23 @@ class DigitalSignatureDialog(Adw.Window):
         # PIN row
         self.hw_pin_row = Adw.ActionRow()
         self.hw_pin_row.set_title(_("sig_hw_pin"))
+        pin_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        pin_box.set_valign(Gtk.Align.CENTER)
+        pin_box.set_hexpand(True)
+
         self.hw_pin_entry = Gtk.PasswordEntry()
         self.hw_pin_entry.set_valign(Gtk.Align.CENTER)
         self.hw_pin_entry.set_hexpand(True)
         self.hw_pin_entry.connect("changed", self._on_hw_pin_changed)
-        self.hw_pin_entry.connect("activate", lambda e: self._on_hw_pin_changed(e))
-        self.hw_pin_row.add_suffix(self.hw_pin_entry)
+        self.hw_pin_entry.connect("activate", lambda _e: self._refresh_hw_certificates_async())
+        pin_box.append(self.hw_pin_entry)
+
+        self.hw_unlock_btn = Gtk.Button(label=_("sig_hw_unlock"))
+        self.hw_unlock_btn.set_valign(Gtk.Align.CENTER)
+        self.hw_unlock_btn.connect("clicked", lambda _b: self._refresh_hw_certificates_async())
+        pin_box.append(self.hw_unlock_btn)
+
+        self.hw_pin_row.add_suffix(pin_box)
         self.hw_token_group.add(self.hw_pin_row)
 
         # Certificate row
@@ -483,27 +498,41 @@ class DigitalSignatureDialog(Adw.Window):
         self._verify_credentials()
 
     def _rescan_pkcs11_drivers(self):
-        try:
-            self.available_drivers = find_available_pkcs11_drivers()
-        except Exception:
-            self.available_drivers = []
+        self._hw_gen += 1
+        gen = self._hw_gen
+        scan_fn = find_available_pkcs11_drivers
 
-        if not self.available_drivers:
-            self.hw_driver_combo.set_model(Gtk.StringList.new([_("sig_hw_no_drivers")]))
-            self.hw_token_combo.set_model(Gtk.StringList.new([_("sig_hw_no_tokens")]))
-            self.hw_cert_combo.set_model(Gtk.StringList.new([_("sig_hw_no_certs")]))
-            self.hw_driver_path = ""
-            self.hw_token_label = ""
-            self.hw_token_slot_id = None
-            self.hw_status_icon.set_from_icon_name("dialog-warning-symbolic")
-            self.hw_status_row.set_title(_("sig_cert_status_title"))
-            self.hw_status_row.set_subtitle(_("sig_hw_no_drivers"))
-            return
+        def _worker():
+            try:
+                drivers = scan_fn() or []
+            except Exception:
+                drivers = []
 
-        driver_names = [d["name"] for d in self.available_drivers]
-        self.hw_driver_combo.set_model(Gtk.StringList.new(driver_names))
-        self.hw_driver_combo.set_selected(0)
-        self._on_hw_driver_changed(self.hw_driver_combo, None)
+            def _apply():
+                if self._cleaned_up or gen != self._hw_gen:
+                    return False
+                self.available_drivers = drivers
+                if not self.available_drivers:
+                    self.hw_driver_combo.set_model(Gtk.StringList.new([_("sig_hw_no_drivers")]))
+                    self.hw_token_combo.set_model(Gtk.StringList.new([_("sig_hw_no_tokens")]))
+                    self.hw_cert_combo.set_model(Gtk.StringList.new([_("sig_hw_no_certs")]))
+                    self.hw_driver_path = ""
+                    self.hw_token_label = ""
+                    self.hw_token_slot_id = None
+                    self.hw_status_icon.set_from_icon_name("dialog-warning-symbolic")
+                    self.hw_status_row.set_title(_("sig_cert_status_title"))
+                    self.hw_status_row.set_subtitle(_("sig_hw_no_drivers"))
+                    return False
+
+                driver_names = [d["name"] for d in self.available_drivers]
+                self.hw_driver_combo.set_model(Gtk.StringList.new(driver_names))
+                self.hw_driver_combo.set_selected(0)
+                self._on_hw_driver_changed(self.hw_driver_combo, None)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_browse_driver_clicked(self, button):
         f_so = Gtk.FileFilter()
@@ -539,20 +568,39 @@ class DigitalSignatureDialog(Adw.Window):
     def _on_hw_driver_changed(self, combo, _param):
         idx = combo.get_selected()
         if 0 <= idx < len(self.available_drivers):
-            self.hw_driver_path = self.available_drivers[idx]["path"]
-            tokens, err = list_tokens(self.hw_driver_path)
-            self.available_tokens = tokens or []
-            if tokens:
-                labels = [f"{t.get('token_label', 'Token')} ({t.get('manufacturer', '')})" for t in tokens]
-                self.hw_token_combo.set_model(Gtk.StringList.new(labels))
-                self.hw_token_combo.set_selected(0)
-                self._on_hw_token_changed(self.hw_token_combo, None)
-            else:
-                self.hw_token_combo.set_model(Gtk.StringList.new([_("sig_hw_no_tokens")]))
-                self.hw_token_label = ""
-                self.hw_token_slot_id = None
-                self._update_hw_certificates([])
+            driver_path = self.available_drivers[idx]["path"]
+            self.hw_driver_path = driver_path
+            self._hw_gen += 1
+            gen = self._hw_gen
+            tokens_fn = list_tokens
+
+            def _worker():
+                try:
+                    tokens, _err = tokens_fn(driver_path)
+                except Exception:
+                    tokens = []
+
+                def _apply():
+                    if self._cleaned_up or gen != self._hw_gen:
+                        return False
+                    self.available_tokens = tokens or []
+                    if tokens:
+                        labels = [f"{t.get('token_label', 'Token')} ({t.get('manufacturer', '')})" for t in tokens]
+                        self.hw_token_combo.set_model(Gtk.StringList.new(labels))
+                        self.hw_token_combo.set_selected(0)
+                        self._on_hw_token_changed(self.hw_token_combo, None)
+                    else:
+                        self.hw_token_combo.set_model(Gtk.StringList.new([_("sig_hw_no_tokens")]))
+                        self.hw_token_label = ""
+                        self.hw_token_slot_id = None
+                        self._update_hw_certificates([])
+                    return False
+
+                GLib.idle_add(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
         else:
+            self._hw_gen += 1
             self.hw_driver_path = ""
             self.hw_token_combo.set_model(Gtk.StringList.new([_("sig_hw_no_tokens")]))
             self.hw_token_label = ""
@@ -568,11 +616,48 @@ class DigitalSignatureDialog(Adw.Window):
         else:
             self.hw_token_label = ""
             self.hw_token_slot_id = None
-        self._refresh_hw_certificates()
+        self._refresh_hw_certificates_async()
 
     def _on_hw_pin_changed(self, entry):
+        # Record PIN edits locally without opening PKCS#11 sessions per keystroke.
         self.hw_pin = entry.get_text()
-        self._refresh_hw_certificates()
+
+    def _refresh_hw_certificates_async(self):
+        if not self.hw_driver_path or not self.hw_token_label:
+            self._update_hw_certificates([])
+            return
+
+        self._hw_gen += 1
+        gen = self._hw_gen
+        driver_path = self.hw_driver_path
+        slot_id = self.hw_token_slot_id
+        token_label = self.hw_token_label
+        pin = self.hw_pin or None
+        certs_fn = list_token_certificates
+
+        def _worker():
+            try:
+                certs, err = certs_fn(
+                    module_path=driver_path,
+                    slot_id=slot_id,
+                    token_label=token_label,
+                    user_pin=pin,
+                )
+            except Exception as exc:
+                certs, err = [], str(exc)
+
+            def _apply():
+                if self._cleaned_up or gen != self._hw_gen:
+                    return False
+                if err or not certs:
+                    self._update_hw_certificates([], error_msg=err)
+                else:
+                    self._update_hw_certificates(certs)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _refresh_hw_certificates(self):
         if not self.hw_driver_path or not self.hw_token_label:
@@ -672,6 +757,14 @@ class DigitalSignatureDialog(Adw.Window):
         if getattr(self, "_cleaned_up", False):
             return
         self._cleaned_up = True
+        self._hw_gen += 1
+        self._sw_gen += 1
+        if getattr(self, "_sw_debounce_id", None) is not None:
+            try:
+                GLib.source_remove(self._sw_debounce_id)
+            except Exception:
+                pass
+            self._sw_debounce_id = None
         self.cert_data = None
         self.passphrase = ""
         self.hw_pin = ""
@@ -774,7 +867,67 @@ class DigitalSignatureDialog(Adw.Window):
 
     def _on_credentials_changed(self, entry):
         self.passphrase = self.pw_entry.get_text()
-        self._verify_credentials()
+        if self._sw_debounce_id is not None:
+            try:
+                GLib.source_remove(self._sw_debounce_id)
+            except Exception:
+                pass
+            self._sw_debounce_id = None
+        if not self.cert_data:
+            self._verify_credentials()
+            return
+        self._sw_debounce_id = GLib.timeout_add(400, self._on_sw_debounce_timeout)
+
+    def _on_sw_debounce_timeout(self) -> bool:
+        self._sw_debounce_id = None
+        if self._cleaned_up or self.cert_source != "software":
+            return False
+        if not self.cert_data:
+            self._verify_credentials()
+            return False
+
+        self._sw_gen += 1
+        gen = self._sw_gen
+        cert_bytes = self.cert_data
+        passphrase = self.passphrase
+        load_fn = load_pkcs12_certificate
+
+        def _worker():
+            signer, info, err = load_fn(cert_bytes, passphrase=passphrase)
+
+            def _apply():
+                if self._cleaned_up or gen != self._sw_gen:
+                    return False
+                self._apply_sw_credential_result(signer, info, err)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return False
+
+    def _apply_sw_credential_result(self, signer, info, err) -> None:
+        if err or signer is None or info is None:
+            self.status_icon.set_from_icon_name("dialog-error-symbolic")
+            self.status_row.set_title(_("sig_cert_locked"))
+            self.status_row.set_subtitle(err or _("sig_cert_invalid_pass"))
+            self.sign_btn.set_sensitive(False)
+            self.signer = None
+            self.cert_info = None
+        else:
+            self.signer = signer
+            self.cert_info = info
+            self.status_icon.set_from_icon_name("emblem-ok-symbolic")
+            signer_name = info.get("subject_cn") or "Signer"
+            issuer_name = info.get("issuer_cn") or info.get("issuer_friendly") or "CA"
+            expiry = info.get("not_after")
+            expiry_str = expiry.strftime("%Y-%m-%d") if expiry else ""
+            status_text = f"Issuer: {issuer_name}"
+            if expiry_str:
+                status_text += f" | Valid to: {expiry_str}"
+            self.status_row.set_title(signer_name)
+            self.status_row.set_subtitle(status_text)
+            self.sign_btn.set_sensitive(True)
 
     def _verify_credentials(self):
         if self.cert_source == "software":
@@ -786,27 +939,7 @@ class DigitalSignatureDialog(Adw.Window):
                 return
 
             signer, info, err = load_pkcs12_certificate(self.cert_data, passphrase=self.passphrase)
-            if err or signer is None or info is None:
-                self.status_icon.set_from_icon_name("dialog-error-symbolic")
-                self.status_row.set_title(_("sig_cert_locked"))
-                self.status_row.set_subtitle(err or _("sig_cert_invalid_pass"))
-                self.sign_btn.set_sensitive(False)
-                self.signer = None
-                self.cert_info = None
-            else:
-                self.signer = signer
-                self.cert_info = info
-                self.status_icon.set_from_icon_name("emblem-ok-symbolic")
-                signer_name = info.get("subject_cn") or "Signer"
-                issuer_name = info.get("issuer_cn") or info.get("issuer_friendly") or "CA"
-                expiry = info.get("not_after")
-                expiry_str = expiry.strftime("%Y-%m-%d") if expiry else ""
-                status_text = f"Issuer: {issuer_name}"
-                if expiry_str:
-                    status_text += f" | Valid to: {expiry_str}"
-                self.status_row.set_title(signer_name)
-                self.status_row.set_subtitle(status_text)
-                self.sign_btn.set_sensitive(True)
+            self._apply_sw_credential_result(signer, info, err)
         else:
             if self.hw_cert_info is not None:
                 self.sign_btn.set_sensitive(True)

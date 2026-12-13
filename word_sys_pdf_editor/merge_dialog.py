@@ -1,5 +1,8 @@
+import collections
 import json
 from pathlib import Path
+import threading
+from typing import Any, Dict, List, Optional
 import gi
 try:
     import pymupdf as fitz
@@ -14,6 +17,10 @@ from gi.repository import Gtk, Gdk, Adw, Gio, GLib, Pango, GdkPixbuf, GObject
 from .i18n import _
 from . import pdf_handler
 from .ui_components import show_open_file_dialog, show_error_dialog
+
+
+MERGE_THUMBNAIL_WIDTH = 200
+MERGE_THUMBNAIL_CACHE_MAX = 48
 
 
 class PagePreviewDialog(Adw.Window):
@@ -371,6 +378,7 @@ class SourcePageCard(Gtk.Box):
         self.page_width = page_width
         self.page_height = page_height
         self.pixbuf = None
+        self.texture = None
 
         self.add_css_class("card")
         self.set_margin_start(4)
@@ -441,8 +449,11 @@ class SourcePageCard(Gtk.Box):
             return Gdk.ContentProvider.new_for_value(val)
 
         def on_drag_begin(source, _drag):
-            if hasattr(self, "pixbuf") and self.pixbuf:
+            tex = getattr(self, "texture", None)
+            if tex is None and getattr(self, "pixbuf", None) is not None:
                 tex = Gdk.Texture.new_for_pixbuf(self.pixbuf)
+                self.texture = tex
+            if tex is not None:
                 Gtk.DragSource.set_icon(source, tex, 0, 0)
 
         drag_source.connect("prepare", on_prepare)
@@ -452,8 +463,11 @@ class SourcePageCard(Gtk.Box):
     def set_thumbnail(self, pixbuf):
         self.pixbuf = pixbuf
         if pixbuf:
-            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
-            self.picture.set_paintable(texture)
+            self.texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            self.picture.set_paintable(self.texture)
+        else:
+            self.texture = None
+            self.picture.set_paintable(None)
 
     def _on_add_clicked(self, _button):
         self._add_to_target()
@@ -475,6 +489,18 @@ class SourcePageCard(Gtk.Box):
             )
             preview_win.present()
 
+    def _to_target_entry(self) -> Dict[str, Any]:
+        return {
+            "source_role": self.panel.role,
+            "source_path": self.panel.file_path,
+            "source_doc": self.panel.doc,
+            "page_index": self.page_index,
+            "thumbnail_pixbuf": self.pixbuf,
+            "thumbnail_texture": self.texture,
+            "page_width": self.page_width,
+            "page_height": self.page_height,
+        }
+
     def _add_to_target(self):
         if self.panel and self.panel.dialog and self.panel.dialog.target_panel:
             self.panel.dialog.target_panel.add_page(
@@ -485,6 +511,7 @@ class SourcePageCard(Gtk.Box):
                 thumbnail_pixbuf=self.pixbuf,
                 page_width=self.page_width,
                 page_height=self.page_height,
+                thumbnail_texture=self.texture,
             )
 
 
@@ -499,6 +526,9 @@ class SourceDocumentPanel(Gtk.Box):
         self.page_count = 0
         self.page_cards = []
         self._idle_loader_id = 0
+        self._thumb_lru: collections.OrderedDict[int, bool] = collections.OrderedDict()
+        self._thumb_queue: collections.deque[int] = collections.deque()
+        self._thumb_queued_set: set[int] = set()
 
         self._build_ui()
         self._setup_drop_target()
@@ -590,6 +620,9 @@ class SourceDocumentPanel(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_vexpand(True)
+        v_adj = self.scroll.get_vadjustment()
+        if v_adj is not None:
+            v_adj.connect("value-changed", self._on_scroll_changed)
 
         self.ribbon_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.ribbon_box.set_margin_start(8)
@@ -655,14 +688,75 @@ class SourceDocumentPanel(Gtk.Box):
             show_error_dialog(self.dialog, str(e), _("err_merge_title"))
             return False
 
+    def _visible_card_range(self) -> tuple[int, int]:
+        if not self.page_cards:
+            return (0, -1)
+        v_adj = self.scroll.get_vadjustment() if hasattr(self, "scroll") else None
+        if v_adj is None or v_adj.get_page_size() <= 0 or v_adj.get_upper() <= 0:
+            return (0, min(self.page_count - 1, 15))
+        val = float(v_adj.get_value())
+        psize = float(v_adj.get_page_size())
+        upper = float(v_adj.get_upper())
+        avg_h = max(1.0, upper / max(1, self.page_count))
+        start_idx = max(0, int(val / avg_h) - 2)
+        end_idx = min(self.page_count - 1, int((val + psize) / avg_h) + 4)
+        return (start_idx, end_idx)
+
+    def _on_scroll_changed(self, _adj) -> None:
+        if self.doc is None or self.doc.is_closed or self.page_count <= 0:
+            return
+        v_start, v_end = self._visible_card_range()
+        needed = []
+        for idx in range(v_start, v_end + 1):
+            if 0 <= idx < len(self.page_cards) and self.page_cards[idx].texture is None and idx not in self._thumb_queued_set:
+                needed.append(idx)
+        if needed:
+            for idx in reversed(needed):
+                self._thumb_queue.appendleft(idx)
+                self._thumb_queued_set.add(idx)
+            if not self._idle_loader_id:
+                self._idle_loader_id = GLib.idle_add(self._load_next_queued_thumbnail)
+
     def _start_progressive_thumbnails(self):
         if self._idle_loader_id:
             GLib.source_remove(self._idle_loader_id)
             self._idle_loader_id = 0
+        self._thumb_lru.clear()
+        self._thumb_queue.clear()
+        self._thumb_queued_set.clear()
         if self.page_count > 0:
-            self._idle_loader_id = GLib.idle_add(self._load_next_thumbnail, 0)
+            v_start, v_end = self._visible_card_range()
+            initial = list(range(v_start, min(self.page_count, v_end + 1)))
+            if self.page_count <= MERGE_THUMBNAIL_CACHE_MAX:
+                for i in range(self.page_count):
+                    if i not in initial:
+                        initial.append(i)
+            for idx in initial:
+                self._thumb_queue.append(idx)
+                self._thumb_queued_set.add(idx)
+            self._idle_loader_id = GLib.idle_add(self._load_next_queued_thumbnail)
 
-    def _load_next_thumbnail(self, index: int):
+    def _load_next_queued_thumbnail(self):
+        if self.doc is None or self.doc.is_closed or not self._thumb_queue:
+            self._idle_loader_id = 0
+            return False
+
+        if not self.get_visible() or not self.dialog or not self.dialog.get_visible():
+            self._idle_loader_id = 0
+            return False
+
+        index = self._thumb_queue.popleft()
+        self._thumb_queued_set.discard(index)
+        if 0 <= index < len(self.page_cards):
+            self._load_next_thumbnail(index, schedule_sequential=False)
+
+        if self._thumb_queue and self.doc is not None and not self.doc.is_closed:
+            self._idle_loader_id = GLib.idle_add(self._load_next_queued_thumbnail)
+        else:
+            self._idle_loader_id = 0
+        return False
+
+    def _load_next_thumbnail(self, index: int, schedule_sequential: bool = True):
         if self.doc is None or self.doc.is_closed or index >= self.page_count:
             self._idle_loader_id = 0
             return False
@@ -672,17 +766,35 @@ class SourceDocumentPanel(Gtk.Box):
             return False
 
         try:
-            pixbuf = pdf_handler.generate_thumbnail(self.doc, index, target_width=450)
+            pixbuf = pdf_handler.generate_thumbnail(self.doc, index, target_width=MERGE_THUMBNAIL_WIDTH)
             if index < len(self.page_cards):
                 self.page_cards[index].set_thumbnail(pixbuf)
+                self._thumb_lru[index] = True
+                self._thumb_lru.move_to_end(index)
+                # Propagate newly loaded texture to any matching target cards created before thumbnail finished
+                if self.dialog and self.dialog.target_panel and self.page_cards[index].texture is not None:
+                    tex = self.page_cards[index].texture
+                    for entry in self.dialog.target_panel.pages:
+                        if entry.get("source_doc") is self.doc and entry.get("page_index") == index and entry.get("thumbnail_texture") is None:
+                            entry["thumbnail_pixbuf"] = pixbuf
+                            entry["thumbnail_texture"] = tex
+                v_start, v_end = self._visible_card_range()
+                while len(self._thumb_lru) > MERGE_THUMBNAIL_CACHE_MAX:
+                    evict_idx, _ = next(iter(self._thumb_lru.items()))
+                    if v_start <= evict_idx <= v_end:
+                        break
+                    self._thumb_lru.pop(evict_idx, None)
+                    if 0 <= evict_idx < len(self.page_cards):
+                        self.page_cards[evict_idx].set_thumbnail(None)
         except Exception:
             pass
 
-        next_idx = index + 1
-        if next_idx < self.page_count and self.doc is not None and not self.doc.is_closed:
-            self._idle_loader_id = GLib.idle_add(self._load_next_thumbnail, next_idx)
-        else:
-            self._idle_loader_id = 0
+        if schedule_sequential:
+            next_idx = index + 1
+            if next_idx < self.page_count and self.doc is not None and not self.doc.is_closed:
+                self._idle_loader_id = GLib.idle_add(self._load_next_thumbnail, next_idx)
+            else:
+                self._idle_loader_id = 0
         return False
 
     def clear(self):
@@ -705,6 +817,9 @@ class SourceDocumentPanel(Gtk.Box):
         self.file_path = None
         self.page_count = 0
         self.page_cards.clear()
+        self._thumb_lru.clear()
+        self._thumb_queue.clear()
+        self._thumb_queued_set.clear()
 
         child = self.ribbon_box.get_first_child()
         while child:
@@ -741,10 +856,9 @@ class SourceDocumentPanel(Gtk.Box):
         )
 
     def on_add_all_clicked(self, _button):
-        if self.doc is None or not self.dialog or not self.dialog.target_panel:
+        if self.doc is None or not self.dialog or not self.dialog.target_panel or not self.page_cards:
             return
-        for card in self.page_cards:
-            card._add_to_target()
+        self.dialog.target_panel.add_pages([card._to_target_entry() for card in self.page_cards])
 
 
 ZOOM_LEVELS = [0.7, 0.85, 1.0, 1.2, 1.4]
@@ -925,9 +1039,12 @@ class TargetPageCard(Gtk.Box):
         self.picture.set_halign(Gtk.Align.FILL)
         self.picture.set_size_request(60, 85)
 
+        texture = page_entry.get("thumbnail_texture")
         pixbuf = page_entry.get("thumbnail_pixbuf")
-        if pixbuf:
+        if texture is None and pixbuf:
             texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            page_entry["thumbnail_texture"] = texture
+        if texture:
             self.picture.set_paintable(texture)
 
         pic_box.append(self.picture)
@@ -952,9 +1069,13 @@ class TargetPageCard(Gtk.Box):
             return Gdk.ContentProvider.new_for_value(val)
 
         def on_drag_begin(source, _drag):
-            pixbuf = self.page_entry.get("thumbnail_pixbuf")
-            if pixbuf:
-                tex = Gdk.Texture.new_for_pixbuf(pixbuf)
+            tex = self.page_entry.get("thumbnail_texture")
+            if tex is None:
+                pb = self.page_entry.get("thumbnail_pixbuf")
+                if pb:
+                    tex = Gdk.Texture.new_for_pixbuf(pb)
+                    self.page_entry["thumbnail_texture"] = tex
+            if tex:
                 Gtk.DragSource.set_icon(source, tex, 0, 0)
 
         drag_source.connect("prepare", on_prepare)
@@ -1177,6 +1298,9 @@ class TargetDocumentPanel(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow()
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_vexpand(True)
+        v_adj = self.scroll.get_vadjustment()
+        if v_adj is not None:
+            v_adj.connect("value-changed", self._on_scroll_changed)
 
         scroll_drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
         scroll_drop.connect("drop", lambda _t, val, _x, _y: self.handle_drop(val, target_index=None))
@@ -1375,35 +1499,68 @@ class TargetDocumentPanel(Gtk.Box):
             )
             preview_win.present()
 
+    def add_pages(self, entries: List[Dict[str, Any]], insert_at: int | None = None):
+        """Insert a batch of page entries into the target ribbon with a single rebuild."""
+        if not entries:
+            return
+        pos = insert_at if insert_at is not None else self.insertion_index
+        if pos is None or pos >= len(self.pages):
+            self.pages.extend(entries)
+            target_idx = len(self.pages) - 1
+            if self.insertion_index is not None:
+                self.insertion_index = len(self.pages)
+        else:
+            for offset, entry in enumerate(entries):
+                self.pages.insert(pos + offset, entry)
+            target_idx = pos + len(entries) - 1
+            self.insertion_index = pos + len(entries)
+
+        self._rebuild_ribbon()
+        self.select_page(target_idx)
+
     def add_page(self, source_role: str, source_path: str, source_doc, page_index: int,
-                 thumbnail_pixbuf, page_width: float, page_height: float, insert_at: int | None = None):
+                 thumbnail_pixbuf, page_width: float, page_height: float, insert_at: int | None = None,
+                 thumbnail_texture=None):
         entry = {
             "source_role": source_role,
             "source_path": source_path,
             "source_doc": source_doc,
             "page_index": page_index,
             "thumbnail_pixbuf": thumbnail_pixbuf,
+            "thumbnail_texture": thumbnail_texture,
             "page_width": page_width,
             "page_height": page_height,
         }
+        self.add_pages([entry], insert_at=insert_at)
 
-        pos = insert_at if insert_at is not None else self.insertion_index
-        if pos is None or pos >= len(self.pages):
-            self.pages.append(entry)
-            target_idx = len(self.pages) - 1
-            if self.insertion_index is not None:
-                self.insertion_index = len(self.pages)
-        else:
-            self.pages.insert(pos, entry)
-            target_idx = pos
-            self.insertion_index = pos + 1
-
-        self._rebuild_ribbon()
-        self.select_page(target_idx)
+    def _close_orphaned_source_docs(self, candidate_docs: List[Any]) -> None:
+        if not candidate_docs:
+            return
+        active_panel_docs: set[int] = set()
+        if self.dialog:
+            for p_attr in ("panel_a", "panel_b"):
+                p = getattr(self.dialog, p_attr, None)
+                d = getattr(p, "doc", None) if p else None
+                if d is not None:
+                    active_panel_docs.add(id(d))
+        remaining_ids = {id(p.get("source_doc")) for p in self.pages if p.get("source_doc") is not None}
+        seen: set[int] = set()
+        for doc in candidate_docs:
+            if doc is None:
+                continue
+            did = id(doc)
+            if did in seen or did in active_panel_docs or did in remaining_ids:
+                continue
+            seen.add(did)
+            try:
+                if not getattr(doc, "is_closed", False):
+                    doc.close()
+            except Exception:
+                pass
 
     def remove_page(self, target_idx: int):
         if 0 <= target_idx < len(self.pages):
-            self.pages.pop(target_idx)
+            removed = self.pages.pop(target_idx)
             if self.selected_idx == target_idx:
                 self.selected_idx = None
             elif self.selected_idx is not None and self.selected_idx > target_idx:
@@ -1415,6 +1572,7 @@ class TargetDocumentPanel(Gtk.Box):
                 elif self.insertion_index > target_idx:
                     self.insertion_index -= 1
 
+            self._close_orphaned_source_docs([removed.get("source_doc")])
             self._rebuild_ribbon()
 
     def move_page(self, from_idx: int, to_idx: int):
@@ -1468,6 +1626,7 @@ class TargetDocumentPanel(Gtk.Box):
                         break
 
                 pixbuf = src_card.pixbuf if src_card else None
+                tex = src_card.texture if src_card else None
                 w = src_card.page_width if src_card else 0.0
                 h = src_card.page_height if src_card else 0.0
 
@@ -1484,7 +1643,8 @@ class TargetDocumentPanel(Gtk.Box):
                     thumbnail_pixbuf=pixbuf,
                     page_width=w,
                     page_height=h,
-                    insert_at=target_index
+                    insert_at=target_index,
+                    thumbnail_texture=tex,
                 )
                 return True
 
@@ -1502,9 +1662,11 @@ class TargetDocumentPanel(Gtk.Box):
             return False
 
     def clear(self):
+        prev_docs = [p.get("source_doc") for p in self.pages]
         self.pages.clear()
         self.selected_idx = None
         self.insertion_index = None
+        self._close_orphaned_source_docs(prev_docs)
         self._rebuild_ribbon()
 
     def _rebuild_ribbon(self):
@@ -1568,9 +1730,15 @@ class MergeDialog(Adw.Window):
         self.set_default_size(700, 520)
         self.set_size_request(480, 380)
         self.set_resizable(True)
+        self._destroyed = False
+        self._saving = False
 
         self._build_ui()
+        self.connect("destroy", self._on_destroy_cleanup)
         self._prepopulate_from_parent()
+
+    def _on_destroy_cleanup(self, *_args):
+        self._destroyed = True
 
     def _build_ui(self):
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1668,19 +1836,45 @@ class MergeDialog(Adw.Window):
                     return
                 if not path.lower().endswith(".pdf"):
                     path += ".pdf"
-                try:
-                    primary_doc = self.panel_a.doc if (self.panel_a and self.panel_a.doc) else None
-                    success = pdf_handler.export_merged_pdf(
-                        self.target_panel.pages,
-                        path,
-                        primary_metadata_doc=primary_doc
-                    )
-                    if success:
-                        if self.parent_window and hasattr(self.parent_window, "load_document"):
-                            self.parent_window.load_document(path)
-                        self.close()
-                except Exception:
-                    pass
+                self.save_btn.set_sensitive(False)
+                self.preview_merged_btn.set_sensitive(False)
+                self._saving = True
+                primary_doc = self.panel_a.doc if (self.panel_a and self.panel_a.doc) else None
+                pages_snapshot = [
+                    {
+                        "source_role": e.get("source_role"),
+                        "source_path": e.get("source_path"),
+                        "source_doc": e.get("source_doc"),
+                        "page_index": e.get("page_index", 0),
+                    }
+                    for e in self.target_panel.pages
+                ]
+
+                def _export_worker():
+                    success = False
+                    try:
+                        success = pdf_handler.export_merged_pdf(
+                            pages_snapshot,
+                            path,
+                            primary_metadata_doc=primary_doc,
+                        )
+                    except Exception:
+                        success = False
+
+                    def _finish():
+                        if self._destroyed:
+                            return GLib.SOURCE_REMOVE
+                        self._saving = False
+                        self._on_target_pages_changed()
+                        if success:
+                            if self.parent_window and hasattr(self.parent_window, "load_document"):
+                                self.parent_window.load_document(path)
+                            self.close()
+                        return GLib.SOURCE_REMOVE
+
+                    GLib.idle_add(_finish)
+
+                threading.Thread(target=_export_worker, daemon=True, name="merge-export-worker").start()
 
         show_save_file_dialog(
             parent_window=self,

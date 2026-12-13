@@ -8,8 +8,9 @@ import html
 import math
 import os
 import sys
+import threading
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 try:
     import pymupdf as fitz
@@ -226,14 +227,19 @@ def cluster_diff_mask(
     return [(b[1], b[2], b[3], b[4]) for b in boxes[:max_boxes]]
 
 
+class _CompareCancelled(Exception):
+    """Internal signal raised when a background comparison or export is cancelled."""
+
+
 def compute_visual_diff(
     img_a: Optional[np.ndarray],
     img_b: Optional[np.ndarray],
     *,
     page_index: int = 0,
     threshold: int = 24,
+    build_overlay: bool = True,
 ) -> PageVisualDiff:
-    """Compute NumPy pixel difference heatmap, overlay image, and clustered diff bounding boxes."""
+    """Compute NumPy pixel difference heatmap, optional overlay image, and clustered diff bounding boxes."""
     if img_a is None and img_b is not None:
         status = "inserted"
     elif img_a is not None and img_b is None:
@@ -246,20 +252,22 @@ def compute_visual_diff(
     diff_mask = delta >= int(max(1, threshold))
     ratio = float(np.mean(diff_mask)) if diff_mask.size > 0 else 0.0
 
-    # Build faded neutral background + vivid red (removed) / green (added) / amber (color-changed) overlay
-    lum_a = (0.299 * a_al[..., 0] + 0.587 * a_al[..., 1] + 0.114 * a_al[..., 2]).astype(np.float32)
-    lum_b = (0.299 * b_al[..., 0] + 0.587 * b_al[..., 1] + 0.114 * b_al[..., 2]).astype(np.float32)
-    base_lum = lum_b if img_b is not None else lum_a
-    faded = np.clip(255.0 - (255.0 - base_lum) * 0.25, 0.0, 255.0).astype(np.uint8)
-    overlay = np.stack([faded, faded, faded], axis=2)
+    overlay: Optional[np.ndarray] = None
+    if build_overlay:
+        # Build faded neutral background + vivid red (removed) / green (added) / amber (color-changed) overlay
+        lum_a = (0.299 * a_al[..., 0] + 0.587 * a_al[..., 1] + 0.114 * a_al[..., 2]).astype(np.float32)
+        lum_b = (0.299 * b_al[..., 0] + 0.587 * b_al[..., 1] + 0.114 * b_al[..., 2]).astype(np.float32)
+        base_lum = lum_b if img_b is not None else lum_a
+        faded = np.clip(255.0 - (255.0 - base_lum) * 0.25, 0.0, 255.0).astype(np.uint8)
+        overlay = np.stack([faded, faded, faded], axis=2)
 
-    removed_mask = diff_mask & ((lum_a + 10.0) < lum_b)
-    added_mask = diff_mask & ((lum_b + 10.0) < lum_a)
-    other_mask = diff_mask & (~removed_mask) & (~added_mask)
+        removed_mask = diff_mask & ((lum_a + 10.0) < lum_b)
+        added_mask = diff_mask & ((lum_b + 10.0) < lum_a)
+        other_mask = diff_mask & (~removed_mask) & (~added_mask)
 
-    overlay[removed_mask] = (220, 42, 42)
-    overlay[added_mask] = (32, 165, 68)
-    overlay[other_mask] = (225, 130, 20)
+        overlay[removed_mask] = (220, 42, 42)
+        overlay[added_mask] = (32, 165, 68)
+        overlay[other_mask] = (225, 130, 20)
 
     boxes = cluster_diff_mask(diff_mask)
     if status == "unchanged" and (ratio > 0.0002 or len(boxes) > 0):
@@ -367,6 +375,8 @@ def compare_documents(
     doc_b_name: str = "Document B",
     dpi: float = 72.0,
     threshold: int = 24,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> DocumentComparisonReport:
     """Compare two PyMuPDF documents across all page slots (visual pixel diff + word-level text diff)."""
     count_a = len(doc_a) if (doc_a is not None and not getattr(doc_a, "is_closed", False)) else 0
@@ -379,9 +389,11 @@ def compare_documents(
     total_removed = 0
 
     for p_idx in range(total_slots):
+        if cancel_check is not None and cancel_check():
+            raise _CompareCancelled()
         img_a = render_page_rgb(doc_a, p_idx, dpi=dpi) if p_idx < count_a else None
         img_b = render_page_rgb(doc_b, p_idx, dpi=dpi) if p_idx < count_b else None
-        vdiff = compute_visual_diff(img_a, img_b, page_index=p_idx, threshold=threshold)
+        vdiff = compute_visual_diff(img_a, img_b, page_index=p_idx, threshold=threshold, build_overlay=False)
         tdiffs, w_add, w_rem = compute_page_text_diff(doc_a, doc_b, p_idx)
 
         status = vdiff.status
@@ -404,6 +416,13 @@ def compare_documents(
                 diff_boxes_norm=list(vdiff.diff_boxes_norm),
             )
         )
+        if (p_idx + 1) % 16 == 0:
+            pdf_handler.shrink_mupdf_store(100)
+        if progress_cb is not None:
+            try:
+                progress_cb(p_idx + 1, total_slots)
+            except Exception:
+                pass
 
     return DocumentComparisonReport(
         doc_a_name=str(doc_a_name or "Document A"),
@@ -452,6 +471,8 @@ def export_comparison_report_pdf(
     output_path: str,
     *,
     dpi: float = 110.0,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[bool, str]:
     """Export a standalone annotated PDF report summarizing visual & text differences."""
     if report is None:
@@ -509,7 +530,10 @@ def export_comparison_report_pdf(
             changed_pages = [report.pages[0]]
 
         pw, ph = 841.89, 595.28
-        for ps in changed_pages:
+        total_export_pages = len(changed_pages)
+        for idx, ps in enumerate(changed_pages):
+            if cancel_check is not None and cancel_check():
+                return False, "Cancelled"
             p = out_doc.new_page(width=pw, height=ph)
             hdr = (
                 f"Page {ps.page_index + 1} — {ps.status.upper()}  "
@@ -565,6 +589,13 @@ def export_comparison_report_pdf(
                         snippet = snippet[:127] + "..."
                     p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **font_arg)
                     ty += 13.0
+            if (idx + 1) % 16 == 0:
+                pdf_handler.shrink_mupdf_store(100)
+            if progress_cb is not None:
+                try:
+                    progress_cb(idx + 1, total_export_pages)
+                except Exception:
+                    pass
 
         parent_dir = os.path.dirname(os.path.abspath(output_path))
         if parent_dir:
@@ -617,15 +648,27 @@ class PdfCompareDialog(Adw.Window):
         self._buf_overlay: Optional[np.ndarray] = None
         self._focused_diff_item: Optional[TextDiffItem] = None
 
+        self._op_gen: int = 0
+        self._cancel_event = threading.Event()
+        self._cleaned_up: bool = False
+        self._diff_list_batch_size: int = 200
+        self._diff_list_shown_limit: int = 200
+        self._flattened_diff_rows: List[Tuple[int, Optional[TextDiffItem], Optional[PageComparisonSummary]]] = []
+
         self._collect_open_tab_candidates()
         self._build_ui()
         self.connect("close-request", self._on_close_request)
         self.connect("destroy", self._on_destroy_cleanup)
 
-        # Auto-select another open tab if one exists
+        # Auto-select another open tab if one exists (sync for small docs, async for larger ones)
         if self._tab_candidates:
             name_b, doc_b = self._tab_candidates[0]
-            self.compare_with_document(doc_b, name_b, owned=False)
+            len_a = len(self.doc_a) if (self.doc_a is not None and not getattr(self.doc_a, "is_closed", False)) else 0
+            len_b = len(doc_b) if (doc_b is not None and not getattr(doc_b, "is_closed", False)) else 0
+            if max(len_a, len_b) <= 20:
+                self.compare_with_document(doc_b, name_b, owned=False)
+            else:
+                self.compare_with_document_async(doc_b, name_b, owned=False)
 
     def _collect_open_tab_candidates(self) -> None:
         self._tab_candidates = []
@@ -655,8 +698,17 @@ class PdfCompareDialog(Adw.Window):
         self._cleanup()
         super().destroy()
 
+    def _cancel_active_operation(self) -> None:
+        self._op_gen += 1
+        self._cancel_event.set()
+        if hasattr(self, "progress_box") and self.progress_box is not None:
+            self.progress_box.set_visible(False)
+
     def _cleanup(self) -> None:
         """Release owned comparison document and heavy NumPy/Cairo diff buffers."""
+        self._cleaned_up = True
+        self._op_gen += 1
+        self._cancel_event.set()
         self._release_owned_doc_b()
         self.doc_b = None
         self._current_vdiff = None
@@ -667,6 +719,7 @@ class PdfCompareDialog(Adw.Window):
         self._surf_overlay = None
         self._buf_overlay = None
         self._focused_diff_item = None
+        self._flattened_diff_rows = []
         self.report = None
         self._tab_candidates = []
 
@@ -760,6 +813,21 @@ class PdfCompareDialog(Adw.Window):
         nav_bar.append(self.next_diff_btn)
 
         root.append(nav_bar)
+
+        self.progress_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.progress_box.set_margin_start(12)
+        self.progress_box.set_margin_end(12)
+        self.progress_box.set_margin_bottom(6)
+        self.progress_bar = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER)
+        self.progress_bar.set_show_text(True)
+        self.progress_box.append(self.progress_bar)
+        self.cancel_op_btn = Gtk.Button(label=_("btn_cancel"))
+        self.cancel_op_btn.add_css_class("flat")
+        self.cancel_op_btn.connect("clicked", lambda _b: self._cancel_active_operation())
+        self.progress_box.append(self.cancel_op_btn)
+        self.progress_box.set_visible(False)
+        root.append(self.progress_box)
+
         root.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
         # Main Split Pane: Visual Preview (left) + Text Diff List (right)
@@ -867,7 +935,7 @@ class PdfCompareDialog(Adw.Window):
         idx = int(dropdown.get_selected())
         if 0 <= idx < len(self._tab_candidates):
             name_b, doc_b = self._tab_candidates[idx]
-            self.compare_with_document(doc_b, name_b, owned=False)
+            self.compare_with_document_async(doc_b, name_b, owned=False)
 
     def _on_view_mode_changed(self, dropdown, _pspec) -> None:
         mode = "overlay" if int(dropdown.get_selected()) == 1 else "side_by_side"
@@ -898,7 +966,7 @@ class PdfCompareDialog(Adw.Window):
             if response == Gtk.ResponseType.ACCEPT:
                 gfile = chooser.get_file()
                 if gfile is not None and gfile.get_path():
-                    self.compare_with_file(gfile.get_path())
+                    self.compare_with_file_async(gfile.get_path())
             chooser.destroy()
             self._active_chooser = None
 
@@ -929,7 +997,7 @@ class PdfCompareDialog(Adw.Window):
                     out_path = gfile.get_path()
                     if not out_path.lower().endswith(".pdf"):
                         out_path += ".pdf"
-                    self.export_report(out_path)
+                    self.export_report_async(out_path)
             chooser.destroy()
             self._active_chooser = None
 
@@ -970,9 +1038,239 @@ class PdfCompareDialog(Adw.Window):
         self._populate_diff_list()
 
         # Start on first changed page if any, else page 0
+        self._diff_list_shown_limit = self._diff_list_batch_size
         first_changed = next((ps.page_index for ps in self.report.pages if ps.status != "unchanged"), 0)
         self.go_to_page(first_changed)
         return True
+
+    def _begin_progress(self, text: str) -> Tuple[int, threading.Event]:
+        self._op_gen += 1
+        self._cancel_event = threading.Event()
+        gen = self._op_gen
+        ev = self._cancel_event
+        self.progress_bar.set_fraction(0.0)
+        self.progress_bar.set_text(text)
+        self.progress_box.set_visible(True)
+        self.export_btn.set_sensitive(False)
+        return gen, ev
+
+    def _update_progress_safe(self, gen: int, done: int, total: int, prefix: str = "") -> None:
+        frac = min(1.0, max(0.0, float(done) / float(max(1, total))))
+
+        def _ui():
+            if self._cleaned_up or self._op_gen != gen:
+                return GLib.SOURCE_REMOVE
+            self.progress_bar.set_fraction(frac)
+            if prefix:
+                self.progress_bar.set_text(f"{prefix} ({done}/{total})")
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(_ui)
+
+    def compare_with_file_async(self, pdf_path: str, on_done: Optional[Callable[[bool], None]] = None) -> None:
+        """Open a PDF file off the main thread and run comparison asynchronously with progress."""
+        if not pdf_path or not os.path.isfile(pdf_path):
+            self._notify(_("compare_open_error"))
+            if on_done:
+                on_done(False)
+            return
+
+        gen, ev = self._begin_progress(_("compare_working"))
+        doc_a_ref = self.doc_a
+
+        def _worker():
+            doc_b = None
+            report = None
+            err_msg = None
+            try:
+                doc_b = fitz.open(pdf_path)
+                if ev.is_set() or self._cleaned_up or self._op_gen != gen:
+                    doc_b.close()
+                    return
+                wa, needs_lock_a = pdf_handler.acquire_worker_doc(doc_a_ref)
+                if wa is None:
+                    wa, needs_lock_a = doc_a_ref, True
+                lock_a = pdf_handler.get_doc_lock(doc_a_ref) if needs_lock_a else None
+
+                def _is_cancelled() -> bool:
+                    return ev.is_set() or self._cleaned_up or self._op_gen != gen
+
+                def _prog(done: int, total: int) -> None:
+                    self._update_progress_safe(gen, done, total, _("compare_working"))
+
+                if lock_a is not None:
+                    with lock_a:
+                        report = compare_documents(
+                            wa,
+                            doc_b,
+                            doc_a_name=self.doc_a_name,
+                            doc_b_name=os.path.basename(pdf_path),
+                            progress_cb=_prog,
+                            cancel_check=_is_cancelled,
+                        )
+                else:
+                    report = compare_documents(
+                        wa,
+                        doc_b,
+                        doc_a_name=self.doc_a_name,
+                        doc_b_name=os.path.basename(pdf_path),
+                        progress_cb=_prog,
+                        cancel_check=_is_cancelled,
+                    )
+            except _CompareCancelled:
+                if doc_b is not None:
+                    try:
+                        doc_b.close()
+                    except Exception:
+                        pass
+                doc_b = None
+            except Exception as exc:
+                err_msg = str(exc) or _("compare_open_error")
+                if doc_b is not None:
+                    try:
+                        doc_b.close()
+                    except Exception:
+                        pass
+                doc_b = None
+
+            def _finish():
+                if self._cleaned_up or self._op_gen != gen:
+                    if doc_b is not None and not getattr(doc_b, "is_closed", False):
+                        try:
+                            doc_b.close()
+                        except Exception:
+                            pass
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self.progress_box.set_visible(False)
+                if report is None or doc_b is None:
+                    self.export_btn.set_sensitive(self.report is not None)
+                    if err_msg:
+                        self._notify(err_msg)
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self._release_owned_doc_b()
+                self.doc_b = doc_b
+                self.doc_b_name = os.path.basename(pdf_path)
+                self._owned_doc_b = True
+                self.pane_b_label.set_text(f"B: {self.doc_b_name}")
+                self.report = report
+                self._focused_diff_item = None
+                self._diff_list_shown_limit = self._diff_list_batch_size
+                self.export_btn.set_sensitive(True)
+                self._update_summary_bar()
+                self._populate_diff_list()
+                first_changed = next((ps.page_index for ps in report.pages if ps.status != "unchanged"), 0)
+                self.go_to_page(first_changed)
+                if on_done:
+                    on_done(True)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True, name="pdf-compare-file-worker").start()
+
+    def compare_with_document_async(
+        self,
+        doc_b,
+        doc_b_name: str,
+        owned: bool = False,
+        on_done: Optional[Callable[[bool], None]] = None,
+    ) -> None:
+        """Compare Document A and `doc_b` on a cancellable background thread with progress bar."""
+        if doc_b is None or getattr(doc_b, "is_closed", False):
+            if on_done:
+                on_done(False)
+            return
+        self._release_owned_doc_b()
+        self.doc_b = doc_b
+        self.doc_b_name = str(doc_b_name or "Document B")
+        self._owned_doc_b = bool(owned)
+        self.pane_b_label.set_text(f"B: {self.doc_b_name}")
+
+        gen, ev = self._begin_progress(_("compare_working"))
+        doc_a_ref = self.doc_a
+
+        def _worker():
+            report = None
+            err_msg = None
+            try:
+                wa, needs_lock_a = pdf_handler.acquire_worker_doc(doc_a_ref)
+                if wa is None:
+                    wa, needs_lock_a = doc_a_ref, True
+                wb, needs_lock_b = pdf_handler.acquire_worker_doc(doc_b)
+                if wb is None:
+                    wb, needs_lock_b = doc_b, True
+
+                lock_a = pdf_handler.get_doc_lock(doc_a_ref) if needs_lock_a else None
+                lock_b = pdf_handler.get_doc_lock(doc_b) if (needs_lock_b and doc_b is not doc_a_ref) else None
+
+                def _is_cancelled() -> bool:
+                    return ev.is_set() or self._cleaned_up or self._op_gen != gen
+
+                def _prog(done: int, total: int) -> None:
+                    self._update_progress_safe(gen, done, total, _("compare_working"))
+
+                if lock_a is not None and lock_b is not None:
+                    first_l, second_l = (lock_a, lock_b) if id(lock_a) <= id(lock_b) else (lock_b, lock_a)
+                    with first_l:
+                        with second_l:
+                            report = compare_documents(
+                                wa, wb, doc_a_name=self.doc_a_name, doc_b_name=self.doc_b_name,
+                                progress_cb=_prog, cancel_check=_is_cancelled,
+                            )
+                elif lock_a is not None:
+                    with lock_a:
+                        report = compare_documents(
+                            wa, wb, doc_a_name=self.doc_a_name, doc_b_name=self.doc_b_name,
+                            progress_cb=_prog, cancel_check=_is_cancelled,
+                        )
+                elif lock_b is not None:
+                    with lock_b:
+                        report = compare_documents(
+                            wa, wb, doc_a_name=self.doc_a_name, doc_b_name=self.doc_b_name,
+                            progress_cb=_prog, cancel_check=_is_cancelled,
+                        )
+                else:
+                    report = compare_documents(
+                        wa, wb, doc_a_name=self.doc_a_name, doc_b_name=self.doc_b_name,
+                        progress_cb=_prog, cancel_check=_is_cancelled,
+                    )
+            except _CompareCancelled:
+                report = None
+            except Exception as exc:
+                err_msg = str(exc) or _("compare_open_error")
+
+            def _finish():
+                if self._cleaned_up or self._op_gen != gen:
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self.progress_box.set_visible(False)
+                if report is None:
+                    self.export_btn.set_sensitive(self.report is not None)
+                    if err_msg:
+                        self._notify(err_msg)
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self.report = report
+                self._focused_diff_item = None
+                self._diff_list_shown_limit = self._diff_list_batch_size
+                self.export_btn.set_sensitive(True)
+                self._update_summary_bar()
+                self._populate_diff_list()
+                first_changed = next((ps.page_index for ps in report.pages if ps.status != "unchanged"), 0)
+                self.go_to_page(first_changed)
+                if on_done:
+                    on_done(True)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True, name="pdf-compare-doc-worker").start()
 
     def _update_summary_bar(self) -> None:
         if self.report is None:
@@ -994,7 +1292,7 @@ class PdfCompareDialog(Adw.Window):
             )
         self.next_diff_btn.set_sensitive(r.pages_changed > 0)
 
-    def _populate_diff_list(self) -> None:
+    def _populate_diff_list(self, limit: Optional[int] = None) -> None:
         child = self.diff_list.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -1002,47 +1300,68 @@ class PdfCompareDialog(Adw.Window):
             child = nxt
 
         if self.report is None:
+            self._flattened_diff_rows = []
             return
 
-        total_rows = 0
+        if limit is None:
+            limit = max(1, int(getattr(self, "_diff_list_shown_limit", self._diff_list_batch_size)))
+        else:
+            self._diff_list_shown_limit = int(limit)
+
+        flat_items: List[Tuple[int, Optional[TextDiffItem], Optional[PageComparisonSummary]]] = []
         for ps in self.report.pages:
             if not ps.text_diffs and ps.status != "unchanged":
-                row = Adw.ActionRow()
-                row.set_title(_escape_markup(_("compare_page_visual_only").format(ps.page_index + 1, ps.status)))
-                row.set_subtitle(_escape_markup(f"{ps.diff_pixel_ratio * 100.0:.2f}%"))
-                row.set_activatable(True)
-                row._diff_page_index = ps.page_index
-                row._diff_item = None
-                self.diff_list.append(row)
-                total_rows += 1
-                continue
+                flat_items.append((ps.page_index, None, ps))
+            else:
+                for item in ps.text_diffs:
+                    flat_items.append((ps.page_index, item, ps))
+        self._flattened_diff_rows = flat_items
 
-            for item in ps.text_diffs:
-                row = Adw.ActionRow()
-                if item.kind == "added":
-                    title = f"P.{ps.page_index + 1}  + {item.new_text[:64]}"
-                    sub = _("compare_kind_added")
-                elif item.kind == "removed":
-                    title = f"P.{ps.page_index + 1}  - {item.old_text[:64]}"
-                    sub = _("compare_kind_removed")
-                else:
-                    title = f"P.{ps.page_index + 1}  ~ {item.old_text[:30]} -> {item.new_text[:30]}"
-                    sub = _("compare_kind_replaced")
-                row.set_title(_escape_markup(title))
-                row.set_subtitle(_escape_markup(sub))
-                row.set_activatable(True)
-                row._diff_page_index = ps.page_index
-                row._diff_item = item
-                self.diff_list.append(row)
-                total_rows += 1
-
+        total_rows = len(flat_items)
         if total_rows == 0:
             empty_row = Adw.ActionRow()
             empty_row.set_title(_escape_markup(_("compare_no_diffs")))
             self.diff_list.append(empty_row)
+            return
+
+        shown_slice = flat_items[:limit]
+        for p_idx, item, ps in shown_slice:
+            row = Adw.ActionRow()
+            if item is None and ps is not None:
+                row.set_title(_escape_markup(_("compare_page_visual_only").format(p_idx + 1, ps.status)))
+                row.set_subtitle(_escape_markup(f"{ps.diff_pixel_ratio * 100.0:.2f}%"))
+            else:
+                if item.kind == "added":
+                    title = f"P.{p_idx + 1}  + {item.new_text[:64]}"
+                    sub = _("compare_kind_added")
+                elif item.kind == "removed":
+                    title = f"P.{p_idx + 1}  - {item.old_text[:64]}"
+                    sub = _("compare_kind_removed")
+                else:
+                    title = f"P.{p_idx + 1}  ~ {item.old_text[:30]} -> {item.new_text[:30]}"
+                    sub = _("compare_kind_replaced")
+                row.set_title(_escape_markup(title))
+                row.set_subtitle(_escape_markup(sub))
+            row.set_activatable(True)
+            row._diff_page_index = p_idx
+            row._diff_item = item
+            self.diff_list.append(row)
+
+        remaining = total_rows - len(shown_slice)
+        if remaining > 0:
+            more_row = Adw.ActionRow()
+            more_row.set_title(_escape_markup(f"Load more… ({remaining} remaining)"))
+            more_row.set_activatable(True)
+            more_row._is_load_more = True
+            self.diff_list.append(more_row)
 
     def _on_diff_row_activated(self, _listbox, row) -> None:
-        if row is None or not hasattr(row, "_diff_page_index"):
+        if row is None:
+            return
+        if getattr(row, "_is_load_more", False):
+            self._populate_diff_list(self._diff_list_shown_limit + self._diff_list_batch_size)
+            return
+        if not hasattr(row, "_diff_page_index"):
             return
         self.select_text_diff(getattr(row, "_diff_item", None), page_index=int(row._diff_page_index))
 
@@ -1201,3 +1520,78 @@ class PdfCompareDialog(Adw.Window):
             return True
         self._notify(err or _("compare_open_error"))
         return False
+
+    def export_report_async(self, output_path: str, on_done: Optional[Callable[[bool], None]] = None) -> None:
+        """Export comparison report PDF asynchronously on a worker thread with progress."""
+        if self.report is None:
+            if on_done:
+                on_done(False)
+            return
+
+        gen, ev = self._begin_progress(_("compare_working"))
+        doc_a_ref = self.doc_a
+        doc_b_ref = self.doc_b
+        report_ref = self.report
+
+        def _worker():
+            ok = False
+            err = ""
+            try:
+                wa, needs_lock_a = pdf_handler.acquire_worker_doc(doc_a_ref)
+                if wa is None:
+                    wa, needs_lock_a = doc_a_ref, True
+                wb, needs_lock_b = pdf_handler.acquire_worker_doc(doc_b_ref)
+                if wb is None:
+                    wb, needs_lock_b = doc_b_ref, True
+
+                lock_a = pdf_handler.get_doc_lock(doc_a_ref) if needs_lock_a else None
+                lock_b = pdf_handler.get_doc_lock(doc_b_ref) if (needs_lock_b and doc_b_ref is not doc_a_ref) else None
+
+                def _is_cancelled() -> bool:
+                    return ev.is_set() or self._cleaned_up or self._op_gen != gen
+
+                def _prog(done: int, total: int) -> None:
+                    self._update_progress_safe(gen, done, total, _("compare_working"))
+
+                if lock_a is not None and lock_b is not None:
+                    first_l, second_l = (lock_a, lock_b) if id(lock_a) <= id(lock_b) else (lock_b, lock_a)
+                    with first_l:
+                        with second_l:
+                            ok, err = export_comparison_report_pdf(
+                                wa, wb, report_ref, output_path, progress_cb=_prog, cancel_check=_is_cancelled
+                            )
+                elif lock_a is not None:
+                    with lock_a:
+                        ok, err = export_comparison_report_pdf(
+                            wa, wb, report_ref, output_path, progress_cb=_prog, cancel_check=_is_cancelled
+                        )
+                elif lock_b is not None:
+                    with lock_b:
+                        ok, err = export_comparison_report_pdf(
+                            wa, wb, report_ref, output_path, progress_cb=_prog, cancel_check=_is_cancelled
+                        )
+                else:
+                    ok, err = export_comparison_report_pdf(
+                        wa, wb, report_ref, output_path, progress_cb=_prog, cancel_check=_is_cancelled
+                    )
+            except Exception as exc:
+                ok, err = False, str(exc)
+
+            def _finish():
+                if self._cleaned_up or self._op_gen != gen:
+                    if on_done:
+                        on_done(False)
+                    return GLib.SOURCE_REMOVE
+                self.progress_box.set_visible(False)
+                self.export_btn.set_sensitive(self.report is not None)
+                if ok:
+                    self._notify(_("compare_export_success"))
+                elif err != "Cancelled":
+                    self._notify(err or _("compare_open_error"))
+                if on_done:
+                    on_done(bool(ok))
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True, name="pdf-compare-export-worker").start()

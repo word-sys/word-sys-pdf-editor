@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import gi
 
@@ -118,9 +118,24 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         self._active_chooser = None
         self.font_families: List[str] = pdf_handler.get_available_system_font_families()
         self._default_font_index: int = self._resolve_default_font_index()
+        self._destroyed = False
+        self._batch_gen = 0
+        self._batch_chunk_size = 16
+
+        self.connect("close-request", self._on_dialog_close)
+        self.connect("destroy", self._on_dialog_destroy)
 
         self._build_watermark_page()
         self._build_header_footer_page()
+
+    def _on_dialog_close(self, *_args) -> bool:
+        self._destroyed = True
+        self._batch_gen += 1
+        return False
+
+    def _on_dialog_destroy(self, *_args) -> None:
+        self._destroyed = True
+        self._batch_gen += 1
 
     def _resolve_default_font_index(self) -> int:
         if not self.font_families:
@@ -199,6 +214,123 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             except Exception:
                 pass
 
+    def _set_batch_busy(self, busy: bool, fraction: float = 0.0) -> None:
+        for btn_name in ("wm_apply_btn", "hf_apply_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.set_sensitive(not busy)
+        for bar_name in ("wm_progress_bar", "hf_progress_bar"):
+            bar = getattr(self, bar_name, None)
+            if bar is not None:
+                bar.set_visible(busy)
+                if busy:
+                    bar.set_fraction(max(0.0, min(1.0, float(fraction))))
+
+    def _run_undoable_command_chunked(
+        self,
+        cmd: BatchStampOverlayCommand,
+        success_msg_tpl: str,
+        empty_err_msg: str,
+    ) -> None:
+        """Apply a `BatchStampOverlayCommand` in GLib idle chunks so the UI stays responsive."""
+        total = len(cmd.page_indices)
+        if total <= 24:
+            ok = self._run_undoable_command(cmd)
+            if ok:
+                self._notify(success_msg_tpl.format(cmd.affected_count))
+            else:
+                self._notify(cmd.last_error or empty_err_msg)
+            return
+
+        doc = cmd._get_doc()
+        if doc is None or getattr(doc, "is_closed", False):
+            self._notify(empty_err_msg)
+            return
+
+        self._batch_gen += 1
+        gen = self._batch_gen
+        chunk_size = max(1, int(self._batch_chunk_size))
+        state: Dict[str, Any] = {"offset": 0, "total_count": 0}
+        self._set_batch_busy(True, 0.0)
+
+        def _process_next_chunk() -> bool:
+            if self._destroyed or gen != self._batch_gen:
+                return False
+            if getattr(doc, "is_closed", False):
+                self._set_batch_busy(False)
+                return False
+
+            offset = state["offset"]
+            chunk_pages = cmd.page_indices[offset : offset + chunk_size]
+            if not chunk_pages:
+                cmd.affected_count = int(state["total_count"])
+                cmd._refresh_after_stamp(doc_modified=True)
+                undo_mgr = getattr(self.editor_window, "undo_manager", None)
+                if undo_mgr is not None and hasattr(undo_mgr, "add_command"):
+                    undo_mgr.add_command(cmd)
+                self._set_batch_busy(False)
+                self._notify(success_msg_tpl.format(cmd.affected_count))
+                return False
+
+            if cmd.operation == "text_watermark":
+                ok, count, err = pdf_handler.apply_text_watermark(
+                    doc,
+                    chunk_pages,
+                    text=cmd.params.get("text", ""),
+                    font_size=float(cmd.params.get("font_size", 48.0)),
+                    color=tuple(cmd.params.get("color", (0.5, 0.5, 0.5))),
+                    opacity=float(cmd.params.get("opacity", 0.25)),
+                    angle=float(cmd.params.get("angle", 45.0)),
+                    tiled=bool(cmd.params.get("tiled", False)),
+                    overlay=bool(cmd.params.get("overlay", True)),
+                    font_family=str(cmd.params.get("font_family", "Helvetica")),
+                    bold=bool(cmd.params.get("bold", True)),
+                )
+            elif cmd.operation == "image_watermark":
+                ok, count, err = pdf_handler.apply_image_watermark(
+                    doc,
+                    chunk_pages,
+                    image_path=str(cmd.params.get("image_path", "")),
+                    scale=float(cmd.params.get("scale", 0.4)),
+                    opacity=float(cmd.params.get("opacity", 0.3)),
+                    angle=float(cmd.params.get("angle", 0.0)),
+                    overlay=bool(cmd.params.get("overlay", True)),
+                )
+            elif cmd.operation == "headers_footers":
+                base_bates = int(cmd.params.get("bates_start", 1))
+                ok, count, err = pdf_handler.apply_headers_footers(
+                    doc,
+                    chunk_pages,
+                    zones=dict(cmd.params.get("zones", {})),
+                    font_family=str(cmd.params.get("font_family", "Helvetica")),
+                    font_size=float(cmd.params.get("font_size", 10.0)),
+                    color=tuple(cmd.params.get("color", (0.2, 0.2, 0.2))),
+                    opacity=float(cmd.params.get("opacity", 1.0)),
+                    margin_top=float(cmd.params.get("margin_top", 28.0)),
+                    margin_bottom=float(cmd.params.get("margin_bottom", 28.0)),
+                    margin_side=float(cmd.params.get("margin_side", 36.0)),
+                    filename=str(cmd.params.get("filename", "")),
+                    date_str=cmd.params.get("date_str"),
+                    bates_prefix=str(cmd.params.get("bates_prefix", "EXHIBIT-")),
+                    bates_start=base_bates + offset,
+                    bates_digits=int(cmd.params.get("bates_digits", 4)),
+                )
+            else:
+                ok, count, err = False, 0, f"Unsupported batch overlay operation: {cmd.operation}"
+
+            if not ok:
+                cmd.cleanup()
+                self._set_batch_busy(False)
+                self._notify(err or empty_err_msg)
+                return False
+
+            state["total_count"] += int(count)
+            state["offset"] = offset + len(chunk_pages)
+            self._set_batch_busy(True, state["offset"] / max(1, total))
+            return True
+
+        GLib.idle_add(_process_next_chunk)
+
     def _run_undoable_command(self, cmd: BatchStampOverlayCommand) -> bool:
         ok = bool(cmd.execute())
         if not ok:
@@ -226,8 +358,14 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         self.wm_apply_btn = Gtk.Button(label=_("wm_btn_apply"))
         self.wm_apply_btn.add_css_class("suggested-action")
         self.wm_apply_btn.set_valign(Gtk.Align.CENTER)
-        self.wm_apply_btn.connect("clicked", lambda _b: self.apply_watermark())
+        self.wm_apply_btn.connect("clicked", lambda _b: self.apply_watermark_async())
         wm_group.set_header_suffix(self.wm_apply_btn)
+
+        self.wm_progress_bar = Gtk.ProgressBar()
+        self.wm_progress_bar.set_visible(False)
+        self.wm_progress_bar.set_margin_top(4)
+        self.wm_progress_bar.set_margin_bottom(4)
+        wm_group.add(self.wm_progress_bar)
 
         self._wm_types = ("text", "image")
         type_row = Adw.ActionRow()
@@ -417,12 +555,11 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         dlg.connect("response", _on_resp)
         dlg.show()
 
-    def apply_watermark(self) -> bool:
-        """Apply configured text or image watermark as an undoable `BatchStampOverlayCommand`."""
+    def _build_watermark_command(self) -> Optional[BatchStampOverlayCommand]:
         pages = self._resolve_scope_pages(self.wm_scope_dropdown, self.wm_custom_range_entry)
         if not pages:
             self._notify(_("wm_err_no_pages"))
-            return False
+            return None
 
         is_text = int(self.wm_type_dropdown.get_selected()) == 0
         opacity = float(self.wm_opacity_spin.get_value()) / 100.0
@@ -433,7 +570,7 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             text = self.wm_text_entry.get_text().strip()
             if not text:
                 self._notify(_("wm_err_empty_text"))
-                return False
+                return None
             rgba = self.wm_color_btn.get_rgba()
             font_fam = self.get_selected_font_family(self.wm_font_dropdown)
             params = {
@@ -447,31 +584,44 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
                 "overlay": overlay,
                 "bold": True,
             }
-            cmd = BatchStampOverlayCommand(
+            return BatchStampOverlayCommand(
                 self.editor_window,
                 operation="text_watermark",
                 page_indices=pages,
                 params=params,
                 description="Apply Text Watermark",
             )
-        else:
-            if not self._image_watermark_path or not os.path.isfile(self._image_watermark_path):
-                self._notify(_("wm_err_no_image"))
-                return False
-            params = {
-                "image_path": self._image_watermark_path,
-                "scale": float(self.wm_scale_spin.get_value()) / 100.0,
-                "opacity": opacity,
-                "angle": angle,
-                "overlay": overlay,
-            }
-            cmd = BatchStampOverlayCommand(
-                self.editor_window,
-                operation="image_watermark",
-                page_indices=pages,
-                params=params,
-                description="Apply Image Watermark",
-            )
+
+        if not self._image_watermark_path or not os.path.isfile(self._image_watermark_path):
+            self._notify(_("wm_err_no_image"))
+            return None
+        params = {
+            "image_path": self._image_watermark_path,
+            "scale": float(self.wm_scale_spin.get_value()) / 100.0,
+            "opacity": opacity,
+            "angle": angle,
+            "overlay": overlay,
+        }
+        return BatchStampOverlayCommand(
+            self.editor_window,
+            operation="image_watermark",
+            page_indices=pages,
+            params=params,
+            description="Apply Image Watermark",
+        )
+
+    def apply_watermark_async(self) -> None:
+        """Apply configured watermark via chunked GLib idle steps for responsive UI."""
+        cmd = self._build_watermark_command()
+        if cmd is None:
+            return
+        self._run_undoable_command_chunked(cmd, _("wm_applied_status"), _("wm_err_no_pages"))
+
+    def apply_watermark(self) -> bool:
+        """Apply configured text or image watermark as an undoable `BatchStampOverlayCommand`."""
+        cmd = self._build_watermark_command()
+        if cmd is None:
+            return False
 
         ok = self._run_undoable_command(cmd)
         if ok:
@@ -498,8 +648,14 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
         self.hf_apply_btn = Gtk.Button(label=_("hf_btn_apply"))
         self.hf_apply_btn.add_css_class("suggested-action")
         self.hf_apply_btn.set_valign(Gtk.Align.CENTER)
-        self.hf_apply_btn.connect("clicked", lambda _b: self.apply_headers_footers())
+        self.hf_apply_btn.connect("clicked", lambda _b: self.apply_headers_footers_async())
         zones_group.set_header_suffix(self.hf_apply_btn)
+
+        self.hf_progress_bar = Gtk.ProgressBar()
+        self.hf_progress_bar.set_visible(False)
+        self.hf_progress_bar.set_margin_top(4)
+        self.hf_progress_bar.set_margin_bottom(4)
+        zones_group.add(self.hf_progress_bar)
 
         # Quick Preset buttons row
         preset_row = Adw.ActionRow()
@@ -682,17 +838,16 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             self.zone_entries["top_right"].set_text("{date}")
             self.zone_entries["bottom_right"].set_text("{bates}")
 
-    def apply_headers_footers(self) -> bool:
-        """Apply configured 6-zone headers/footers/Bates numbering as an undoable `BatchStampOverlayCommand`."""
+    def _build_headers_footers_command(self) -> Optional[BatchStampOverlayCommand]:
         pages = self._resolve_scope_pages(self.hf_scope_dropdown, self.hf_custom_range_entry)
         if not pages:
             self._notify(_("wm_err_no_pages"))
-            return False
+            return None
 
         zones = {k: e.get_text().strip() for k, e in self.zone_entries.items() if e.get_text().strip()}
         if not zones:
             self._notify(_("hf_err_empty_zones"))
-            return False
+            return None
 
         rgba = self.hf_color_btn.get_rgba()
         font_fam = self.get_selected_font_family(self.hf_font_dropdown)
@@ -712,13 +867,26 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             "bates_start": int(self.bates_start_spin.get_value()),
             "bates_digits": int(self.bates_digits_spin.get_value()),
         }
-        cmd = BatchStampOverlayCommand(
+        return BatchStampOverlayCommand(
             self.editor_window,
             operation="headers_footers",
             page_indices=pages,
             params=params,
             description="Apply Headers, Footers & Bates Numbering",
         )
+
+    def apply_headers_footers_async(self) -> None:
+        """Apply configured headers/footers via chunked GLib idle steps for responsive UI."""
+        cmd = self._build_headers_footers_command()
+        if cmd is None:
+            return
+        self._run_undoable_command_chunked(cmd, _("hf_applied_status"), _("hf_err_empty_zones"))
+
+    def apply_headers_footers(self) -> bool:
+        """Apply configured 6-zone headers/footers/Bates numbering as an undoable `BatchStampOverlayCommand`."""
+        cmd = self._build_headers_footers_command()
+        if cmd is None:
+            return False
         ok = self._run_undoable_command(cmd)
         if ok:
             self._notify(_("hf_applied_status").format(cmd.affected_count))

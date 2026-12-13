@@ -8739,17 +8739,29 @@ def get_document_size_breakdown(doc, file_path: Optional[str] = None) -> Dict[st
         except Exception:
             pass
 
+def _resolve_xref_stream_length(doc, xref: int) -> int:
+    """Resolve stream `/Length` (inline int or indirect xref) without decoding full raw stream bytes."""
+    t_len, v_len = doc.xref_get_key(xref, "Length")
+    if t_len == "int":
+        return max(0, int(v_len))
+    if t_len == "xref" and v_len:
+        try:
+            len_xref = int(str(v_len).split()[0])
+            if len_xref > 0:
+                obj_txt = (doc.xref_object(len_xref, compressed=False) or "").strip()
+                if obj_txt.isdigit():
+                    return max(0, int(obj_txt))
+        except Exception:
+            pass
+    raw = doc.xref_stream_raw(xref)
+    return len(raw) if raw else 0
+
+
     for xref in range(1, xref_len):
         try:
             if not doc.xref_is_stream(xref):
                 continue
-            t_len, v_len = doc.xref_get_key(xref, "Length")
-            stream_len = 0
-            if t_len == "int":
-                stream_len = max(0, int(v_len))
-            else:
-                raw = doc.xref_stream_raw(xref)
-                stream_len = len(raw) if raw else 0
+            stream_len = _resolve_xref_stream_length(doc, xref)
             if stream_len <= 0:
                 continue
 
@@ -9007,12 +9019,7 @@ def inspect_pdf_xref(doc, xref: int) -> Dict[str, Any]:
         is_stream = bool(doc.xref_is_stream(idx))
         stream_size = 0
         if is_stream:
-            t_l, v_l = doc.xref_get_key(idx, "Length")
-            if t_l == "int":
-                stream_size = max(0, int(v_l))
-            else:
-                raw = doc.xref_stream_raw(idx)
-                stream_size = len(raw) if raw else 0
+            stream_size = _resolve_xref_stream_length(doc, idx)
         return {
             "xref": idx,
             "object_text": obj_text or "",
