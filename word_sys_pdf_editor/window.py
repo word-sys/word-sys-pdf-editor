@@ -39,7 +39,7 @@ from .models import (
     PdfPage, EditableText, BASE14_FALLBACK_MAP, EditableImage, EditableShape, EditableStroke,
     DocumentSession, PageObjectsCache, AcroFormField, ScaleCalibration, PRESET_SCALES, MeasurementObject,
     StickyNoteObject, PatchObject, RedactionMark, TocEntry, measure_text_width, snapshot_object_state,
-    simplify_stroke_points
+    simplify_stroke_points, decompose_font_name
 )
 from .ui_components import (
     PageThumbnailFactory, show_error_dialog, show_info_dialog, show_confirm_dialog,
@@ -5840,6 +5840,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'text_format_box'):
             self.text_format_box.set_visible(in_edit and not crop_active and not shape_controls_active and not stroke_controls_active and not form_builder_active and not calibrate_active and not measure_active and not stamp_active and not redact_active and self.selected_image is None)
             self.text_format_sep.set_visible(False)
+
+        if format_enabled_base and not self.font_scan_in_progress and not getattr(self, '_font_combo_populated', False):
+            self._ensure_font_combo_populated()
 
         self.font_combo.set_sensitive(format_enabled_base and not self.font_scan_in_progress)
         self.font_size_spin.set_sensitive(format_enabled_base)
@@ -17614,11 +17617,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             unrot_x, unrot_y = self._visual_to_unrotated_page_coords(page_x_unzoomed, page_y_unzoomed)
             baseline_y_unzoomed = unrot_y + (font_size * 0.9)
 
-            target_family_key = font_fam_display
+            target_family_key = font_fam_display[:-6].strip() if str(font_fam_display or "").endswith(" (PDF)") else font_fam_display
             target_base14 = 'helv'
             iter = self.font_combo.get_active_iter()
             if iter:
                 model_key = self.font_store[iter][1]
+                if model_key:
+                    target_family_key = model_key
                 normalized_for_base14 = re.sub(r'[^a-zA-Z0-9]', '', model_key).lower()
                 for name_key, base14_val in BASE14_FALLBACK_MAP.items():
                     if name_key in normalized_for_base14:
@@ -17634,7 +17639,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 is_new=True,
                 baseline=baseline_y_unzoomed
             )
-            new_text_obj.font_family_base = target_family_key
+            PdfEditorWindow._apply_font_family_metadata(new_text_obj, target_family_key, base14_override=target_base14)
             new_text_obj.font_family_original = _("font_user_added", target_family_key)
             new_text_obj.is_bold = is_bold
             new_text_obj.is_italic = is_italic
@@ -17703,6 +17708,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.queue_draw()
             self._update_ui_state()
             return
+
+    @staticmethod
+    def _apply_font_family_metadata(target, font_family_key: Optional[str], base14_override: Optional[str] = None) -> None:
+        """Synchronize font_family_base, is_serif, is_monospace, and pdf_fontname_base14 on a text object or dict."""
+        if not font_family_key:
+            return
+        props = decompose_font_name(font_family_key, 0)
+        is_serif = bool(props.get("is_serif", False))
+        is_monospace = bool(props.get("is_monospace", False))
+        base14_code = base14_override or props.get("base14_code", "helv")
+        if isinstance(target, dict):
+            target['font_family_base'] = font_family_key
+            target['is_serif'] = is_serif
+            target['is_monospace'] = is_monospace
+            target['pdf_fontname_base14'] = base14_code
+        else:
+            target.font_family_base = font_family_key
+            target.is_serif = is_serif
+            target.is_monospace = is_monospace
+            target.pdf_fontname_base14 = base14_code
 
     def on_text_format_changed(self, widget=None, *args):
         """Apply typography updates (font family, size, style, color, alignment) to selected text."""
@@ -17789,7 +17814,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if target_obj is not None and len(spans) > 1:
                     mid_index = 0 if start_char == 0 else 1
                     mid_span = spans[mid_index]
-                    mid_span.font_family_base = font_family_key
+                    PdfEditorWindow._apply_font_family_metadata(mid_span, font_family_key)
                     mid_span.font_size = font_size
                     mid_span.color = color
                     mid_span.is_bold = is_bold
@@ -17855,9 +17880,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 old_props = snapshot_object_state(target_obj)
                 new_props = snapshot_object_state(target_obj)
                 if font_family_key:
-                    new_props['font_family_base'] = font_family_key
+                    PdfEditorWindow._apply_font_family_metadata(new_props, font_family_key)
                 elif getattr(self, '_last_font_family', None):
-                    new_props['font_family_base'] = self._last_font_family
+                    PdfEditorWindow._apply_font_family_metadata(new_props, self._last_font_family)
                 new_props['font_size'] = font_size
                 new_props['is_bold'] = is_bold
                 new_props['is_italic'] = is_italic
@@ -17958,9 +17983,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 mid_index = 0 if start_char == 0 else 1
                 mid_span = spans[mid_index]
                 if font_family_key:
-                    mid_span.font_family_base = font_family_key
+                    PdfEditorWindow._apply_font_family_metadata(mid_span, font_family_key)
                 elif getattr(self, '_last_font_family', None):
-                    mid_span.font_family_base = self._last_font_family
+                    PdfEditorWindow._apply_font_family_metadata(mid_span, self._last_font_family)
                 mid_span.font_size = font_size
                 mid_span.is_bold = is_bold
                 mid_span.is_italic = is_italic
@@ -18051,7 +18076,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             changed = False
 
             if font_family_key and self.pending_format_change_obj.font_family_base != font_family_key:
-                self.pending_format_change_obj.font_family_base = font_family_key
+                PdfEditorWindow._apply_font_family_metadata(self.pending_format_change_obj, font_family_key)
                 changed = True
             
             if self.pending_format_change_obj.font_size != font_size:

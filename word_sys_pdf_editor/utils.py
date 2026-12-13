@@ -353,9 +353,25 @@ def _match_fontconfig(family_name, is_bold=False, is_italic=False):
         FONT_MATCH_CACHE[cache_key] = None
     return None
 
-def _pick_variant_path(family_variants: Dict[str, str], is_bold: bool, is_italic: bool) -> Optional[str]:
-    if is_bold and is_italic and "BoldItalic" in family_variants:
-        return family_variants["BoldItalic"]
+def _pick_variant_path(
+    family_variants: Dict[str, str],
+    is_bold: bool,
+    is_italic: bool,
+    allow_fallback: bool = True,
+) -> Optional[str]:
+    if is_bold and is_italic:
+        exact_key = "BoldItalic"
+    elif is_bold:
+        exact_key = "Bold"
+    elif is_italic:
+        exact_key = "Italic"
+    else:
+        exact_key = "Regular"
+
+    if exact_key in family_variants:
+        return family_variants[exact_key]
+    if not allow_fallback:
+        return None
     if is_bold and "Bold" in family_variants:
         return family_variants["Bold"]
     if is_italic and "Italic" in family_variants:
@@ -402,22 +418,30 @@ def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
         print(f"DEBUG: Mapping proprietary font '{family_name}' to '{matched_alias}'")
         normalized_family_name = matched_alias
 
-    # 1. Try SYSTEM_FONTS in O(1) if font scan has already completed
+    # 1. Try exact style match in SYSTEM_FONTS in O(1) if font scan has already completed
+    sys_fallback_path: Optional[str] = None
     if FONT_SCAN_COMPLETED.is_set():
         found_family_key = _lookup_system_font_family(family_name, normalized_family_name)
         if found_family_key:
-            path = _pick_variant_path(SYSTEM_FONTS[found_family_key], is_bold, is_italic)
-            if path and os.path.isfile(path):
+            variants = SYSTEM_FONTS[found_family_key]
+            exact_path = _pick_variant_path(variants, is_bold, is_italic, allow_fallback=False)
+            if exact_path and os.path.isfile(exact_path):
                 with _FONT_CACHE_LOCK:
-                    FONT_MATCH_CACHE[cache_key] = path
-                return path
+                    FONT_MATCH_CACHE[cache_key] = exact_path
+                return exact_path
+            sys_fallback_path = _pick_variant_path(variants, is_bold, is_italic, allow_fallback=True)
 
-    # 2. Try fast Linux fontconfig match
+    # 2. Try fast Linux fontconfig match (resolves exact Regular/Bold/Italic when cache only had one variant)
     fc_path = _match_fontconfig(family_name, is_bold, is_italic)
     if fc_path and os.path.isfile(fc_path):
         with _FONT_CACHE_LOCK:
             FONT_MATCH_CACHE[cache_key] = fc_path
         return fc_path
+
+    if sys_fallback_path and os.path.isfile(sys_fallback_path):
+        with _FONT_CACHE_LOCK:
+            FONT_MATCH_CACHE[cache_key] = sys_fallback_path
+        return sys_fallback_path
 
     # 3. If font scan hasn't completed and fc-match didn't succeed, wait up to 2 seconds
     if not FONT_SCAN_COMPLETED.is_set():
@@ -425,7 +449,7 @@ def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
         if FONT_SCAN_COMPLETED.is_set():
             found_family_key = _lookup_system_font_family(family_name, normalized_family_name)
             if found_family_key:
-                path = _pick_variant_path(SYSTEM_FONTS[found_family_key], is_bold, is_italic)
+                path = _pick_variant_path(SYSTEM_FONTS[found_family_key], is_bold, is_italic, allow_fallback=True)
                 if path and os.path.isfile(path):
                     with _FONT_CACHE_LOCK:
                         FONT_MATCH_CACHE[cache_key] = path

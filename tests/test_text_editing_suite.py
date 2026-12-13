@@ -2019,6 +2019,124 @@ def test_embedded_pdf_font_reused_when_valid_cmap_covers_text():
         doc.close()
 
 
+def test_changing_font_family_on_embedded_pdf_text_uses_new_font_not_original():
+    """Changing font family on embedded PDF text embeds the requested font instead of reusing original PDF font."""
+    ls_reg = pdf_handler.find_specific_font_variant("Liberation Serif", False, False)
+    assert ls_reg and os.path.isfile(ls_reg)
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=500, height=500)
+        page.insert_text((50, 80), "Original Heading", fontsize=14, fontname="LibSerifOrig", fontfile=ls_reg)
+
+        txt = EditableText(
+            x=50.0,
+            y=80.0,
+            text="Original Heading",
+            font_size=14.0,
+            span_data={
+                "font": "Liberation Serif Regular",
+                "flags": 0,
+                "bbox": (50.0, 66.0, 200.0, 84.0),
+                "origin": (50.0, 80.0),
+            },
+            page_number=0,
+        )
+        txt.font_family_base = "DejaVu Sans"
+        font_arg, err = pdf_handler._get_font_args_for_pymupdf(txt, doc=doc)
+        assert err is None
+        assert "fontbuffer" not in font_arg
+        assert "fontfile" in font_arg and os.path.isfile(font_arg["fontfile"])
+        assert "dejavusans" in os.path.basename(font_arg["fontfile"]).lower()
+        assert not str(font_arg.get("fontname", "")).startswith("wsPdfEmb_LiberationSerif_")
+
+        ok, apply_err = pdf_handler._apply_single_object_to_page(doc, page, txt)
+        assert ok, apply_err
+        page_font_names = [str(row[3]) for row in (doc.get_page_fonts(0) or [])]
+        assert any("dejavusans" in name.replace(" ", "").lower() for name in page_font_names), page_font_names
+    finally:
+        pdf_handler.release_embedded_fonts_cache(doc)
+        doc.close()
+
+
+def test_toggling_bold_or_italic_on_embedded_regular_font_uses_styled_variant():
+    """Toggling Bold or Italic when only Regular is embedded resolves styled TTF rather than Regular buffer."""
+    ls_reg = pdf_handler.find_specific_font_variant("Liberation Serif", False, False)
+    assert ls_reg and os.path.isfile(ls_reg)
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=500, height=500)
+        page.insert_text((50, 80), "Styled Heading", fontsize=14, fontname="LibSerifOrig", fontfile=ls_reg)
+
+        for toggle_bold, toggle_italic in ((True, False), (False, True)):
+            txt = EditableText(
+                x=50.0,
+                y=80.0,
+                text="Styled Heading",
+                font_size=14.0,
+                span_data={
+                    "font": "Liberation Serif Regular",
+                    "flags": 0,
+                    "bbox": (50.0, 66.0, 200.0, 84.0),
+                    "origin": (50.0, 80.0),
+                },
+                page_number=0,
+            )
+            txt.is_bold = toggle_bold
+            txt.is_italic = toggle_italic
+            font_arg, err = pdf_handler._get_font_args_for_pymupdf(txt, doc=doc)
+            assert err is None
+            assert "fontbuffer" not in font_arg
+            assert "fontfile" in font_arg and os.path.isfile(font_arg["fontfile"])
+            assert not str(font_arg.get("fontname", "")).startswith("wsPdfEmb_")
+    finally:
+        pdf_handler.release_embedded_fonts_cache(doc)
+        doc.close()
+
+
+def test_find_specific_font_variant_tries_fontconfig_when_exact_style_missing():
+    """When SYSTEM_FONTS lacks exact style variant, fontconfig is consulted before falling back to BoldItalic."""
+    from unittest.mock import patch
+    from word_sys_pdf_editor import utils
+
+    ls_reg = utils.find_specific_font_variant("Liberation Serif", False, False)
+    ls_bi = utils.find_specific_font_variant("Liberation Serif", True, True)
+    assert ls_reg and ls_bi and os.path.isfile(ls_reg) and os.path.isfile(ls_bi)
+
+    orig_fonts = dict(utils.SYSTEM_FONTS)
+    orig_norm = dict(utils.SYSTEM_FONTS_BY_NORM)
+    orig_cache = dict(utils.FONT_MATCH_CACHE)
+    was_completed = utils.FONT_SCAN_COMPLETED.is_set()
+    try:
+        utils.SYSTEM_FONTS.clear()
+        utils.SYSTEM_FONTS["Mock Partial Family"] = {"BoldItalic": ls_bi}
+        utils._rebuild_system_fonts_norm_index(utils.SYSTEM_FONTS)
+        utils.FONT_MATCH_CACHE.clear()
+        utils.FONT_SCAN_COMPLETED.set()
+
+        # When fontconfig finds Regular, it is used instead of falling back to BoldItalic
+        with patch.object(utils, "_match_fontconfig", return_value=ls_reg) as spy_fc:
+            res = utils.find_specific_font_variant("Mock Partial Family", False, False)
+            assert spy_fc.call_count == 1
+            assert res == ls_reg
+
+        # When fontconfig returns None, falls back to available variant cleanly
+        utils.FONT_MATCH_CACHE.clear()
+        with patch.object(utils, "_match_fontconfig", return_value=None) as spy_fc_none:
+            res_fb = utils.find_specific_font_variant("Mock Partial Family", False, False)
+            assert spy_fc_none.call_count == 1
+            assert res_fb == ls_bi
+    finally:
+        utils.SYSTEM_FONTS.clear()
+        utils.SYSTEM_FONTS.update(orig_fonts)
+        utils._rebuild_system_fonts_norm_index(utils.SYSTEM_FONTS)
+        utils.FONT_MATCH_CACHE.clear()
+        utils.FONT_MATCH_CACHE.update(orig_cache)
+        if not was_completed:
+            utils.FONT_SCAN_COMPLETED.clear()
+
+
 def test_subsetted_cmap_stripped_embedded_font_uses_style_matched_serif_fallback():
     """Subsetted PDF fonts without cmap never emit null/tofu glyphs and preserve serif typography."""
     ttf_path = pdf_handler.find_specific_font_variant("DejaVu Serif", False, False)

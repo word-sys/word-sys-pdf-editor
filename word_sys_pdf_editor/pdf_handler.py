@@ -1842,6 +1842,21 @@ def resolve_embedded_pdf_font_for_text(
         target_orig_raw = target_orig_raw.split("+", 1)[1]
     target_orig_low = target_orig_raw.lower()
     target_orig_key = _normalize_embedded_font_key(target_orig_raw)
+    orig_matched_fam_key = ""
+    if target_orig_raw:
+        try:
+            orig_matched_fam_key = _normalize_embedded_font_key(
+                decompose_font_name(target_orig_raw, 0).get("matched_family", "")
+            )
+        except Exception:
+            orig_matched_fam_key = ""
+
+    allow_orig_match = (
+        not target_fam_key
+        or target_fam_key == target_orig_key
+        or (bool(orig_matched_fam_key) and target_fam_key == orig_matched_fam_key)
+    )
+    exact_sys_installed = is_exact_system_font_installed(family_name) if family_name else False
 
     scored: List[Tuple[int, Dict[str, Any]]] = []
     for ent in entries:
@@ -1852,14 +1867,20 @@ def resolve_embedded_pdf_font_for_text(
         style_match = (bool(ent.get("is_bold")) == bool(is_bold)) and (bool(ent.get("is_italic")) == bool(is_italic))
 
         score = 0
-        if target_orig_low and ent_raw.lower() == target_orig_low:
+        if allow_orig_match and target_orig_low and ent_raw.lower() == target_orig_low and style_match:
             score = 100
-        elif target_fam_key and ent_key == target_fam_key:
-            score = 80 if style_match else 60
-        elif target_orig_key and ent_key == target_orig_key:
-            score = 70 if style_match else 50
-        elif target_fam_key and ent_key and (target_fam_key in ent_key or ent_key in target_fam_key):
-            score = 45 if style_match else 30
+        elif target_fam_key and ent_key == target_fam_key and style_match:
+            score = 80
+        elif allow_orig_match and target_orig_key and ent_key == target_orig_key and style_match:
+            score = 70
+        elif (
+            not exact_sys_installed
+            and target_fam_key
+            and ent_key
+            and style_match
+            and (target_fam_key in ent_key or ent_key in target_fam_key)
+        ):
+            score = 45
 
         if score > 0:
             scored.append((score, ent))
@@ -1898,6 +1919,8 @@ def is_exact_system_font_installed(family_name: str) -> bool:
 
     norm = re.sub(r"\s+", "", str(family_name).strip()).lower()
     if norm.startswith(("arial", "helvetica", "calibri", "times", "timesnewroman", "courier", "couriernew")):
+        return True
+    if hasattr(_utils, "_lookup_system_font_family") and _utils._lookup_system_font_family(family_name, norm) is not None:
         return True
     for k in sys_fonts:
         if re.sub(r"\s+", "", str(k)).lower() == norm:
