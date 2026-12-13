@@ -184,6 +184,44 @@ class TestDeleteConfirmationSuppression(unittest.TestCase):
                     mock_win._update_confirm_delete_menu_state.assert_called_once_with(False)
         finally:
             set_setting("confirm_delete_objects", original)
+
+    def test_handle_delete_uses_object_specific_titles_not_delete_page(self):
+        """Confirm dialog for object deletion shows the selected object type title instead of 'Delete Page'."""
+        from word_sys_pdf_editor.i18n import set_setting, get_setting
+        from word_sys_pdf_editor.models import (
+            EditableText,
+            EditableShape,
+            EditableImage,
+            EditableStroke,
+            AcroFormField,
+            MeasurementObject,
+        )
+        from unittest.mock import patch
+
+        original = get_setting("confirm_delete_objects", True)
+        set_setting("confirm_delete_objects", True)
+        try:
+            objects_and_titles = [
+                (EditableText(0, 0, "Sample text"), "Delete Text"),
+                (EditableShape(shape_type="rectangle", bbox=(0, 0, 20, 20)), "Delete Shape"),
+                (EditableImage(bbox=(0, 0, 10, 10), page_number=0, xref=1, image_bytes=b""), "Delete Image"),
+                (EditableStroke(points=[(0, 0), (10, 10)]), "Delete Drawing"),
+                (AcroFormField(field_id="f1", xref=10, page_number=0, rect=(0, 0, 50, 20), field_name="sig1", field_type="text"), "Delete Form Field"),
+                (MeasurementObject(measurement_type="distance", points=[(0, 0), (20, 0)], page_number=0), "Delete Measurement"),
+            ]
+            for obj, expected_title in objects_and_titles:
+                mock_win = MagicMock()
+                mock_win.editing_text_obj = None
+                mock_win.context_popover = None
+                with patch("word_sys_pdf_editor.ui_components.show_confirm_dialog", return_value=(False, False)) as mock_dialog:
+                    PdfEditorWindow._handle_delete_with_confirmation(mock_win, obj, "delete_confirm_title")
+                    mock_dialog.assert_called_once()
+                    args = mock_dialog.call_args[0]
+                    self.assertEqual(args[2], expected_title)
+                    self.assertNotEqual(args[2], "Delete Page")
+        finally:
+            set_setting("confirm_delete_objects", original)
+
 class TestLanguageSupport(unittest.TestCase):
     def test_supported_languages_list(self):
         """Test that get_supported_languages returns 7 defined languages."""

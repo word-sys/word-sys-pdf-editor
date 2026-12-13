@@ -23714,23 +23714,23 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         
         if isinstance(obj, EditableText):
             confirm_text = _("delete_text_confirm").format(f"{obj.text[:50]}...")
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("delete_text_title")
         elif isinstance(obj, EditableShape):
             confirm_text = _("delete_shape_confirm")
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("menu_delete_shape")
         elif isinstance(obj, EditableImage):
             confirm_text = _("delete_image_confirm")
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("menu_delete_image")
         elif isinstance(obj, EditableStroke):
             confirm_text = _("delete_shape_confirm")
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("delete_stroke_title")
         elif isinstance(obj, AcroFormField):
             fname = getattr(obj, 'field_name', '') or 'field'
             confirm_text = _("delete_form_field_confirm").format(fname)
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("delete_form_field_title")
         elif isinstance(obj, MeasurementObject):
             confirm_text = _("delete_shape_confirm")
-            confirm_title = _("delete_confirm_title")
+            confirm_title = _("delete_measurement_title")
         else:
             return
 
