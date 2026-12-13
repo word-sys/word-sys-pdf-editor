@@ -214,7 +214,7 @@ class PreferencesWindow(Adw.PreferencesWindow):
         )
         self.confirm_delete_switch = Gtk.Switch()
         self.confirm_delete_switch.set_valign(Gtk.Align.CENTER)
-        init_confirm = bool(get_setting("confirm_delete_objects", self.settings.get("confirm_delete", False)))
+        init_confirm = bool(self.settings.get("confirm_delete", False))
         self.confirm_delete_switch.set_active(init_confirm)
         self.confirm_delete_switch.connect("notify::active", self._on_confirm_delete_toggled)
         self.confirm_delete_row.add_suffix(self.confirm_delete_switch)

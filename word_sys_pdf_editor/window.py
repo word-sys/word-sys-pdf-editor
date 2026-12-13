@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import collections
 from typing import Optional, List, Dict, Tuple, Any
@@ -66,6 +67,8 @@ from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware
 _URL_RE = re.compile(r'(https?://[^\s]+|www\.[^\s]+)')
 _UNSET_SENTINEL = object()
 _OCR_WORDS_CACHE_MAX_PAGES = 64
+_LAZY_LAYOUT_PAGE_THRESHOLD = 500
+_LAZY_LAYOUT_VERIFY_CHUNK = 128
 
 
 def _get_editable_text_pango_cache(text_obj) -> Tuple[Any, Any, Tuple[Tuple[int, int], ...]]:
@@ -1156,6 +1159,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Cancel pending timers, background pipelines, singleton subscriptions, and file monitors on destroy."""
         self._is_closing = True
         self._is_closed = True
+        self._layout_verify_gen = getattr(self, "_layout_verify_gen", 0) + 1
         PdfEditorWindow._cancel_edit_objects_debounce(self)
         for timer_attr in (
             "_scroll_settle_timer_id",
@@ -1166,6 +1170,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_zoom_debounce_timer",
             "_synctex_pulse_timer_id",
             "_left_sidebar_width_save_timer_id",
+            "_layout_verify_timer_id",
         ):
             tid = getattr(self, timer_attr, None)
             if tid is not None:
@@ -1540,7 +1545,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Set active DocumentSession."""
         self.set_active_session(session)
 
-    def set_active_session(self, session: DocumentSession):
+    def set_active_session(self, session: DocumentSession, *, defer_page_load: bool = False):
         """Switch the active document session with clean state isolation and tab synchronization."""
         if session is None:
             return
@@ -1669,7 +1674,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, 'tab_bar') and self.tab_bar:
                 self.tab_bar.set_autohide(False)
                 self.tab_bar.set_visible(True)
-            if hasattr(self, 'pdf_scroll'):
+            if hasattr(self, 'pdf_scroll') and not defer_page_load:
                 has_objects = bool(
                     session.editable_texts
                     or session.editable_shapes
@@ -1681,7 +1686,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 )
                 self._load_page(session.current_page_index, reload_objects=(not has_objects))
             if (
-                session.pages_model is not None
+                not defer_page_load
+                and session.pages_model is not None
                 and hasattr(session.pages_model, 'get_n_items')
                 and session.pages_model.get_n_items() != len(session.doc)
                 and hasattr(self, '_load_thumbnails')
@@ -6199,8 +6205,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         def _load_async():
             doc, error_msg = pdf_handler.load_pdf_document(filepath, password=pw_to_try)
-            has_forms = pdf_handler.has_acroforms(doc) if (doc and not error_msg) else None
-            GLib.idle_add(self._finish_loading, doc, error_msg, filepath, target_page, target_sess, has_forms)
+            if doc and not error_msg:
+                has_forms = pdf_handler.has_acroforms(doc)
+                sticky_notes = pdf_handler.extract_sticky_notes(doc)
+            else:
+                has_forms = None
+                sticky_notes = None
+            GLib.idle_add(
+                self._finish_loading,
+                doc,
+                error_msg,
+                filepath,
+                target_page,
+                target_sess,
+                has_forms,
+                sticky_notes,
+            )
 
         thread = threading.Thread(target=_load_async)
         thread.daemon = True
@@ -6271,7 +6291,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.stack.set_visible_child_name("welcome")
 
 
-    def _finish_loading(self, doc, error_msg, filepath, target_page=0, target_session=None, has_acroforms=None):
+    def _finish_loading(
+        self,
+        doc,
+        error_msg,
+        filepath,
+        target_page=0,
+        target_session=None,
+        has_acroforms=None,
+        sticky_notes=None,
+    ):
         """Finalize document loading, set active session state, and start thumbnail generation."""
         sess = target_session or getattr(self, '_active_session', None)
         if error_msg in ("PASSWORD_REQUIRED_WSPDF", "PASSWORD_REQUIRED_STANDARD", "INVALID_PASSWORD"):
@@ -6284,8 +6313,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self._current_unlock_dialog = None
                 def _retry_load():
                     doc2, err2 = pdf_handler.load_pdf_document(filepath, password=entered_pw)
-                    has_forms2 = pdf_handler.has_acroforms(doc2) if (doc2 and not err2) else None
-                    GLib.idle_add(self._finish_loading, doc2, err2, filepath, target_page, sess, has_forms2)
+                    if doc2 and not err2:
+                        has_forms2 = pdf_handler.has_acroforms(doc2)
+                        sticky_notes2 = pdf_handler.extract_sticky_notes(doc2)
+                    else:
+                        has_forms2 = None
+                        sticky_notes2 = None
+                    GLib.idle_add(
+                        self._finish_loading,
+                        doc2,
+                        err2,
+                        filepath,
+                        target_page,
+                        sess,
+                        has_forms2,
+                        sticky_notes2,
+                    )
                 t = threading.Thread(target=_retry_load)
                 t.daemon = True
                 t.start()
@@ -6367,7 +6410,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     except Exception as e:
                         print(f"Warning restoring measurement: {e}")
 
-            notes_data = pdf_handler.extract_sticky_notes(doc)
+            notes_data = sticky_notes if sticky_notes is not None else pdf_handler.extract_sticky_notes(doc)
             if notes_data:
                 sess.sticky_notes = notes_data
 
@@ -6380,8 +6423,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._start_signature_inspection(sess, doc)
 
             self._record_recent_file(filepath)
-            self.set_active_session(sess)
-            self._invalidate_continuous_layout()
+            self.set_active_session(sess, defer_page_load=True)
+            self._invalidate_continuous_layout(update_canvas=False)
 
             self.target_page_after_load = target_page
             self._load_page(target_page, reload_objects=True)
@@ -6844,6 +6887,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         cache = getattr(self, "_doc_page_sizes_cache", None)
         if isinstance(cache, dict) and page_index in cache:
             base_w, base_h = cache[page_index]
+        elif getattr(self, "_is_geometry_uniform", False) and getattr(self, "_uniform_page_size", None) is not None:
+            base_w, base_h = self._uniform_page_size
         else:
             base_w, base_h = self._fast_get_page_dimension(page_index)
         return (float(base_w * zoom), float(base_h * zoom))
@@ -6860,8 +6905,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         ):
             self._recompute_continuous_layout()
 
-    def _invalidate_continuous_layout(self):
+    def _cancel_layout_verify_timer(self):
+        """Cancel any pending deferred background layout verification timer."""
+        tid = getattr(self, "_layout_verify_timer_id", None)
+        if tid is not None:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            self._layout_verify_timer_id = None
+
+    def _invalidate_continuous_layout(self, *, update_canvas: bool = True):
         """Invalidate continuous layout geometry cache upon page structure or orientation change."""
+        self._layout_verify_gen = getattr(self, "_layout_verify_gen", 0) + 1
+        self._cancel_layout_verify_timer()
+        self._lazy_layout_verified = False
         self._doc_page_sizes_cache = None
         if hasattr(self, '_invalidate_page_geometry_cache'):
             self._invalidate_page_geometry_cache()
@@ -6873,19 +6931,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._continuous_layout_mode = None
         if hasattr(self, '_invalidate_spatial_index'):
             self._invalidate_spatial_index()
-        if getattr(self, 'continuous_scroll', False) or normalize_page_layout_mode(getattr(self, "page_layout_mode", "single")) != "single":
-            self._update_canvas_content_size()
-        sec = getattr(self, 'secondary_pdf_viewport', None)
-        if sec is not None and getattr(self, 'split_view_enabled', False):
-            sec.refresh_document_geometry(keep_page=True)
+        if update_canvas:
+            if getattr(self, 'continuous_scroll', False) or normalize_page_layout_mode(getattr(self, "page_layout_mode", "single")) != "single":
+                self._update_canvas_content_size()
+            sec = getattr(self, 'secondary_pdf_viewport', None)
+            if sec is not None and getattr(self, 'split_view_enabled', False):
+                sec.refresh_document_geometry(keep_page=True)
 
-    def _fast_get_page_dimension(self, page_index: int) -> Tuple[float, float]:
-        """Query page dimensions via fast PyMuPDF page_cropbox and Rotate metadata without parsing content streams."""
+    @staticmethod
+    def _query_doc_page_dimension(scan_doc, page_index: int) -> Tuple[float, float]:
+        """Query `(width, height)` for `page_index` on `scan_doc` without full content parsing."""
         try:
-            box = self.doc.page_cropbox(page_index)
+            box = scan_doc.page_cropbox(page_index)
             rot = 0
             try:
-                type_str, val_str = self.doc.xref_get_key(self.doc.page_xref(page_index), "Rotate")
+                type_str, val_str = scan_doc.xref_get_key(scan_doc.page_xref(page_index), "Rotate")
                 if type_str == "int":
                     rot = int(val_str)
             except Exception:
@@ -6894,11 +6954,140 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return (float(box.height), float(box.width))
             return (float(box.width), float(box.height))
         except Exception:
+            page = scan_doc.load_page(page_index)
+            return (float(page.rect.width), float(page.rect.height))
+
+    def _fast_get_page_dimension(self, page_index: int) -> Tuple[float, float]:
+        """Query page dimensions via fast PyMuPDF page_cropbox and Rotate metadata without parsing content streams."""
+        try:
+            return PdfEditorWindow._query_doc_page_dimension(self.doc, page_index)
+        except Exception:
+            return (float(getattr(self, 'current_pdf_page_width', 595)), float(getattr(self, 'current_pdf_page_height', 842)))
+
+    def _start_async_page_size_verification(
+        self,
+        doc,
+        sess,
+        expected_dim: Tuple[float, float],
+        seeded_sizes: Dict[int, Tuple[float, float]],
+    ) -> None:
+        """Verify remaining page dimensions on a background thread for >500-page PDFs."""
+        if not doc or getattr(doc, "is_closed", False):
+            return
+        num_pages = len(doc)
+        gen = getattr(self, "_layout_verify_gen", 0) + 1
+        self._layout_verify_gen = gen
+        self._cancel_layout_verify_timer()
+        win_ref = weakref.ref(self)
+
+        def _worker():
+            all_sizes: Dict[int, Tuple[float, float]] = dict(seeded_sizes)
+            found_mixed = False
+            exp_w, exp_h = expected_dim
             try:
-                page = self.doc.load_page(page_index)
-                return (float(page.rect.width), float(page.rect.height))
-            except Exception:
-                return (float(getattr(self, 'current_pdf_page_width', 595)), float(getattr(self, 'current_pdf_page_height', 842)))
+                with pdf_handler.acquire_worker_doc(doc, allow_readonly=True) as (scan_doc, needs_main_lock):
+                    doc_lock = pdf_handler.get_doc_lock(doc) if needs_main_lock else None
+                    for start_idx in range(0, num_pages, _LAZY_LAYOUT_VERIFY_CHUNK):
+                        win = win_ref()
+                        if (
+                            win is None
+                            or getattr(win, "_is_closing", False)
+                            or getattr(win, "_layout_verify_gen", -1) != gen
+                            or getattr(doc, "is_closed", False)
+                            or getattr(scan_doc, "is_closed", False)
+                        ):
+                            return
+                        end_idx = min(num_pages, start_idx + _LAZY_LAYOUT_VERIFY_CHUNK)
+                        with (doc_lock if doc_lock is not None else contextlib.nullcontext()):
+                            if getattr(doc, "is_closed", False) or getattr(scan_doc, "is_closed", False):
+                                return
+                            for i in range(start_idx, end_idx):
+                                dim = all_sizes.get(i)
+                                if dim is None:
+                                    dim = PdfEditorWindow._query_doc_page_dimension(scan_doc, i)
+                                    all_sizes[i] = dim
+                                if not found_mixed and (
+                                    abs(dim[0] - exp_w) > 0.001 or abs(dim[1] - exp_h) > 0.001
+                                ):
+                                    found_mixed = True
+                        if end_idx < num_pages:
+                            time.sleep(0.004)
+            except Exception as e:
+                print(f"Warning: async page size verification failed: {e}")
+                return
+
+            def _apply_verified():
+                win = win_ref()
+                if (
+                    win is None
+                    or getattr(win, "_is_closing", False)
+                    or getattr(win, "_layout_verify_gen", -1) != gen
+                    or getattr(win, "doc", None) is not doc
+                    or getattr(doc, "is_closed", False)
+                ):
+                    return GLib.SOURCE_REMOVE
+                if sess is not None and sess is not getattr(win, "_active_session", None):
+                    if getattr(sess, "doc", None) is doc:
+                        sess.doc_page_sizes_cache = all_sizes
+                    return GLib.SOURCE_REMOVE
+
+                win._doc_page_sizes_cache = all_sizes
+                win._lazy_layout_verified = True
+                if found_mixed or not getattr(win, "_is_geometry_uniform", False):
+                    win._is_geometry_uniform = False
+                    cur_page = int(getattr(win, "current_page_index", 0) or 0)
+                    anchor_frac = 0.0
+                    old_val = 0.0
+                    old_py = 0.0
+                    old_ph = 0.0
+                    has_old_anchor = False
+                    v_adj = win.pdf_scroll.get_vadjustment() if hasattr(win, "pdf_scroll") and win.pdf_scroll else None
+                    offsets = getattr(win, "continuous_page_offsets", None)
+                    if v_adj is not None and offsets and 0 <= cur_page < len(offsets):
+                        old_val = float(v_adj.get_value())
+                        old_py, old_ph = offsets[cur_page][1], offsets[cur_page][3]
+                        anchor_frac = max(0.0, min(1.0, (old_val - old_py) / max(old_ph, 1.0)))
+                        has_old_anchor = True
+                    win._update_canvas_content_size()
+                    new_offsets = getattr(win, "continuous_page_offsets", None)
+                    if (
+                        has_old_anchor
+                        and v_adj is not None
+                        and getattr(win, "continuous_scroll", False)
+                        and new_offsets
+                        and 0 <= cur_page < len(new_offsets)
+                    ):
+                        npy, nph = new_offsets[cur_page][1], new_offsets[cur_page][3]
+                        if abs(npy - old_py) > 0.5 or abs(nph - old_ph) > 0.5:
+                            target_v = (old_val + (npy - old_py)) if old_val <= old_py else (npy + anchor_frac * nph)
+                            max_v = max(0.0, float(v_adj.get_upper()) - float(v_adj.get_page_size()))
+                            win._is_programmatic_scrolling = True
+                            try:
+                                v_adj.set_value(min(max_v, max(0.0, target_v)))
+                            finally:
+                                win._is_programmatic_scrolling = False
+                    if hasattr(win, "pdf_view") and win.pdf_view:
+                        win.pdf_view.queue_draw()
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_apply_verified)
+
+        def _launch_worker():
+            win = win_ref()
+            if win is None:
+                return GLib.SOURCE_REMOVE
+            win._layout_verify_timer_id = None
+            if (
+                getattr(win, "_is_closing", False)
+                or getattr(win, "_layout_verify_gen", -1) != gen
+                or getattr(win, "doc", None) is not doc
+                or getattr(doc, "is_closed", False)
+            ):
+                return GLib.SOURCE_REMOVE
+            threading.Thread(target=_worker, daemon=True, name="layout-verify").start()
+            return GLib.SOURCE_REMOVE
+
+        self._layout_verify_timer_id = GLib.timeout_add(50, _launch_worker)
 
     def _recompute_continuous_layout(self):
         """Compute cumulative vertical offsets and dimensions for single-page or two-page spread layouts."""
@@ -6916,22 +7105,57 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         gap = float(self.page_gap)
         zoom = float(getattr(self, 'zoom_level', 1.0))
 
-        # Check / build dimension metadata cache
-        if not hasattr(self, '_doc_page_sizes_cache') or self._doc_page_sizes_cache is None or len(self._doc_page_sizes_cache) != num_pages:
-            self._doc_page_sizes_cache = {}
-            is_uniform = True
-            first_dim = None
+        cache = getattr(self, '_doc_page_sizes_cache', None)
+        cache_complete = isinstance(cache, dict) and len(cache) == num_pages
 
-            for i in range(num_pages):
-                dim = self._fast_get_page_dimension(i)
-                self._doc_page_sizes_cache[i] = dim
-                if first_dim is None:
-                    first_dim = dim
-                elif is_uniform and (abs(dim[0] - first_dim[0]) > 0.001 or abs(dim[1] - first_dim[1]) > 0.001):
-                    is_uniform = False
+        # Build dimension metadata cache (lazy seeded fast path for >500-page PDFs)
+        if not cache_complete:
+            if num_pages > _LAZY_LAYOUT_PAGE_THRESHOLD and not getattr(self, '_lazy_layout_verified', False):
+                if getattr(self, '_uniform_page_size', None) is None or getattr(self, '_is_geometry_uniform', None) is None:
+                    cur_p = max(0, min(num_pages - 1, int(getattr(self, 'current_page_index', 0) or 0)))
+                    sample_indices = sorted({
+                        0,
+                        min(1, num_pages - 1),
+                        min(2, num_pages - 1),
+                        max(0, cur_p - 1),
+                        cur_p,
+                        min(num_pages - 1, cur_p + 1),
+                        num_pages // 2,
+                    })
+                    seeded: Dict[int, Tuple[float, float]] = {}
+                    for idx in sample_indices:
+                        seeded[idx] = self._fast_get_page_dimension(idx)
+                    self._doc_page_sizes_cache = seeded
+                    preferred = (cur_p, 1, 2, 0) if cur_p > 0 else (1, 2, 0)
+                    dominant_dim = pdf_handler.choose_dominant_page_dim(seeded, preferred)
+                    sampled_uniform = all(
+                        abs(d[0] - dominant_dim[0]) <= 0.001 and abs(d[1] - dominant_dim[1]) <= 0.001
+                        for d in seeded.values()
+                    )
+                    self._is_geometry_uniform = sampled_uniform
+                    self._uniform_page_size = dominant_dim
+                    self._start_async_page_size_verification(
+                        self.doc,
+                        getattr(self, '_active_session', None),
+                        dominant_dim,
+                        seeded,
+                    )
+            else:
+                self._doc_page_sizes_cache = {}
+                is_uniform = True
+                first_dim = None
 
-            self._is_geometry_uniform = is_uniform
-            self._uniform_page_size = first_dim
+                for i in range(num_pages):
+                    dim = self._fast_get_page_dimension(i)
+                    self._doc_page_sizes_cache[i] = dim
+                    if first_dim is None:
+                        first_dim = dim
+                    elif is_uniform and (abs(dim[0] - first_dim[0]) > 0.001 or abs(dim[1] - first_dim[1]) > 0.001):
+                        is_uniform = False
+
+                self._is_geometry_uniform = is_uniform
+                self._uniform_page_size = first_dim
+                self._lazy_layout_verified = True
 
         if layout_mode == "single":
             self._continuous_spread_rows = []
@@ -6947,12 +7171,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.continuous_max_width = pw
                 return
 
-            # Non-uniform document fallback (fast cached dimensions, no fitz re-parsing)
+            # Non-uniform document fallback (fast cached dimensions or seeded uniform estimate until verified)
             offsets = []
             current_y = gap
             max_w = 0.0
+            sizes_map = getattr(self, '_doc_page_sizes_cache', None) or {}
+            fallback_dim = getattr(self, '_uniform_page_size', None)
             for i in range(num_pages):
-                base_w, base_h = self._doc_page_sizes_cache.get(i) or self._fast_get_page_dimension(i)
+                dim = sizes_map.get(i)
+                if dim is None:
+                    dim = fallback_dim if fallback_dim is not None else self._fast_get_page_dimension(i)
+                base_w, base_h = dim
                 pw = float(base_w * zoom)
                 ph = float(base_h * zoom)
                 if pw > max_w:
@@ -8457,6 +8686,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def close_document(self):
         """Close document."""
+        self._layout_verify_gen = getattr(self, "_layout_verify_gen", 0) + 1
+        self._cancel_layout_verify_timer()
         PdfEditorWindow._cancel_edit_objects_debounce(self)
         self._page_objects_pending_extraction = None
         self._cancel_active_ocr_pipeline_for_doc(getattr(self._active_session, "doc", None) if getattr(self, "_active_session", None) else None)
@@ -8874,6 +9105,24 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, "pdf_view") and self.pdf_view:
             self.pdf_view.queue_draw()
 
+    def _on_async_page_surface_ready(self, p_idx: int, z_val: float, _surf) -> None:
+        """Schedule canvas repaint when a visible page's background raster completes."""
+        if not self.doc or getattr(self.doc, 'is_closed', False):
+            return
+        if getattr(self, '_active_session', None) is None:
+            return
+        if getattr(self, 'continuous_scroll', False):
+            is_visible = (p_idx in self.get_visible_page_indices() or p_idx == self.current_page_index)
+        else:
+            is_visible = (p_idx == self.current_page_index)
+        if is_visible:
+            device_scale = PdfEditorWindow._get_canvas_device_scale(self)
+            if abs(self.zoom_level - z_val) < 0.001 or pdf_handler.peek_page_cairo_surface(
+                self.doc, p_idx, self.zoom_level, device_scale=device_scale
+            ) is None:
+                if hasattr(self, 'pdf_view') and self.pdf_view:
+                    self.pdf_view.queue_draw()
+
     def _draw_page_content(self, area, cr, page_index, page_offset_x, page_offset_y, page_w, page_h, dirty_rect=None):
         """Render single page contents including Cairo surface, objects, annotations, and overlays."""
         cr.save()
@@ -8974,28 +9223,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 and getattr(cached_surf, 'get_width', lambda: 0)() > 0
                 and getattr(cached_surf, 'get_height', lambda: 0)() > 0
             ):
+                cr.save()
+                cr.rectangle(0, 0, page_w, page_h)
+                cr.clip()
                 cr.set_source_surface(cached_surf, 0, 0)
                 cr.paint()
+                cr.restore()
             else:
                 if use_async and self.doc and not getattr(self.doc, 'is_closed', False):
                     is_gesturing = getattr(self, 'is_zoom_gesture_active', False)
                     if not is_gesturing:
-                        def _on_async_page_ready(p_idx, z_val, surf):
-                            if not self.doc or getattr(self.doc, 'is_closed', False):
-                                return
-                            if getattr(self, '_active_session', None) is None:
-                                return
-                            is_visible = False
-                            if getattr(self, 'continuous_scroll', False):
-                                is_visible = (p_idx in self.get_visible_page_indices() or p_idx == self.current_page_index)
-                            else:
-                                is_visible = (p_idx == self.current_page_index)
-                            if is_visible:
-                                # Redraw if target zoom arrived or low-res preview arrived before target
-                                if abs(self.zoom_level - z_val) < 0.001 or pdf_handler.peek_page_cairo_surface(self.doc, p_idx, self.zoom_level, device_scale=device_scale) is None:
-                                    if hasattr(self, 'pdf_view') and self.pdf_view:
-                                        self.pdf_view.queue_draw()
-
                         req_zoom, is_capped = PdfEditorWindow._get_scroll_effective_render_zoom(
                             self, page_index, self.zoom_level, device_scale=device_scale
                         )
@@ -9003,7 +9240,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             self._fast_scroll_needs_crisp_refinement = True
                         pdf_handler.request_page_cairo_surface(
                             self.doc, page_index, req_zoom,
-                            callback=_on_async_page_ready,
+                            callback=self._on_async_page_surface_ready,
                             progressive=(not is_capped),
                             device_scale=device_scale
                         )
@@ -9017,6 +9254,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         if alt_zoom > 0:
                             scale_factor = self.zoom_level / alt_zoom
                             cr.save()
+                            cr.rectangle(0, 0, page_w, page_h)
+                            cr.clip()
                             cr.scale(scale_factor, scale_factor)
                             cr.set_source_surface(alt_surf, 0, 0)
                             pat = cr.get_source()

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import threading
+import time
 import weakref
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -20,6 +24,44 @@ MAX_SPLIT_ZOOM: float = 4.0
 DEFAULT_SPLIT_ZOOM: float = 1.0
 SPLIT_ZOOM_STEP: float = 0.15
 SPLIT_PAGE_GAP: float = 16.0
+_SPLIT_LAZY_LAYOUT_THRESHOLD: int = 500
+_SPLIT_LAZY_LAYOUT_CHUNK: int = 128
+
+
+class _SplitUniformPageOffsets(list):
+    """Virtual zero-allocation sequence of `(y, pw, ph)` tuples for uniform Split-View documents."""
+
+    def __init__(self, count: int, gap: float, pw: float, ph: float):
+        super().__init__()
+        self._count = int(count)
+        self.gap = float(gap)
+        self.pw = float(pw)
+        self.ph = float(ph)
+        self.stride = self.ph + self.gap
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __bool__(self) -> bool:
+        return self._count > 0
+
+    def __getitem__(self, idx):
+        if isinstance(idx, slice):
+            return [self[i] for i in range(*idx.indices(self._count))]
+        if isinstance(idx, int):
+            if idx < 0:
+                idx += self._count
+            if not (0 <= idx < self._count):
+                raise IndexError("list index out of range")
+            return (self.gap + idx * self.stride, self.pw, self.ph)
+        raise TypeError(f"list indices must be integers or slices, not {type(idx).__name__}")
+
+    def __iter__(self):
+        for i in range(self._count):
+            yield (self.gap + i * self.stride, self.pw, self.ph)
+
+    def copy(self):
+        return list(self)
 
 
 def normalize_split_orientation(orientation: Any) -> str:
@@ -66,6 +108,14 @@ class SecondaryPdfViewport(Gtk.Box):
         self._page_offsets: List[Tuple[float, float, float]] = []  # (y, pw, ph)
         self._total_height: float = 0.0
         self._max_width: float = 0.0
+        self._is_geometry_uniform: bool = False
+        self._uniform_page_size: Optional[Tuple[float, float]] = None
+        self._lazy_layout_verified: bool = False
+        self._layout_verify_gen: int = 0
+        self._layout_verify_timer_id: Optional[int] = None
+        self._inflight_surface_keys: Set[Tuple[Any, ...]] = set()
+        self._inflight_tile_keys: Set[Tuple[Any, ...]] = set()
+        self._redraw_scheduled: bool = False
         self._programmatic_scroll: bool = False
         self._syncing_orientation_btn: bool = False
         self._syncing_scroll_toggle: bool = False
@@ -73,6 +123,23 @@ class SecondaryPdfViewport(Gtk.Box):
         self._build_header()
         self._build_canvas()
         self._update_controls()
+        self.connect("destroy", self._on_destroy)
+
+    def _cancel_layout_verify_timer(self) -> None:
+        tid = getattr(self, "_layout_verify_timer_id", None)
+        if tid is not None:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            self._layout_verify_timer_id = None
+
+    def _on_destroy(self, *_args) -> None:
+        self._layout_verify_gen += 1
+        self._cancel_layout_verify_timer()
+        self._inflight_surface_keys.clear()
+        self._inflight_tile_keys.clear()
+        self._redraw_scheduled = False
 
     # ------------------------------------------------------------------
     # UI construction
@@ -188,36 +255,128 @@ class SecondaryPdfViewport(Gtk.Box):
     def _is_doc_valid(self) -> bool:
         return self.doc is not None and not getattr(self.doc, "is_closed", False) and len(self.doc) > 0
 
-    def _fast_page_dimension(self, page_index: int) -> Tuple[float, float]:
-        if page_index in self._page_sizes_cache:
-            return self._page_sizes_cache[page_index]
+    @staticmethod
+    def _query_doc_page_dimension(scan_doc, page_index: int) -> Tuple[float, float]:
         try:
-            box = self.doc.page_cropbox(page_index)
+            box = scan_doc.page_cropbox(page_index)
             rot = 0
             try:
-                type_str, val_str = self.doc.xref_get_key(self.doc.page_xref(page_index), "Rotate")
+                type_str, val_str = scan_doc.xref_get_key(scan_doc.page_xref(page_index), "Rotate")
                 if type_str == "int":
                     rot = int(val_str)
             except Exception:
                 pass
             if (rot % 360) in (90, 270):
-                dim = (float(box.height), float(box.width))
-            else:
-                dim = (float(box.width), float(box.height))
+                return (float(box.height), float(box.width))
+            return (float(box.width), float(box.height))
         except Exception:
             try:
-                page = self.doc.load_page(page_index)
-                dim = (float(page.rect.width), float(page.rect.height))
-            except Exception:
-                dim = (595.0, 842.0)
+                page = scan_doc.load_page(page_index)
+                return (float(page.rect.width), float(page.rect.height))
+            except Exception as e:
+                print(f"Warning: split-view async layout verification failed: {e}")
+                return (595.0, 842.0)
+
+    def _fast_page_dimension(self, page_index: int) -> Tuple[float, float]:
+        if page_index in self._page_sizes_cache:
+            return self._page_sizes_cache[page_index]
+        dim = SecondaryPdfViewport._query_doc_page_dimension(self.doc, page_index)
         self._page_sizes_cache[page_index] = dim
         return dim
+
+    def _start_async_layout_verification(
+        self,
+        doc,
+        expected_dim: Tuple[float, float],
+        seeded_sizes: Dict[int, Tuple[float, float]],
+    ) -> None:
+        if not doc or getattr(doc, "is_closed", False):
+            return
+        num_pages = len(doc)
+        self._layout_verify_gen += 1
+        gen = self._layout_verify_gen
+        self._cancel_layout_verify_timer()
+        vp_ref = weakref.ref(self)
+
+        def _worker():
+            all_sizes: Dict[int, Tuple[float, float]] = dict(seeded_sizes)
+            found_mixed = False
+            exp_w, exp_h = expected_dim
+            try:
+                with pdf_handler.acquire_worker_doc(doc, allow_readonly=True) as (scan_doc, needs_main_lock):
+                    doc_lock = pdf_handler.get_doc_lock(doc) if needs_main_lock else None
+                    for start_idx in range(0, num_pages, _SPLIT_LAZY_LAYOUT_CHUNK):
+                        vp = vp_ref()
+                        if (
+                            vp is None
+                            or vp._layout_verify_gen != gen
+                            or getattr(doc, "is_closed", False)
+                            or getattr(scan_doc, "is_closed", False)
+                        ):
+                            return
+                        end_idx = min(num_pages, start_idx + _SPLIT_LAZY_LAYOUT_CHUNK)
+                        with (doc_lock if doc_lock is not None else contextlib.nullcontext()):
+                            if getattr(doc, "is_closed", False) or getattr(scan_doc, "is_closed", False):
+                                return
+                            for i in range(start_idx, end_idx):
+                                dim = all_sizes.get(i)
+                                if dim is None:
+                                    dim = SecondaryPdfViewport._query_doc_page_dimension(scan_doc, i)
+                                    all_sizes[i] = dim
+                                if not found_mixed and (
+                                    abs(dim[0] - exp_w) > 0.001 or abs(dim[1] - exp_h) > 0.001
+                                ):
+                                    found_mixed = True
+                        if end_idx < num_pages:
+                            time.sleep(0.004)
+            except Exception as e:
+                print(f"Warning: split-view async layout verification failed: {e}")
+                return
+
+            def _apply_verified():
+                vp = vp_ref()
+                if (
+                    vp is None
+                    or vp._layout_verify_gen != gen
+                    or vp.doc is not doc
+                    or getattr(doc, "is_closed", False)
+                ):
+                    return GLib.SOURCE_REMOVE
+                vp._page_sizes_cache = all_sizes
+                vp._lazy_layout_verified = True
+                if found_mixed or not vp._is_geometry_uniform:
+                    anchor_page, anchor_frac = vp.get_scroll_position()
+                    vp._is_geometry_uniform = False
+                    vp._recompute_layout()
+                    vp._scroll_to_page_offset(anchor_page, anchor_frac)
+                    vp.drawing_area.queue_draw()
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_apply_verified)
+
+        def _launch_worker():
+            vp = vp_ref()
+            if vp is None:
+                return GLib.SOURCE_REMOVE
+            vp._layout_verify_timer_id = None
+            if (
+                vp._layout_verify_gen != gen
+                or vp.doc is not doc
+                or getattr(doc, "is_closed", False)
+            ):
+                return GLib.SOURCE_REMOVE
+            threading.Thread(target=_worker, daemon=True, name="split-layout-verify").start()
+            return GLib.SOURCE_REMOVE
+
+        self._layout_verify_timer_id = GLib.timeout_add(50, _launch_worker)
 
     def _recompute_layout(self) -> None:
         if not self._is_doc_valid():
             self._page_offsets = []
             self._total_height = 0.0
             self._max_width = 0.0
+            self._is_geometry_uniform = False
+            self._uniform_page_size = None
             self.drawing_area.set_content_width(1)
             self.drawing_area.set_content_height(1)
             return
@@ -225,20 +384,73 @@ class SecondaryPdfViewport(Gtk.Box):
         num_pages = len(self.doc)
         gap = SPLIT_PAGE_GAP
         zoom = float(self.zoom_level)
-        offsets: List[Tuple[float, float, float]] = []
-        y = gap
-        max_w = 0.0
 
-        for idx in range(num_pages):
-            bw, bh = self._fast_page_dimension(idx)
+        if len(self._page_sizes_cache) != num_pages:
+            if num_pages > _SPLIT_LAZY_LAYOUT_THRESHOLD and not self._lazy_layout_verified:
+                if self._uniform_page_size is None:
+                    cur_p = max(0, min(num_pages - 1, int(self.current_page_index)))
+                    sample_indices = sorted({
+                        0,
+                        min(1, num_pages - 1),
+                        min(2, num_pages - 1),
+                        max(0, cur_p - 1),
+                        cur_p,
+                        min(num_pages - 1, cur_p + 1),
+                        num_pages // 2,
+                    })
+                    for idx in sample_indices:
+                        self._fast_page_dimension(idx)
+                    preferred = (cur_p, 1, 2, 0) if cur_p > 0 else (1, 2, 0)
+                    dominant_dim = pdf_handler.choose_dominant_page_dim(self._page_sizes_cache, preferred)
+                    sampled_uniform = all(
+                        abs(d[0] - dominant_dim[0]) <= 0.001 and abs(d[1] - dominant_dim[1]) <= 0.001
+                        for d in self._page_sizes_cache.values()
+                    )
+                    self._is_geometry_uniform = sampled_uniform
+                    self._uniform_page_size = dominant_dim
+                    self._start_async_layout_verification(
+                        self.doc,
+                        dominant_dim,
+                        dict(self._page_sizes_cache),
+                    )
+            else:
+                is_uniform = True
+                first_dim = None
+                for idx in range(num_pages):
+                    dim = self._fast_page_dimension(idx)
+                    if first_dim is None:
+                        first_dim = dim
+                    elif is_uniform and (abs(dim[0] - first_dim[0]) > 0.001 or abs(dim[1] - first_dim[1]) > 0.001):
+                        is_uniform = False
+                self._is_geometry_uniform = is_uniform
+                self._uniform_page_size = first_dim
+                self._lazy_layout_verified = True
+
+        if self._is_geometry_uniform and self._uniform_page_size is not None:
+            bw, bh = self._uniform_page_size
             pw = max(1.0, bw * zoom)
             ph = max(1.0, bh * zoom)
-            offsets.append((y, pw, ph))
-            if pw > max_w:
-                max_w = pw
-            y += ph + gap
+            y = gap + num_pages * (ph + gap)
+            max_w = pw
+            self._page_offsets = _SplitUniformPageOffsets(num_pages, gap, pw, ph)
+        else:
+            offsets: List[Tuple[float, float, float]] = []
+            y = gap
+            max_w = 0.0
+            fallback_dim = self._uniform_page_size
+            for idx in range(num_pages):
+                dim = self._page_sizes_cache.get(idx)
+                if dim is None:
+                    dim = fallback_dim if fallback_dim is not None else self._fast_page_dimension(idx)
+                bw, bh = dim
+                pw = max(1.0, bw * zoom)
+                ph = max(1.0, bh * zoom)
+                offsets.append((y, pw, ph))
+                if pw > max_w:
+                    max_w = pw
+                y += ph + gap
+            self._page_offsets = offsets
 
-        self._page_offsets = offsets
         self._total_height = y
         self._max_width = max_w
 
@@ -256,8 +468,15 @@ class SecondaryPdfViewport(Gtk.Box):
 
     def set_document(self, doc, initial_page: int = 0, zoom_level: Optional[float] = None) -> None:
         """Bind a read-only reference to `doc` (or clear when `doc is None`)."""
+        self._layout_verify_gen += 1
+        self._cancel_layout_verify_timer()
         self.doc = doc
         self._page_sizes_cache.clear()
+        self._is_geometry_uniform = False
+        self._uniform_page_size = None
+        self._lazy_layout_verified = False
+        self._inflight_surface_keys.clear()
+        self._inflight_tile_keys.clear()
         if zoom_level is not None:
             self.zoom_level = max(MIN_SPLIT_ZOOM, min(MAX_SPLIT_ZOOM, float(zoom_level)))
         if self._is_doc_valid():
@@ -272,7 +491,14 @@ class SecondaryPdfViewport(Gtk.Box):
 
     def refresh_document_geometry(self, keep_page: bool = True) -> None:
         """Rebuild cached dimensions and redraw after page add/delete/rotate or filter changes."""
+        self._layout_verify_gen += 1
+        self._cancel_layout_verify_timer()
         self._page_sizes_cache.clear()
+        self._is_geometry_uniform = False
+        self._uniform_page_size = None
+        self._lazy_layout_verified = False
+        self._inflight_surface_keys.clear()
+        self._inflight_tile_keys.clear()
         if self._is_doc_valid():
             if keep_page:
                 self.current_page_index = max(0, min(len(self.doc) - 1, self.current_page_index))
@@ -525,6 +751,41 @@ class SecondaryPdfViewport(Gtk.Box):
     # Cairo draw routine (color-filter aware & thread-local async backed)
     # ------------------------------------------------------------------
 
+    def _get_visible_viewport_rect(self, alloc_w: float, alloc_h: float) -> Tuple[float, float, float, float]:
+        """Return `(scroll_x, scroll_y, vp_w, vp_h)` for tile visibility culling."""
+        v_adj = self.scroll_window.get_vadjustment()
+        h_adj = self.scroll_window.get_hadjustment()
+        scroll_x = float(h_adj.get_value()) if h_adj is not None else 0.0
+        scroll_y = float(v_adj.get_value()) if v_adj is not None else 0.0
+        vp_w = (
+            float(h_adj.get_page_size())
+            if h_adj is not None and h_adj.get_page_size() > 0
+            else float(max(alloc_w, self.scroll_window.get_allocated_width(), 600.0))
+        )
+        vp_h = (
+            float(v_adj.get_page_size())
+            if v_adj is not None and v_adj.get_page_size() > 0
+            else float(max(alloc_h, self.scroll_window.get_allocated_height(), 600.0))
+        )
+        return (scroll_x, scroll_y, vp_w, vp_h)
+
+    def _schedule_redraw(self) -> None:
+        """Coalesce async surface/tile completion callbacks into a single idle redraw."""
+        if self._redraw_scheduled:
+            return
+        self._redraw_scheduled = True
+        self_ref = weakref.ref(self)
+
+        def _flush():
+            obj = self_ref()
+            if obj is not None:
+                obj._redraw_scheduled = False
+                if obj.get_visible():
+                    obj.drawing_area.queue_draw()
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(_flush)
+
     def _on_draw(self, area, cr, width: int, height: int) -> None:
         cr.set_source_rgb(0.42, 0.42, 0.42)
         cr.paint()
@@ -538,13 +799,13 @@ class SecondaryPdfViewport(Gtk.Box):
         visible_pages = self.get_visible_page_indices(margin=24.0)
         device_scale = pdf_handler.resolve_device_scale(widget=area, cr=cr)
         placeholder_rgb = pdf_handler.get_reading_mode_page_placeholder_rgb()
+        active_color_mode = pdf_handler.get_reading_color_mode()
+        tiler = pdf_handler.get_tiled_page_renderer()
+        pool = pdf_handler.get_page_rasterizer_pool()
+        zoom = float(self.zoom_level)
+        zoom_rounded = round(zoom, 4)
+        doc_id = id(self.doc)
         self_ref = weakref.ref(self)
-
-        def _on_surface_ready(_surf=None):
-            obj = self_ref()
-            if obj is not None and obj.get_visible():
-                obj.drawing_area.queue_draw()
-            return False
 
         for p_idx in visible_pages:
             py, pw, ph = self._page_offsets[p_idx]
@@ -557,22 +818,144 @@ class SecondaryPdfViewport(Gtk.Box):
             cr.fill()
             cr.restore()
 
-            surf = pdf_handler.peek_page_cairo_surface(self.doc, p_idx, self.zoom_level, device_scale=device_scale)
+            page_unscaled_w = pw / max(zoom, 0.001)
+            page_unscaled_h = ph / max(zoom, 0.001)
+            use_tiling = tiler.is_tiling_required(
+                page_unscaled_w, page_unscaled_h, zoom, device_scale=device_scale
+            )
+
+            if use_tiling:
+                vp_rect = self._get_visible_viewport_rect(float(width), float(height))
+                visible_tiles = tiler.get_visible_tile_coords(
+                    px, py, page_unscaled_w, page_unscaled_h, zoom, vp_rect, margin_tiles=1
+                )
+                active_tile_set = set(visible_tiles)
+                best_fallback = None
+                looked_up_fallback = False
+
+                cr.save()
+                cr.rectangle(px, py, pw, ph)
+                cr.clip()
+                for col, row in visible_tiles:
+                    tx0, ty0, tw, th = tiler.get_tile_pixel_rect(
+                        col, row, page_unscaled_w, page_unscaled_h, zoom
+                    )
+                    tile_surf = tiler.peek_tile(
+                        self.doc, p_idx, zoom, col, row, device_scale=device_scale
+                    )
+                    if tile_surf is None and not self.async_rendering:
+                        tile_surf = tiler.render_tile(
+                            self.doc, p_idx, zoom, col, row, device_scale=device_scale
+                        )
+
+                    if (
+                        tile_surf is not None
+                        and getattr(tile_surf, "get_width", lambda: 0)() > 0
+                        and getattr(tile_surf, "get_height", lambda: 0)() > 0
+                    ):
+                        cr.save()
+                        cr.set_source_surface(tile_surf, px + tx0, py + ty0)
+                        cr.rectangle(px + tx0, py + ty0, tw, th)
+                        cr.fill()
+                        cr.restore()
+                    else:
+                        if self.async_rendering:
+                            tiler_gen = tiler._doc_generations.get(doc_id, 0)
+                            tile_req_key = (
+                                doc_id,
+                                tiler_gen,
+                                p_idx,
+                                zoom_rounded,
+                                col,
+                                row,
+                                device_scale,
+                                active_color_mode,
+                            )
+                            if tile_req_key not in self._inflight_tile_keys:
+                                self._inflight_tile_keys.add(tile_req_key)
+
+                                def _on_tile_ready(_c, _r, _surf, req_key=tile_req_key):
+                                    obj = self_ref()
+                                    if obj is None:
+                                        return
+                                    obj._inflight_tile_keys.discard(req_key)
+                                    obj._schedule_redraw()
+
+                                tiler.request_tile(
+                                    self.doc,
+                                    p_idx,
+                                    zoom,
+                                    col,
+                                    row,
+                                    callback=_on_tile_ready,
+                                    device_scale=device_scale,
+                                )
+
+                        if not looked_up_fallback:
+                            best_fallback = pool.find_best_cached_surface(
+                                self.doc, p_idx, zoom, device_scale=device_scale
+                            )
+                            looked_up_fallback = True
+
+                        rendered_tile_fallback = False
+                        if best_fallback is not None:
+                            alt_surf, alt_zoom = best_fallback
+                            if alt_zoom > 0:
+                                alt_sx, alt_sy = alt_surf.get_device_scale() if hasattr(alt_surf, "get_device_scale") else (1.0, 1.0)
+                                logical_sw = max(1e-3, float(alt_surf.get_width()) / max(alt_sx, 1e-3))
+                                logical_sh = max(1e-3, float(alt_surf.get_height()) / max(alt_sy, 1e-3))
+                                cr.save()
+                                cr.rectangle(px + tx0, py + ty0, tw, th)
+                                cr.clip()
+                                cr.translate(px, py)
+                                cr.scale(pw / logical_sw, ph / logical_sh)
+                                cr.set_source_surface(alt_surf, 0, 0)
+                                pat = cr.get_source()
+                                if pat is not None:
+                                    pat.set_filter(cairo.FILTER_BILINEAR)
+                                cr.paint()
+                                cr.restore()
+                                rendered_tile_fallback = True
+
+                        if not rendered_tile_fallback:
+                            cr.set_source_rgb(*placeholder_rgb)
+                            cr.rectangle(px + tx0, py + ty0, tw, th)
+                            cr.fill()
+
+                cr.restore()
+                tiler.prune_distant_tiles(self.doc, p_idx, zoom, active_tile_set)
+                continue
+
+            surf = pdf_handler.peek_page_cairo_surface(self.doc, p_idx, zoom, device_scale=device_scale)
             if surf is None:
                 if self.async_rendering:
-                    pdf_handler.request_page_cairo_surface(
-                        self.doc,
-                        p_idx,
-                        self.zoom_level,
-                        callback=lambda _s: GLib.idle_add(_on_surface_ready),
-                        progressive=True,
-                        device_scale=device_scale,
-                    )
+                    pool_gen = pool.get_generation(doc_id)
+                    surf_req_key = (doc_id, pool_gen, p_idx, zoom_rounded, device_scale, active_color_mode)
+                    if surf_req_key not in self._inflight_surface_keys:
+                        self._inflight_surface_keys.add(surf_req_key)
+
+                        def _on_surf_ready(cb_p_idx, cb_zoom, _surf, req_key=surf_req_key):
+                            obj = self_ref()
+                            if obj is None:
+                                return
+                            # Clear in-flight tracking when target zoom arrives (ignore preview completions)
+                            if abs(float(cb_zoom) - zoom_rounded) < 0.001 or cb_p_idx != p_idx:
+                                obj._inflight_surface_keys.discard(req_key)
+                            obj._schedule_redraw()
+
+                        pdf_handler.request_page_cairo_surface(
+                            self.doc,
+                            p_idx,
+                            zoom,
+                            callback=_on_surf_ready,
+                            progressive=True,
+                            device_scale=device_scale,
+                        )
                 else:
                     surf = pdf_handler.get_page_cairo_surface(
                         self.doc,
                         p_idx,
-                        self.zoom_level,
+                        zoom,
                         device_scale=device_scale,
                     )
 
@@ -580,14 +963,31 @@ class SecondaryPdfViewport(Gtk.Box):
             cr.rectangle(px, py, pw, ph)
             cr.clip()
             if surf is not None:
-                sw = max(1, surf.get_width())
-                sh = max(1, surf.get_height())
+                sx, sy = surf.get_device_scale() if hasattr(surf, "get_device_scale") else (1.0, 1.0)
+                logical_sw = max(1e-3, float(surf.get_width()) / max(sx, 1e-3))
+                logical_sh = max(1e-3, float(surf.get_height()) / max(sy, 1e-3))
                 cr.translate(px, py)
-                cr.scale(pw / float(sw), ph / float(sh))
+                cr.scale(pw / logical_sw, ph / logical_sh)
                 cr.set_source_surface(surf, 0, 0)
                 cr.paint()
             else:
-                cr.set_source_rgb(*placeholder_rgb)
-                cr.rectangle(px, py, pw, ph)
-                cr.fill()
+                best_match = pool.find_best_cached_surface(
+                    self.doc, p_idx, zoom, device_scale=device_scale
+                )
+                if best_match is not None and best_match[1] > 0:
+                    alt_surf, _alt_zoom = best_match
+                    alt_sx, alt_sy = alt_surf.get_device_scale() if hasattr(alt_surf, "get_device_scale") else (1.0, 1.0)
+                    logical_sw = max(1e-3, float(alt_surf.get_width()) / max(alt_sx, 1e-3))
+                    logical_sh = max(1e-3, float(alt_surf.get_height()) / max(alt_sy, 1e-3))
+                    cr.translate(px, py)
+                    cr.scale(pw / logical_sw, ph / logical_sh)
+                    cr.set_source_surface(alt_surf, 0, 0)
+                    pat = cr.get_source()
+                    if pat is not None:
+                        pat.set_filter(cairo.FILTER_BILINEAR)
+                    cr.paint()
+                else:
+                    cr.set_source_rgb(*placeholder_rgb)
+                    cr.rectangle(px, py, pw, ph)
+                    cr.fill()
             cr.restore()

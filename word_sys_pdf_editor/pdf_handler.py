@@ -78,6 +78,7 @@ class BoundedLRUCache(dict):
         self.max_bytes = int(max_bytes)
         self.current_bytes = 0
         self._item_sizes = {}
+        self._prefix_index: Dict[Tuple[Any, Any], set] = {}
 
     def _estimate_size(self, value) -> int:
         if value is None:
@@ -113,6 +114,8 @@ class BoundedLRUCache(dict):
                 self.current_bytes -= old_size
                 super().__delitem__(key)
             super().__setitem__(key, value)
+            if isinstance(key, tuple) and len(key) >= 2:
+                self._prefix_index.setdefault((key[0], key[1]), set()).add(key)
             self._item_sizes[key] = new_size
             self.current_bytes += new_size
             self._evict_as_needed()
@@ -137,6 +140,13 @@ class BoundedLRUCache(dict):
                 self.current_bytes = max(0, self.current_bytes - size)
                 val = super().__getitem__(key)
                 super().__delitem__(key)
+                if isinstance(key, tuple) and len(key) >= 2:
+                    prefix = (key[0], key[1])
+                    bucket = self._prefix_index.get(prefix)
+                    if bucket is not None:
+                        bucket.discard(key)
+                        if not bucket:
+                            self._prefix_index.pop(prefix, None)
                 return val
             if args:
                 return args[0]
@@ -149,8 +159,17 @@ class BoundedLRUCache(dict):
     def clear(self):
         with self._lock:
             self._item_sizes.clear()
+            self._prefix_index.clear()
             self.current_bytes = 0
             super().clear()
+
+    def peek_by_prefix(self, doc_id: Any, page_index: Any) -> List[Tuple[Any, Any]]:
+        """Return matching `(key, value)` pairs for `(doc_id, page_index)` without mutating LRU order."""
+        with self._lock:
+            bucket = self._prefix_index.get((doc_id, page_index))
+            if not bucket:
+                return []
+            return [(k, dict.__getitem__(self, k)) for k in bucket if k in self]
 
     def set_budget(self, max_items: Optional[int] = None, max_bytes: Optional[int] = None):
         """Update cache boundaries dynamically."""
@@ -958,10 +977,50 @@ def update_page_cairo_surface_rect(doc, page_index, zoom_level, rect, device_sca
         print(f"Error updating cached sub-rectangle for page {page_index}: {e}")
         return False
 
+def _compute_default_rasterizer_workers(is_eco: bool = False) -> int:
+    """Compute target rasterizer worker count scaled to CPU cores (capped for memory safety)."""
+    if is_eco:
+        return 2
+    return min(4, max(2, (os.cpu_count() or 2) // 2))
+
+
+def choose_dominant_page_dim(
+    seeded: Dict[int, Tuple[float, float]],
+    preferred_indices: Tuple[int, ...],
+) -> Tuple[float, float]:
+    """Return the modal `(width, height)` from sampled pages, breaking ties by `preferred_indices`."""
+    counts: Dict[Tuple[float, float], int] = {}
+    first_by_bucket: Dict[Tuple[float, float], Tuple[float, float]] = {}
+    for idx, dim in seeded.items():
+        bucket = (round(float(dim[0]), 1), round(float(dim[1]), 1))
+        counts[bucket] = counts.get(bucket, 0) + 1
+        if bucket not in first_by_bucket:
+            first_by_bucket[bucket] = dim
+
+    if not counts:
+        return (595.0, 842.0)
+
+    max_count = max(counts.values())
+    best_buckets = {b for b, c in counts.items() if c == max_count}
+    for pref_idx in preferred_indices:
+        if pref_idx in seeded:
+            dim = seeded[pref_idx]
+            bucket = (round(float(dim[0]), 1), round(float(dim[1]), 1))
+            if bucket in best_buckets:
+                return dim
+    for bucket in best_buckets:
+        return first_by_bucket[bucket]
+    return (595.0, 842.0)
+
+
 class PageRasterizerPool:
     """Dedicated worker pool for asynchronous background Cairo page surface rendering."""
 
-    def __init__(self, max_workers: int = 2):
+    def __init__(self, max_workers: Optional[int] = None):
+        if max_workers is None:
+            max_workers = _compute_default_rasterizer_workers(False)
+        else:
+            max_workers = max(1, int(max_workers))
         self.max_workers = max_workers
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="page-rasterizer")
         try:
@@ -977,6 +1036,12 @@ class PageRasterizerPool:
         self._active_futures: Dict[Tuple[int, int, float], Any] = {}
         self._latest_requested_zoom: Dict[Tuple[int, int], float] = {}
         self._is_eco_mode: bool = False
+        self._eco_semaphore = threading.Semaphore(2)
+
+    @property
+    def effective_workers(self) -> int:
+        """Active concurrency limit respecting runtime Eco Mode toggle."""
+        return min(2, self.max_workers) if self._is_eco_mode else self.max_workers
 
     def set_eco_mode(self, is_eco: bool):
         with self._lock:
@@ -1026,21 +1091,18 @@ class PageRasterizerPool:
         global _cairo_page_cache, _preview_page_cache
         candidates = []
         for store in (_cairo_page_cache, _preview_page_cache):
-            with getattr(store, '_lock', threading.Lock()):
-                for k in list(store.keys()):
-                    if k[0] == doc_id and k[1] == page_index:
-                        key_mode = k[4] if len(k) >= 5 else "normal"
-                        if key_mode != active_mode:
-                            continue
-                        surf = store.get(k)
-                        if (
-                            surf is not None
-                            and getattr(surf, 'get_width', lambda: 0)() > 0
-                            and getattr(surf, 'get_height', lambda: 0)() > 0
-                        ):
-                            key_scale = float(k[3]) if len(k) >= 4 else 1.0
-                            scale_mismatch = 0 if abs(key_scale - scale_norm) < 0.001 else 1
-                            candidates.append((surf, float(k[2]), scale_mismatch))
+            for k, surf in store.peek_by_prefix(doc_id, page_index):
+                key_mode = k[4] if len(k) >= 5 else "normal"
+                if key_mode != active_mode:
+                    continue
+                if (
+                    surf is not None
+                    and getattr(surf, 'get_width', lambda: 0)() > 0
+                    and getattr(surf, 'get_height', lambda: 0)() > 0
+                ):
+                    key_scale = float(k[3]) if len(k) >= 4 else 1.0
+                    scale_mismatch = 0 if abs(key_scale - scale_norm) < 0.001 else 1
+                    candidates.append((surf, float(k[2]), scale_mismatch))
 
         if not candidates:
             with _stale_page_cache_lock:
@@ -1096,20 +1158,45 @@ class PageRasterizerPool:
                 self.request_surface(doc, page_index, preview_zoom, callback=callback, defer=defer, progressive=False, device_scale=scale_norm)
 
         with self._lock:
-            self._latest_requested_zoom[(doc_id, page_index)] = zoom_rounded
+            if not _is_preview_zoom(zoom_rounded):
+                self._latest_requested_zoom[(doc_id, page_index)] = zoom_rounded
             gen = self._doc_generations.get(doc_id, 0)
             if task_key in self._pending_callbacks:
-                if callback:
+                if callback and callback not in self._pending_callbacks[task_key]:
                     self._pending_callbacks[task_key].append(callback)
                 return
 
             self._pending_callbacks[task_key] = [callback] if callback else []
 
         def _render_worker(d, p_idx, z_val, s_val, t_key, expected_gen):
+            if getattr(d, 'is_closed', False):
+                with self._lock:
+                    self._pending_callbacks.pop(t_key, None)
+                    self._active_futures.pop(t_key, None)
+                return
+
+            with self._lock:
+                cur_gen = self._doc_generations.get(doc_id, 0)
+                if cur_gen != expected_gen or t_key not in self._pending_callbacks:
+                    self._pending_callbacks.pop(t_key, None)
+                    self._active_futures.pop(t_key, None)
+                    return
+                if not _is_preview_zoom(z_val):
+                    latest_z = self._latest_requested_zoom.get((doc_id, p_idx))
+                    if latest_z is not None and abs(latest_z - z_val) > 0.001:
+                        self._pending_callbacks.pop(t_key, None)
+                        self._active_futures.pop(t_key, None)
+                        return
+                use_eco_cap = bool(self._is_eco_mode and self.max_workers > 2)
+
             try:
                 if getattr(d, 'is_closed', False):
-                    return
-                surf = get_page_cairo_surface(d, p_idx, z_val, device_scale=s_val, use_worker_handle=True)
+                    surf = None
+                elif use_eco_cap:
+                    with self._eco_semaphore:
+                        surf = get_page_cairo_surface(d, p_idx, z_val, device_scale=s_val, use_worker_handle=True)
+                else:
+                    surf = get_page_cairo_surface(d, p_idx, z_val, device_scale=s_val, use_worker_handle=True)
             except Exception:
                 surf = None
 
@@ -1179,16 +1266,18 @@ class PageRasterizerPool:
             if doc is None:
                 self._pending_callbacks.clear()
                 for fut in list(self._active_futures.values()):
-                    if fut and not fut.running():
+                    if fut:
                         fut.cancel()
                 self._active_futures.clear()
             else:
                 doc_id = id(doc)
-                keys_to_del = [k for k in self._pending_callbacks if k[0] == doc_id]
+                keys_to_del = {k for k in self._pending_callbacks if k[0] == doc_id} | {
+                    k for k in self._active_futures if k[0] == doc_id
+                }
                 for k in keys_to_del:
                     self._pending_callbacks.pop(k, None)
                     fut = self._active_futures.pop(k, None)
-                    if fut and not fut.running():
+                    if fut:
                         fut.cancel()
 
     def forget_doc(self, doc_id: int):
@@ -1212,7 +1301,7 @@ class PageRasterizerPool:
 def get_page_rasterizer_pool() -> PageRasterizerPool:
     global _page_rasterizer_pool
     if _page_rasterizer_pool is None:
-        _page_rasterizer_pool = PageRasterizerPool(max_workers=2)
+        _page_rasterizer_pool = PageRasterizerPool(max_workers=None)
         _page_rasterizer_pool.set_eco_mode(_current_eco_mode)
     return _page_rasterizer_pool
 
@@ -1403,10 +1492,18 @@ class TiledPageRenderer:
             self._pending_callbacks[task_key] = [callback] if callback else []
 
         def _worker(d, p_idx, z_val, c, r, s_val, t_key, expected_gen):
+            with self._lock:
+                cur_gen = self._doc_generations.get(doc_id, 0)
+                if cur_gen != expected_gen or t_key not in self._pending_callbacks or getattr(d, 'is_closed', False):
+                    self._pending_callbacks.pop(t_key, None)
+                    self._active_futures.pop(t_key, None)
+                    return
+
             try:
                 if getattr(d, 'is_closed', False):
-                    return
-                surf = self.render_tile(d, p_idx, z_val, c, r, device_scale=s_val, use_worker_handle=True)
+                    surf = None
+                else:
+                    surf = self.render_tile(d, p_idx, z_val, c, r, device_scale=s_val, use_worker_handle=True)
             except Exception:
                 surf = None
 
@@ -1464,7 +1561,7 @@ class TiledPageRenderer:
                 self._tile_cache.clear()
                 self._pending_callbacks.clear()
                 for fut in list(self._active_futures.values()):
-                    if fut and not fut.running():
+                    if fut:
                         fut.cancel()
                 self._active_futures.clear()
                 self._doc_generations.clear()
@@ -1477,7 +1574,7 @@ class TiledPageRenderer:
             for k in list(self._active_futures.keys()):
                 if k[0] == doc_id and (page_index is None or k[1] == page_index):
                     fut = self._active_futures.pop(k, None)
-                    if fut and not fut.running():
+                    if fut:
                         fut.cancel()
             for k in list(self._tile_cache.keys()):
                 if k[0] == doc_id and (page_index is None or k[1] == page_index):
@@ -10828,11 +10925,124 @@ def sign_pdf_document(
 
 
 
+_XREF_REF_RE = re.compile(r"(\d+)\s+0\s+R")
+
+
+def _has_pdf_signature_indicators(doc_or_bytes_or_path) -> Optional[bool]:
+    """Fast-path check returning False if a PDF provably has zero `/Sig` fields.
+
+    Returns ``False`` when no signature fields exist (allowing callers to skip
+    importing ``digital_signature`` / ``pyhanko``), ``True`` when signature
+    indicators exist, or ``None`` to fall back safely to full inspection.
+    """
+    try:
+        if isinstance(doc_or_bytes_or_path, (bytes, bytearray)):
+            return (b"/Sig" in doc_or_bytes_or_path) or (b"/ByteRange" in doc_or_bytes_or_path)
+
+        if hasattr(doc_or_bytes_or_path, "pdf_catalog") and hasattr(doc_or_bytes_or_path, "xref_get_key"):
+            doc = doc_or_bytes_or_path
+            lock = get_doc_lock(doc)
+            with (lock if lock is not None else contextlib.nullcontext()):
+                if getattr(doc, "is_closed", False):
+                    return False
+                if not getattr(doc, "is_pdf", True):
+                    return False
+                catalog = doc.pdf_catalog()
+                if catalog <= 0:
+                    return None
+                acro_type, acro_val = doc.xref_get_key(catalog, "AcroForm")
+                if acro_type == "null":
+                    return False
+                queue_xrefs: Optional[List[int]] = None
+                if acro_type == "xref":
+                    parts = acro_val.split()
+                    if not parts:
+                        return None
+                    acro_xref = int(parts[0])
+                    sf_type, sf_val = doc.xref_get_key(acro_xref, "SigFlags")
+                    if sf_type == "int" and int(sf_val) > 0:
+                        return True
+                    f_type, f_val = doc.xref_get_key(acro_xref, "Fields")
+                    if f_type == "null":
+                        return False
+                    if f_type == "array":
+                        queue_xrefs = [int(m) for m in _XREF_REF_RE.findall(f_val)]
+                        if not queue_xrefs and f_val.replace(" ", "") != "[]":
+                            return None
+                    else:
+                        return None
+                elif acro_type == "dict":
+                    if "/Sig" in acro_val or "/SigFlags" in acro_val:
+                        return True
+                    fields_pos = acro_val.find("/Fields")
+                    if fields_pos < 0:
+                        return None
+                    sub = acro_val[fields_pos + len("/Fields"):].lstrip()
+                    if sub.startswith("["):
+                        close_idx = sub.find("]")
+                        if close_idx < 0:
+                            return None
+                        f_inner = sub[1:close_idx].strip()
+                        if not f_inner:
+                            return False
+                        queue_xrefs = [int(m) for m in _XREF_REF_RE.findall(f_inner)]
+                        if not queue_xrefs:
+                            return None
+                    else:
+                        return None
+                else:
+                    return None
+
+                visited: Set[int] = set()
+                while queue_xrefs:
+                    if len(visited) >= 2000:
+                        return None
+                    fxref = queue_xrefs.pop()
+                    if fxref in visited or fxref <= 0:
+                        continue
+                    visited.add(fxref)
+                    ft_type, ft_val = doc.xref_get_key(fxref, "FT")
+                    if ft_type == "name" and ft_val.strip() == "/Sig":
+                        return True
+                    v_type, v_val = doc.xref_get_key(fxref, "V")
+                    if v_type == "dict" and ("/ByteRange" in v_val or "/Sig" in v_val):
+                        return True
+                    if v_type == "xref":
+                        vp = v_val.split()
+                        if vp:
+                            v_xref = int(vp[0])
+                            if v_xref > 0:
+                                vt_t, vt_v = doc.xref_get_key(v_xref, "Type")
+                                br_t, _ = doc.xref_get_key(v_xref, "ByteRange")
+                                if (vt_t == "name" and vt_v.strip() == "/Sig") or br_t != "null":
+                                    return True
+                    k_type, k_val = doc.xref_get_key(fxref, "Kids")
+                    if k_type == "array":
+                        queue_xrefs.extend(int(m) for m in _XREF_REF_RE.findall(k_val))
+                    elif k_type == "xref":
+                        kp = k_val.split()
+                        if kp:
+                            queue_xrefs.append(int(kp[0]))
+                    elif k_type != "null":
+                        return None
+                return False
+
+        if isinstance(doc_or_bytes_or_path, str) and os.path.isfile(doc_or_bytes_or_path):
+            with open(doc_or_bytes_or_path, "rb") as f:
+                data = f.read()
+            return (b"/Sig" in data) or (b"/ByteRange" in data)
+    except Exception:
+        return None
+    return None
+
+
 def inspect_document_signatures(doc_or_bytes_or_path) -> List[Dict[str, Any]]:
     """
     Inspect all digital signatures in a document and determine cryptographic integrity.
     Accepts a PyMuPDF Document instance, file path string, or raw bytes.
     """
+    if _has_pdf_signature_indicators(doc_or_bytes_or_path) is False:
+        return []
     from .digital_signature import inspect_pdf_signatures
     if hasattr(doc_or_bytes_or_path, "name") and doc_or_bytes_or_path.name and os.path.exists(doc_or_bytes_or_path.name):
         try:
