@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import unicodedata
-from typing import Callable, Dict, List, Optional, Set, Tuple
+import weakref
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import gi
 
@@ -60,6 +62,7 @@ def compute_visible_toc_indices(
     entries: List[TocEntry],
     collapsed_ids: Set[str],
     filter_query: str = "",
+    _tree_meta: Optional[Tuple[List[int], List[bool], List[int]]] = None,
 ) -> List[int]:
     """Return ordered flat indices of TOC entries visible under current collapse and filter states.
 
@@ -70,7 +73,9 @@ def compute_visible_toc_indices(
     if n == 0:
         return []
 
-    parent_of, _has_children, subtree_end = build_toc_tree_meta(entries)
+    parent_of, _has_children, subtree_end = (
+        _tree_meta if (_tree_meta is not None and len(_tree_meta[0]) == n) else build_toc_tree_meta(entries)
+    )
     norm_q = _norm_filter_text((filter_query or "").strip())
 
     if norm_q:
@@ -514,6 +519,151 @@ class TocEntryDialog(Adw.Window):
         self.close()
 
 
+class _TocPreviewRowItem(GObject.Object):
+    """Lightweight virtualized list item for Auto-Generate TOC and Link In-Page TOC preview dialogs."""
+
+    __gtype_name__ = "TocPreviewRowItem"
+
+    def __init__(
+        self,
+        title: str,
+        badge: str,
+        payload: Any,
+        level: int = 1,
+        checked: bool = True,
+        show_level: bool = False,
+    ):
+        super().__init__()
+        self.title = str(title or "")
+        self.badge = str(badge or "")
+        self.payload = payload
+        self.level = int(level or 1)
+        self.checked = bool(checked)
+        self.show_level = bool(show_level)
+        self._bound_chk: Optional[Gtk.CheckButton] = None
+
+
+class _PreviewCheckProxy:
+    """Compatibility wrapper mirroring Gtk.CheckButton get_active/set_active for virtualized rows."""
+
+    def __init__(self, row_item: _TocPreviewRowItem, on_changed: Optional[Callable[[], None]] = None):
+        self._item = row_item
+        self._on_changed = on_changed
+
+    def get_active(self) -> bool:
+        return bool(self._item.checked)
+
+    def set_active(self, active: bool) -> None:
+        bval = bool(active)
+        if self._item.checked != bval:
+            self._item.checked = bval
+            bound = self._item._bound_chk
+            if bound is not None and bound.get_active() != bval:
+                bound._syncing_item = True
+                try:
+                    bound.set_active(bval)
+                finally:
+                    bound._syncing_item = False
+            if self._on_changed is not None:
+                self._on_changed()
+
+
+def _create_toc_preview_listview(
+    store: Gio.ListStore,
+    on_toggle_cb: Callable[[], None],
+) -> Gtk.ListView:
+    """Build a virtualized Gtk.ListView with checkbox, optional level badge, title, and route/page label."""
+    factory = Gtk.SignalListItemFactory()
+
+    def _on_setup(_factory, list_item: Gtk.ListItem) -> None:
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row_box.set_margin_top(4)
+        row_box.set_margin_bottom(4)
+        row_box.set_margin_start(8)
+        row_box.set_margin_end(8)
+
+        chk = Gtk.CheckButton()
+        row_box.append(chk)
+
+        lvl_lbl = Gtk.Label()
+        lvl_lbl.add_css_class("dim-label")
+        lvl_lbl.add_css_class("caption")
+        row_box.append(lvl_lbl)
+
+        title_lbl = Gtk.Label(xalign=0.0, hexpand=True)
+        title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        row_box.append(title_lbl)
+
+        badge_lbl = Gtk.Label(xalign=1.0)
+        badge_lbl.add_css_class("dim-label")
+        badge_lbl.add_css_class("caption")
+        row_box.append(badge_lbl)
+
+        def _on_chk_toggled(btn):
+            if getattr(btn, "_syncing_item", False):
+                return
+            item = getattr(row_box, "_bound_item", None)
+            if item is not None:
+                item.checked = bool(btn.get_active())
+                on_toggle_cb()
+
+        chk.connect("toggled", _on_chk_toggled)
+        row_box._bound_item = None
+        row_box._chk = chk
+        row_box._lvl_lbl = lvl_lbl
+        row_box._title_lbl = title_lbl
+        row_box._badge_lbl = badge_lbl
+        list_item.set_child(row_box)
+
+    def _on_bind(_factory, list_item: Gtk.ListItem) -> None:
+        item = list_item.get_item()
+        row_box = list_item.get_child()
+        if item is None or row_box is None:
+            return
+        prev = getattr(row_box, "_bound_item", None)
+        if prev is not None and prev is not item and prev._bound_chk is row_box._chk:
+            prev._bound_chk = None
+        row_box._bound_item = item
+        item._bound_chk = row_box._chk
+
+        row_box.set_margin_start(8 + (max(0, item.level - 1) * 16 if item.show_level else 0))
+        row_box._chk._syncing_item = True
+        try:
+            row_box._chk.set_active(bool(item.checked))
+        finally:
+            row_box._chk._syncing_item = False
+
+        if item.show_level:
+            row_box._lvl_lbl.set_text(f"H{item.level}")
+            row_box._lvl_lbl.set_visible(True)
+        else:
+            row_box._lvl_lbl.set_visible(False)
+
+        row_box._title_lbl.set_text(item.title)
+        row_box._title_lbl.set_tooltip_text(item.title)
+        row_box._badge_lbl.set_text(item.badge)
+
+    def _on_unbind(_factory, list_item: Gtk.ListItem) -> None:
+        row_box = list_item.get_child()
+        if row_box is None:
+            return
+        prev = getattr(row_box, "_bound_item", None)
+        if prev is not None and prev._bound_chk is row_box._chk:
+            prev._bound_chk = None
+        row_box._bound_item = None
+
+    factory.connect("setup", _on_setup)
+    factory.connect("bind", _on_bind)
+    factory.connect("unbind", _on_unbind)
+
+    selection = Gtk.NoSelection.new(store)
+    list_view = Gtk.ListView.new(selection, factory)
+    list_view.set_vexpand(True)
+    list_view.set_hexpand(True)
+    list_view.add_css_class("boxed-list")
+    return list_view
+
+
 class AutoGenerateTocDialog(Adw.Window):
     """Modern Libadwaita preview and selection dialog for auto-generating TOC from headings."""
 
@@ -524,6 +674,7 @@ class AutoGenerateTocDialog(Adw.Window):
         existing_count: int = 0,
         initial_max_levels: int = 3,
         on_apply: Optional[Callable[[List[TocEntry], bool], None]] = None,
+        async_scan: Optional[bool] = None,
     ):
         super().__init__()
         title_str = _("toc_auto_dialog_title")
@@ -538,7 +689,17 @@ class AutoGenerateTocDialog(Adw.Window):
         self._existing_count = int(existing_count)
         self._on_apply = on_apply
         self._candidates: List[TocEntry] = []
-        self._row_checks: List[Tuple[Gtk.CheckButton, TocEntry]] = []
+        self._preview_items: List[_TocPreviewRowItem] = []
+        self._row_checks: List[Tuple[_PreviewCheckProxy, TocEntry]] = []
+        self._cached_heading_stats: Optional[Dict[str, Any]] = None
+        self._cached_stats_doc_id: Optional[int] = None
+        self._scan_gen: int = 0
+        self._destroyed: bool = False
+        try:
+            doc_len = len(doc) if (doc is not None and not getattr(doc, "is_closed", False)) else 0
+        except Exception:
+            doc_len = 0
+        self._use_async_scan: bool = (doc_len > 20) if async_scan is None else bool(async_scan)
 
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(main_box)
@@ -620,15 +781,22 @@ class AutoGenerateTocDialog(Adw.Window):
         sel_row.append(self.selected_count_label)
         outer.append(sel_row)
 
-        # Preview list inside ScrolledWindow
-        self.preview_list = Gtk.ListBox()
-        self.preview_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.preview_list.add_css_class("boxed-list")
+        # Virtualized preview list inside ScrolledWindow
+        self.preview_store = Gio.ListStore.new(_TocPreviewRowItem)
+        self.preview_list = _create_toc_preview_listview(self.preview_store, self._update_selected_count)
 
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.set_min_content_height(240)
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_child(self.preview_list)
+
+        loading_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER)
+        self.loading_spinner = Gtk.Spinner()
+        self.loading_spinner.set_size_request(28, 28)
+        loading_box.append(self.loading_spinner)
+        loading_lbl = Gtk.Label(label=_("toc_auto_scanning"), wrap=True, justify=Gtk.Justification.CENTER)
+        loading_lbl.add_css_class("dim-label")
+        loading_box.append(loading_lbl)
 
         self.empty_label = Gtk.Label(
             label=_("toc_auto_no_headings"),
@@ -640,6 +808,7 @@ class AutoGenerateTocDialog(Adw.Window):
 
         self.preview_stack = Gtk.Stack(vexpand=True, hexpand=True)
         self.preview_stack.add_named(self.empty_label, "empty")
+        self.preview_stack.add_named(loading_box, "loading")
         self.preview_stack.add_named(scrolled, "list")
         outer.append(self.preview_stack)
 
@@ -647,7 +816,19 @@ class AutoGenerateTocDialog(Adw.Window):
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         self.add_controller(key_ctrl)
 
+        self.connect("close-request", self._on_dialog_closing)
+        self.connect("destroy", self._on_dialog_closing)
+
         self.refresh_candidates()
+
+    def _on_dialog_closing(self, *_args) -> bool:
+        self._destroyed = True
+        self._scan_gen += 1
+        try:
+            self.loading_spinner.stop()
+        except Exception:
+            pass
+        return False
 
     def _on_key_pressed(self, _ctrl, keyval, _keycode, _state) -> bool:
         if keyval == Gdk.KEY_Escape:
@@ -656,18 +837,19 @@ class AutoGenerateTocDialog(Adw.Window):
         return False
 
     def _clear_preview_list(self):
-        child = self.preview_list.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.preview_list.remove(child)
-            child = nxt
+        old_n = self.preview_store.get_n_items()
+        if old_n > 0:
+            self.preview_store.splice(0, old_n, [])
+        self._preview_items.clear()
         self._row_checks.clear()
 
-    def refresh_candidates(self):
-        """Re-run heading detection with the chosen max_levels and rebuild the preview checklist."""
+    def _populate_from_candidates(self, candidates: List[TocEntry]) -> None:
         self._clear_preview_list()
-        max_lvls = int(self.max_levels_spin.get_value())
-        self._candidates = pdf_handler.detect_heading_candidates(self._doc, max_levels=max_lvls)
+        try:
+            self.loading_spinner.stop()
+        except Exception:
+            pass
+        self._candidates = list(candidates or ())
 
         if not self._candidates:
             self.preview_stack.set_visible_child_name("empty")
@@ -679,54 +861,107 @@ class AutoGenerateTocDialog(Adw.Window):
         self.select_all_btn.set_sensitive(True)
         self.deselect_all_btn.set_sensitive(True)
 
+        row_items: List[_TocPreviewRowItem] = []
+        row_checks: List[Tuple[_PreviewCheckProxy, TocEntry]] = []
         for entry in self._candidates:
-            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row_box.set_margin_top(4)
-            row_box.set_margin_bottom(4)
-            row_box.set_margin_start(8 + max(0, entry.level - 1) * 16)
-            row_box.set_margin_end(8)
+            r_item = _TocPreviewRowItem(
+                title=entry.title,
+                badge=_("badge_page_fmt").format(entry.page_number + 1),
+                payload=entry,
+                level=entry.level,
+                checked=True,
+                show_level=True,
+            )
+            row_items.append(r_item)
+            row_checks.append((_PreviewCheckProxy(r_item, self._update_selected_count), entry))
 
-            chk = Gtk.CheckButton()
-            chk.set_active(True)
-            chk.connect("toggled", lambda _c: self._update_selected_count())
-            row_box.append(chk)
-
-            lvl_lbl = Gtk.Label(label=f"H{entry.level}")
-            lvl_lbl.add_css_class("dim-label")
-            lvl_lbl.add_css_class("caption")
-            row_box.append(lvl_lbl)
-
-            title_lbl = Gtk.Label(label=entry.title, xalign=0.0, hexpand=True)
-            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            title_lbl.set_tooltip_text(entry.title)
-            row_box.append(title_lbl)
-
-            page_lbl = Gtk.Label(label=_("badge_page_fmt").format(entry.page_number + 1), xalign=1.0)
-            page_lbl.add_css_class("dim-label")
-            page_lbl.add_css_class("caption")
-            row_box.append(page_lbl)
-
-            self.preview_list.append(row_box)
-            self._row_checks.append((chk, entry))
-
+        self._preview_items = row_items
+        self._row_checks = row_checks
+        self.preview_store.splice(0, 0, row_items)
         self.preview_stack.set_visible_child_name("list")
         self._update_selected_count()
+
+    def refresh_candidates(self):
+        """Classify headings from cached typography stats or run an async scan when needed."""
+        max_lvls = int(self.max_levels_spin.get_value())
+        doc = self._doc
+        if not doc or getattr(doc, "is_closed", False):
+            self._populate_from_candidates([])
+            return
+
+        if self._cached_heading_stats is not None and self._cached_stats_doc_id == id(doc):
+            cands = pdf_handler.classify_heading_candidates(self._cached_heading_stats, max_levels=max_lvls)
+            self._populate_from_candidates(cands)
+            return
+
+        if not self._use_async_scan:
+            stats = pdf_handler.scan_document_heading_stats(doc)
+            self._cached_heading_stats = stats
+            self._cached_stats_doc_id = id(doc)
+            cands = pdf_handler.classify_heading_candidates(stats, max_levels=max_lvls)
+            self._populate_from_candidates(cands)
+            return
+
+        self._clear_preview_list()
+        self.select_all_btn.set_sensitive(False)
+        self.deselect_all_btn.set_sensitive(False)
+        self.apply_btn.set_sensitive(False)
+        self.preview_stack.set_visible_child_name("loading")
+        try:
+            self.loading_spinner.start()
+        except Exception:
+            pass
+
+        self._scan_gen += 1
+        gen = self._scan_gen
+        dlg_ref = weakref.ref(self)
+
+        def _is_cancelled() -> bool:
+            dlg = dlg_ref()
+            return dlg is None or dlg._destroyed or dlg._scan_gen != gen or getattr(doc, "is_closed", False)
+
+        def _worker():
+            stats = pdf_handler.scan_document_heading_stats(doc, cancel_check=_is_cancelled)
+            if _is_cancelled():
+                return
+
+            def _apply():
+                dlg = dlg_ref()
+                if dlg is None or dlg._destroyed or dlg._scan_gen != gen or dlg._doc is not doc:
+                    return GLib.SOURCE_REMOVE
+                dlg._cached_heading_stats = stats
+                dlg._cached_stats_doc_id = id(doc)
+                cur_max = int(dlg.max_levels_spin.get_value())
+                cands = pdf_handler.classify_heading_candidates(stats, max_levels=cur_max)
+                dlg._populate_from_candidates(cands)
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True, name="toc-heading-scan").start()
 
     def set_all_checked(self, checked: bool):
         """Check or uncheck all candidate rows in the preview list."""
         val = bool(checked)
-        for chk, _entry in self._row_checks:
-            if chk.get_active() != val:
-                chk.set_active(val)
+        for item in self._preview_items:
+            if item.checked != val:
+                item.checked = val
+                bound = item._bound_chk
+                if bound is not None and bound.get_active() != val:
+                    bound._syncing_item = True
+                    try:
+                        bound.set_active(val)
+                    finally:
+                        bound._syncing_item = False
         self._update_selected_count()
 
     def get_checked_entries(self) -> List[TocEntry]:
         """Return cloned TocEntry list for all currently checked candidates."""
-        return [entry.clone() for chk, entry in self._row_checks if chk.get_active()]
+        return [item.payload.clone() for item in self._preview_items if item.checked]
 
     def _update_selected_count(self):
-        total = len(self._row_checks)
-        selected = sum(1 for chk, _e in self._row_checks if chk.get_active())
+        total = len(self._preview_items)
+        selected = sum(1 for item in self._preview_items if item.checked)
         self.selected_count_label.set_text(_("toc_auto_selected_count").format(selected, total))
         self.apply_btn.set_sensitive(selected > 0)
 
@@ -763,7 +998,8 @@ class LinkInPageTocDialog(Adw.Window):
         self._toc_entries = list(toc_entries) if toc_entries else None
         self._on_apply = on_apply
         self._candidates: List[dict] = []
-        self._row_checks: List[Tuple[Gtk.CheckButton, dict]] = []
+        self._preview_items: List[_TocPreviewRowItem] = []
+        self._row_checks: List[Tuple[_PreviewCheckProxy, dict]] = []
 
         main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_content(main_box)
@@ -812,9 +1048,8 @@ class LinkInPageTocDialog(Adw.Window):
         sel_row.append(self.selected_count_label)
         outer.append(sel_row)
 
-        self.preview_list = Gtk.ListBox()
-        self.preview_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.preview_list.add_css_class("boxed-list")
+        self.preview_store = Gio.ListStore.new(_TocPreviewRowItem)
+        self.preview_list = _create_toc_preview_listview(self.preview_store, self._update_selected_count)
 
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.set_min_content_height(240)
@@ -847,15 +1082,14 @@ class LinkInPageTocDialog(Adw.Window):
         return False
 
     def _clear_preview_list(self):
-        child = self.preview_list.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.preview_list.remove(child)
-            child = nxt
+        old_n = self.preview_store.get_n_items()
+        if old_n > 0:
+            self.preview_store.splice(0, old_n, [])
+        self._preview_items.clear()
         self._row_checks.clear()
 
     def refresh_candidates(self):
-        """Scan document for unlinked visual TOC lines and populate the preview checklist."""
+        """Scan document for unlinked visual TOC lines and populate the virtualized preview list."""
         self._clear_preview_list()
         self._candidates = pdf_handler.detect_inpage_toc_links(self._doc, toc_entries=self._toc_entries)
 
@@ -869,51 +1103,50 @@ class LinkInPageTocDialog(Adw.Window):
         self.select_all_btn.set_sensitive(True)
         self.deselect_all_btn.set_sensitive(True)
 
+        row_items: List[_TocPreviewRowItem] = []
+        row_checks: List[Tuple[_PreviewCheckProxy, dict]] = []
         for spec in self._candidates:
-            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row_box.set_margin_top(5)
-            row_box.set_margin_bottom(5)
-            row_box.set_margin_start(10)
-            row_box.set_margin_end(10)
-
-            chk = Gtk.CheckButton()
-            chk.set_active(True)
-            chk.connect("toggled", lambda _c: self._update_selected_count())
-            row_box.append(chk)
-
-            title_lbl = Gtk.Label(label=str(spec.get("title", "")), xalign=0.0, hexpand=True)
-            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            title_lbl.set_tooltip_text(str(spec.get("title", "")))
-            row_box.append(title_lbl)
-
             route_txt = _("toc_link_inpage_route_fmt").format(
                 int(spec["source_page"]) + 1,
                 int(spec["target_page"]) + 1,
             )
-            route_lbl = Gtk.Label(label=route_txt, xalign=1.0)
-            route_lbl.add_css_class("dim-label")
-            route_lbl.add_css_class("caption")
-            row_box.append(route_lbl)
+            r_item = _TocPreviewRowItem(
+                title=str(spec.get("title", "")),
+                badge=route_txt,
+                payload=spec,
+                level=1,
+                checked=True,
+                show_level=False,
+            )
+            row_items.append(r_item)
+            row_checks.append((_PreviewCheckProxy(r_item, self._update_selected_count), spec))
 
-            self.preview_list.append(row_box)
-            self._row_checks.append((chk, spec))
-
+        self._preview_items = row_items
+        self._row_checks = row_checks
+        self.preview_store.splice(0, 0, row_items)
         self.preview_stack.set_visible_child_name("list")
         self._update_selected_count()
 
     def set_all_checked(self, checked: bool):
         val = bool(checked)
-        for chk, _spec in self._row_checks:
-            if chk.get_active() != val:
-                chk.set_active(val)
+        for item in self._preview_items:
+            if item.checked != val:
+                item.checked = val
+                bound = item._bound_chk
+                if bound is not None and bound.get_active() != val:
+                    bound._syncing_item = True
+                    try:
+                        bound.set_active(val)
+                    finally:
+                        bound._syncing_item = False
         self._update_selected_count()
 
     def get_checked_specs(self) -> List[dict]:
-        return [dict(spec) for chk, spec in self._row_checks if chk.get_active()]
+        return [dict(item.payload) for item in self._preview_items if item.checked]
 
     def _update_selected_count(self):
-        total = len(self._row_checks)
-        selected = sum(1 for chk, _s in self._row_checks if chk.get_active())
+        total = len(self._preview_items)
+        selected = sum(1 for item in self._preview_items if item.checked)
         self.selected_count_label.set_text(_("toc_link_inpage_selected_count").format(selected, total))
         self.apply_btn.set_sensitive(selected > 0)
 
@@ -966,12 +1199,17 @@ class TocSidebar(Gtk.Box):
         self.add_css_class("toc-sidebar")
 
         self._entries: List[TocEntry] = []
+        self._entries_rev: int = 0
+        self._tree_meta_cache_rev: int = -1
+        self._tree_meta_cache: Tuple[List[int], List[bool], List[int]] = ([], [], [])
         self._collapsed_ids: Set[str] = set()
         self._collapsed_by_session: Dict[str, Set[str]] = {}
         self._active_session_id: Optional[str] = None
         self._filter_query: str = ""
         self._active_entry_id: Optional[str] = None
         self._entry_id_to_store_pos: Dict[str, int] = {}
+        self._bound_row_boxes: Dict[str, Gtk.Box] = {}
+        self._highlighted_store_pos: Optional[int] = None
         self._syncing_selection: bool = False
         self._syncing_filter: bool = False
         self._active_popover: Optional[Gtk.Popover] = None
@@ -1067,7 +1305,6 @@ class TocSidebar(Gtk.Box):
 
         # Quick filter entry
         self.filter_entry = Gtk.SearchEntry(placeholder_text=_("toc_filter_placeholder"))
-        self.filter_entry.connect("search-changed", self._on_filter_changed)
         self.filter_entry.connect("notify::text", self._on_filter_changed)
         self.append(self.filter_entry)
 
@@ -1081,6 +1318,7 @@ class TocSidebar(Gtk.Box):
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._on_factory_setup)
         factory.connect("bind", self._on_factory_bind)
+        factory.connect("unbind", self._on_factory_unbind)
 
         self.list_view = Gtk.ListView.new(self.selection_model, factory)
         self.list_view.set_vexpand(True)
@@ -1180,7 +1418,11 @@ class TocSidebar(Gtk.Box):
         if item is None or row_box is None:
             return
 
+        prev_id = getattr(row_box, "_entry_id", None)
+        if prev_id and prev_id != item.entry_id and self._bound_row_boxes.get(prev_id) is row_box:
+            self._bound_row_boxes.pop(prev_id, None)
         row_box._entry_id = item.entry_id
+        self._bound_row_boxes[item.entry_id] = row_box
         row_box._flat_index = item.flat_index
         indent_px = 4 + max(0, item.level - 1) * self.INDENT_STEP_PX
         row_box.set_margin_start(indent_px)
@@ -1205,6 +1447,26 @@ class TocSidebar(Gtk.Box):
             title_lbl.remove_css_class("accent")
 
         row_box._page_badge.set_text(str(item.page_number + 1))
+
+    def _on_factory_unbind(self, _factory, list_item):
+        row_box = list_item.get_child()
+        if row_box is None:
+            return
+        prev_id = getattr(row_box, "_entry_id", None)
+        if prev_id and self._bound_row_boxes.get(prev_id) is row_box:
+            self._bound_row_boxes.pop(prev_id, None)
+        row_box._entry_id = None
+        row_box._flat_index = -1
+
+    def _get_tree_meta(self) -> Tuple[List[int], List[bool], List[int]]:
+        """Return cached `(parent_of, has_children, subtree_end)` for the active `_entries_rev`."""
+        n = len(self._entries)
+        if self._tree_meta_cache_rev == self._entries_rev and len(self._tree_meta_cache[0]) == n:
+            return self._tree_meta_cache
+        meta = build_toc_tree_meta(self._entries)
+        self._tree_meta_cache = meta
+        self._tree_meta_cache_rev = self._entries_rev
+        return meta
 
     def _on_expander_button_clicked(self, _btn, row_box):
         entry_id = getattr(row_box, "_entry_id", None)
@@ -1271,7 +1533,7 @@ class TocSidebar(Gtk.Box):
         if not (0 <= flat_index < len(self._entries)):
             return
 
-        _parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
+        _parent_of, has_children, _subtree_end = self._get_tree_meta()
         entry_has_children = has_children[flat_index]
         can_indent = flat_index > 0 and self._entries[flat_index].level <= self._entries[flat_index - 1].level
         can_outdent = self._entries[flat_index].level > 1
@@ -1409,7 +1671,7 @@ class TocSidebar(Gtk.Box):
             if item.has_children and item.is_expanded:
                 self.toggle_expand(item.entry_id)
                 return True
-            parent_of, _, _ = build_toc_tree_meta(self._entries)
+            parent_of, _, _ = self._get_tree_meta()
             p_flat = parent_of[item.flat_index] if 0 <= item.flat_index < len(parent_of) else -1
             if p_flat >= 0:
                 p_pos = self._entry_id_to_store_pos.get(self._entries[p_flat].entry_id)
@@ -1485,6 +1747,7 @@ class TocSidebar(Gtk.Box):
             return bool(ok)
         # Fallback when TocSidebar is tested standalone without a full PdfEditorWindow
         self._entries = pdf_handler.validate_toc_hierarchy(new_entries)
+        self._entries_rev += 1
         self._rebuild_visible_rows()
         if select_entry_id:
             self._select_entry_by_id(select_entry_id)
@@ -1506,7 +1769,7 @@ class TocSidebar(Gtk.Box):
         self.delete_bookmark_btn.set_sensitive(has_sel)
 
         if has_sel:
-            _p, _hc, subtree_end = build_toc_tree_meta(self._entries)
+            _p, _hc, subtree_end = self._get_tree_meta()
             can_indent = sel_idx > 0 and self._entries[sel_idx].level <= self._entries[sel_idx - 1].level
             can_outdent = self._entries[sel_idx].level > 1
             can_move_up = sel_idx > 0
@@ -1844,7 +2107,7 @@ class TocSidebar(Gtk.Box):
 
     def collapse_all(self):
         """Collapse all parent bookmark sections to top-level headings."""
-        _parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
+        _parent_of, has_children, _subtree_end = self._get_tree_meta()
         new_collapsed = {
             entry.entry_id
             for idx, entry in enumerate(self._entries)
@@ -1878,7 +2141,7 @@ class TocSidebar(Gtk.Box):
         target_id = self._entries[target_flat_idx].entry_id
         if target_id in self._entry_id_to_store_pos:
             return target_id
-        parent_of, _, _ = build_toc_tree_meta(self._entries)
+        parent_of, _, _ = self._get_tree_meta()
         cur = parent_of[target_flat_idx]
         while cur >= 0:
             anc_id = self._entries[cur].entry_id
@@ -1887,18 +2150,37 @@ class TocSidebar(Gtk.Box):
             cur = parent_of[cur]
         return None
 
+    def _apply_row_active_style(self, store_pos: Optional[int], active: bool) -> None:
+        if store_pos is None or store_pos < 0 or store_pos >= self.list_store.get_n_items():
+            return
+        item = self.list_store.get_item(store_pos)
+        if item is None:
+            return
+        item.is_active = bool(active)
+        row_box = self._bound_row_boxes.get(item.entry_id)
+        if row_box is not None and getattr(row_box, "_title_lbl", None) is not None:
+            title_lbl = row_box._title_lbl
+            if active:
+                title_lbl.add_css_class("heading")
+                title_lbl.add_css_class("accent")
+            else:
+                title_lbl.remove_css_class("heading")
+                title_lbl.remove_css_class("accent")
+
     def _rebuild_visible_rows(self):
         """Rebuild virtualized Gtk.ListView store from self._entries, collapse state, and filter query."""
         total = len(self._entries)
         self.count_label.set_text(str(total))
 
-        _parent_of, has_children, _subtree_end = build_toc_tree_meta(self._entries)
+        tree_meta = self._get_tree_meta()
+        _parent_of, has_children, _subtree_end = tree_meta
         has_any_parent = any(has_children)
         self.expand_all_btn.set_sensitive(has_any_parent)
         self.collapse_all_btn.set_sensitive(has_any_parent)
 
         if total == 0:
             self._entry_id_to_store_pos.clear()
+            self._highlighted_store_pos = None
             self._syncing_selection = True
             try:
                 old_n = self.list_store.get_n_items()
@@ -1915,10 +2197,12 @@ class TocSidebar(Gtk.Box):
             self._entries,
             self._collapsed_ids,
             filter_query=self._filter_query,
+            _tree_meta=tree_meta,
         )
 
         if not visible_indices:
             self._entry_id_to_store_pos.clear()
+            self._highlighted_store_pos = None
             self._syncing_selection = True
             try:
                 old_n = self.list_store.get_n_items()
@@ -1964,6 +2248,7 @@ class TocSidebar(Gtk.Box):
         try:
             old_n = self.list_store.get_n_items()
             self.list_store.splice(0, old_n, rows)
+            self._highlighted_store_pos = highlight_pos
             if highlight_pos is not None:
                 self.selection_model.set_selected(highlight_pos)
             else:
@@ -1975,9 +2260,10 @@ class TocSidebar(Gtk.Box):
         self._update_edit_controls_sensitivity()
 
     def sync_active_page(self, page_index: int, preferred_entry_id: Optional[str] = None) -> Optional[str]:
-        """Highlight the TOC section matching `page_index` (0-based) while scrolling or navigating."""
+        """Highlight the TOC section matching `page_index` (0-based) in-place without rebuilding the store."""
         if not self._entries:
             self._active_entry_id = None
+            self._highlighted_store_pos = None
             return None
 
         pref_id = preferred_entry_id or self._active_entry_id
@@ -1987,9 +2273,10 @@ class TocSidebar(Gtk.Box):
             preferred_entry_id=pref_id,
         )
         new_active_id = self._entries[target_idx].entry_id if target_idx >= 0 else None
+        vis_id = self._resolve_visible_active_id(target_idx) if target_idx >= 0 else None
+        vis_pos = self._entry_id_to_store_pos.get(vis_id) if vis_id else None
+
         if new_active_id == self._active_entry_id:
-            vis_id = self._resolve_visible_active_id(target_idx) if target_idx >= 0 else None
-            vis_pos = self._entry_id_to_store_pos.get(vis_id) if vis_id else None
             if vis_pos is not None and self.selection_model.get_selected() != vis_pos:
                 self._syncing_selection = True
                 try:
@@ -1999,10 +2286,28 @@ class TocSidebar(Gtk.Box):
                 self._update_edit_controls_sensitivity()
             return new_active_id
 
+        old_pos = self._highlighted_store_pos
+        if old_pos is None and self._active_entry_id:
+            old_pos = self._entry_id_to_store_pos.get(self._active_entry_id)
+
         self._active_entry_id = new_active_id
-        self._rebuild_visible_rows()
-        vis_id = self._resolve_visible_active_id(target_idx) if target_idx >= 0 else None
-        vis_pos = self._entry_id_to_store_pos.get(vis_id) if vis_id else None
+        if old_pos is not None and old_pos != vis_pos:
+            self._apply_row_active_style(old_pos, False)
+        if vis_pos is not None:
+            self._apply_row_active_style(vis_pos, True)
+        self._highlighted_store_pos = vis_pos
+
+        self._syncing_selection = True
+        try:
+            if vis_pos is not None and vis_pos < self.list_store.get_n_items():
+                if self.selection_model.get_selected() != vis_pos:
+                    self.selection_model.set_selected(vis_pos)
+            else:
+                self.selection_model.unselect_all()
+        finally:
+            self._syncing_selection = False
+        self._update_edit_controls_sensitivity()
+
         if vis_pos is not None and hasattr(self.list_view, "scroll_to"):
             try:
                 self.list_view.scroll_to(vis_pos, Gtk.ListScrollFlags.NONE, None)
@@ -2046,6 +2351,7 @@ class TocSidebar(Gtk.Box):
 
         if not has_doc:
             self._entries = []
+            self._entries_rev += 1
             self._active_entry_id = None
             self._rebuild_visible_rows()
             return
@@ -2058,6 +2364,7 @@ class TocSidebar(Gtk.Box):
         else:
             self._entries = pdf_handler.extract_toc_entries(doc)
             curr_page = int(getattr(win, "current_page_index", 0) or 0)
+        self._entries_rev += 1
 
         target_idx = find_active_toc_entry_index(
             self._entries,

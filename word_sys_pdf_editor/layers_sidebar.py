@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import gi
 
@@ -23,6 +23,8 @@ class LayersSidebar(Gtk.Box):
         self._layers: List[Dict[str, Any]] = []
         self._checkboxes: Dict[int, Gtk.CheckButton] = {}
         self._syncing: bool = False
+        self._dirty: bool = True
+        self._last_snapshot_sig: Optional[Tuple[Any, ...]] = None
 
         self._build_ui()
 
@@ -97,10 +99,76 @@ class LayersSidebar(Gtk.Box):
         """Return count of toggleable OCG layers in the active document."""
         return sum(1 for l in self._layers if l.get("type") != "label")
 
-    def refresh(self, session=None) -> None:
-        """Reload OCG layer list from the active document and rebuild checkboxes."""
+    def _is_layers_tab_active(self) -> bool:
+        win = self.editor_window
+        stack = getattr(win, "left_sidebar_stack", None) if win is not None else None
+        if stack is not None and hasattr(stack, "get_visible_child_name"):
+            try:
+                return stack.get_visible_child_name() == "layers"
+            except Exception:
+                return True
+        return True
+
+    @staticmethod
+    def _compute_layers_signature(doc: Any, layers: List[Dict[str, Any]]) -> Tuple[Any, ...]:
+        return (
+            id(doc),
+            tuple(
+                (
+                    item.get("type"),
+                    item.get("id"),
+                    item.get("name"),
+                    bool(item.get("on", True)),
+                    bool(item.get("locked", False)),
+                    int(item.get("depth", 0)),
+                    item.get("mode"),
+                )
+                for item in layers
+            ),
+        )
+
+    def _clear_to_empty(self) -> None:
+        """Reset cached layer state and UI list back to empty."""
+        self._layers = []
+        self._checkboxes.clear()
+        child = self.layers_listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.layers_listbox.remove(child)
+            child = nxt
+        self.show_all_btn.set_sensitive(False)
+        self.hide_all_btn.set_sensitive(False)
+        self.reset_btn.set_sensitive(False)
+        self.count_label.set_text("")
+        self.count_label.set_visible(False)
+        self.content_stack.set_visible_child_name("empty")
+        self._last_snapshot_sig = None
+
+    def refresh(self, session=None, force: bool = False) -> None:
+        """Reload OCG layer list lazily when Layers tab is active and changed."""
         doc = self._get_doc(session)
-        self._layers = pdf_handler.get_document_ocg_layers(doc) if doc else []
+        if not doc or getattr(doc, "is_closed", False):
+            if not force and not self._layers and self._last_snapshot_sig is None and not self._dirty:
+                return
+            self._clear_to_empty()
+            self._dirty = False
+            return
+
+        if not force and not self._is_layers_tab_active():
+            if self._last_snapshot_sig is not None and self._last_snapshot_sig[0] != id(doc):
+                self._clear_to_empty()
+            self._dirty = True
+            return
+
+        layers = pdf_handler.get_document_ocg_layers(doc)
+        sig = self._compute_layers_signature(doc, layers)
+        if not force and sig == self._last_snapshot_sig:
+            self._dirty = False
+            return
+
+        self._layers = layers
+        self._last_snapshot_sig = sig
+        self._dirty = False
         self._checkboxes.clear()
 
         child = self.layers_listbox.get_first_child()
@@ -187,6 +255,7 @@ class LayersSidebar(Gtk.Box):
                 self._checkboxes[int(layer_id)].set_active(bool(visible))
             finally:
                 self._syncing = False
+        self._dirty = True
         self._notify_layers_changed()
         return True
 
@@ -196,7 +265,7 @@ class LayersSidebar(Gtk.Box):
         if not doc:
             return 0
         count = pdf_handler.set_all_document_ocg_layers(doc, True)
-        self.refresh()
+        self.refresh(force=True)
         self._notify_layers_changed()
         return count
 
@@ -206,7 +275,7 @@ class LayersSidebar(Gtk.Box):
         if not doc:
             return 0
         count = pdf_handler.set_all_document_ocg_layers(doc, False)
-        self.refresh()
+        self.refresh(force=True)
         self._notify_layers_changed()
         return count
 
@@ -216,7 +285,7 @@ class LayersSidebar(Gtk.Box):
         if not doc:
             return False
         ok = pdf_handler.reset_document_ocg_layers(doc)
-        self.refresh()
+        self.refresh(force=True)
         self._notify_layers_changed()
         return ok
 

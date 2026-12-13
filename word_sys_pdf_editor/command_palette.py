@@ -14,6 +14,8 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from .i18n import _
 
+MAX_PALETTE_FRECENCY_ENTRIES: int = 128
+
 
 def _escape_markup(text: Optional[str]) -> str:
     if not text:
@@ -174,8 +176,9 @@ def _collect_bookmark_items(editor_window) -> List[PaletteItem]:
             title = str(getattr(entry, "title", "") or "").strip()
             if not title:
                 continue
-            page_1 = int(getattr(entry, "page_number", 1) or 1)
-            page_idx = max(0, min(len(doc) - 1, page_1 - 1))
+            raw_p0 = getattr(entry, "page_number", 0)
+            page_idx = max(0, min(len(doc) - 1, int(raw_p0 if raw_p0 is not None else 0)))
+            page_1 = page_idx + 1
             lvl = max(1, int(getattr(entry, "level", 1) or 1))
             indent = "  " * min(4, lvl - 1)
             items.append(
@@ -510,6 +513,14 @@ class QuickCommandPalette(Adw.Window):
     def _execute_item(self, item: PaletteItem) -> None:
         if not item.item_id.startswith("jump_page:"):
             self._frecency[item.item_id] = int(self._frecency.get(item.item_id, 0)) + 1
+            if len(self._frecency) > MAX_PALETTE_FRECENCY_ENTRIES:
+                excess = len(self._frecency) - MAX_PALETTE_FRECENCY_ENTRIES
+                candidates = sorted(
+                    ((cnt, k) for k, cnt in self._frecency.items() if k != item.item_id),
+                    key=lambda pair: (pair[0], pair[1]),
+                )
+                for _cnt, old_k in candidates[:excess]:
+                    self._frecency.pop(old_k, None)
         cb = item.callback
         self.close()
         if cb is not None:

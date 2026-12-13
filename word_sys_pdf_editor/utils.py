@@ -1,6 +1,7 @@
 import os
 import platform
 from pathlib import Path
+from typing import Any, Dict, Optional
 import re
 import subprocess
 import threading
@@ -11,8 +12,37 @@ from .i18n import _, get_setting, set_setting
 
 FONT_SCAN_COMPLETED = threading.Event()
 SYSTEM_FONTS = {}
+SYSTEM_FONTS_BY_NORM: Dict[str, str] = {}
+_SYSTEM_FONTS_NORM_SRC: Any = None
+_SYSTEM_FONTS_NORM_COUNT: int = -1
 FONT_FAMILY_LIST_SORTED = []
-FONT_MATCH_CACHE = {}
+FONT_MATCH_CACHE: Dict[Any, Optional[str]] = {}
+_FONT_CACHE_LOCK = threading.RLock()
+
+
+def _rebuild_system_fonts_norm_index(fonts_dict: Optional[Dict[str, Any]] = None) -> None:
+    """Rebuild the O(1) normalized family index `SYSTEM_FONTS_BY_NORM` from `SYSTEM_FONTS`."""
+    global SYSTEM_FONTS_BY_NORM, _SYSTEM_FONTS_NORM_SRC, _SYSTEM_FONTS_NORM_COUNT
+    src = SYSTEM_FONTS if fonts_dict is None else fonts_dict
+    with _FONT_CACHE_LOCK:
+        norm_map: Dict[str, str] = {}
+        for key in src:
+            nk = key.replace(" ", "").lower()
+            if nk not in norm_map:
+                norm_map[nk] = key
+        SYSTEM_FONTS_BY_NORM = norm_map
+        _SYSTEM_FONTS_NORM_SRC = src
+        _SYSTEM_FONTS_NORM_COUNT = len(src)
+
+
+def _lookup_system_font_family(family_name: str, normalized_family_name: str) -> Optional[str]:
+    """Resolve a system font family key in O(1) using `SYSTEM_FONTS` and `SYSTEM_FONTS_BY_NORM`."""
+    with _FONT_CACHE_LOCK:
+        if family_name in SYSTEM_FONTS:
+            return family_name
+        if _SYSTEM_FONTS_NORM_SRC is not SYSTEM_FONTS or _SYSTEM_FONTS_NORM_COUNT != len(SYSTEM_FONTS):
+            _rebuild_system_fonts_norm_index(SYSTEM_FONTS)
+        return SYSTEM_FONTS_BY_NORM.get(normalized_family_name)
 
 def _get_embedded_font_dir():
     """Retrieve the embedded fonts directory within the package."""
@@ -144,6 +174,10 @@ def load_persistent_font_cache(cache_path=None):
             FONT_FAMILY_LIST_SORTED = sorted(SYSTEM_FONTS.keys())
 
         if FONT_FAMILY_LIST_SORTED:
+            _rebuild_system_fonts_norm_index(SYSTEM_FONTS)
+            with _FONT_CACHE_LOCK:
+                for k in [k for k, v in FONT_MATCH_CACHE.items() if v is None]:
+                    FONT_MATCH_CACHE.pop(k, None)
             FONT_SCAN_COMPLETED.set()
             return True
         return False
@@ -260,6 +294,10 @@ def scan_system_fonts_async(callback_on_done=None, force_rescan=False, cache_pat
 
         SYSTEM_FONTS = temp_fonts_data
         FONT_FAMILY_LIST_SORTED = sorted(SYSTEM_FONTS.keys())
+        _rebuild_system_fonts_norm_index(SYSTEM_FONTS)
+        with _FONT_CACHE_LOCK:
+            for k in [k for k, v in FONT_MATCH_CACHE.items() if v is None]:
+                FONT_MATCH_CACHE.pop(k, None)
         FONT_SCAN_COMPLETED.set()
         save_persistent_font_cache(SYSTEM_FONTS, FONT_FAMILY_LIST_SORTED, font_dirs, cache_path=cache_path)
         print(_("font_scan_completed", len(FONT_FAMILY_LIST_SORTED)))
@@ -277,8 +315,9 @@ def _match_fontconfig(family_name, is_bold=False, is_italic=False):
 
     clean_family = str(family_name).strip()
     cache_key = (clean_family, bool(is_bold), bool(is_italic))
-    if cache_key in FONT_MATCH_CACHE:
-        return FONT_MATCH_CACHE[cache_key]
+    with _FONT_CACHE_LOCK:
+        if cache_key in FONT_MATCH_CACHE:
+            return FONT_MATCH_CACHE[cache_key]
 
     if platform.system() != "Linux":
         return None
@@ -304,12 +343,27 @@ def _match_fontconfig(family_name, is_bold=False, is_italic=False):
         if res.returncode == 0 and res.stdout.strip():
             font_path = res.stdout.strip().split("\n")[0].strip()
             if font_path and os.path.isfile(font_path):
-                FONT_MATCH_CACHE[cache_key] = font_path
+                with _FONT_CACHE_LOCK:
+                    FONT_MATCH_CACHE[cache_key] = font_path
                 return font_path
     except Exception as e:
         print(f"DEBUG: fc-match failed for '{pattern}': {e}")
 
-    FONT_MATCH_CACHE[cache_key] = None
+    with _FONT_CACHE_LOCK:
+        FONT_MATCH_CACHE[cache_key] = None
+    return None
+
+def _pick_variant_path(family_variants: Dict[str, str], is_bold: bool, is_italic: bool) -> Optional[str]:
+    if is_bold and is_italic and "BoldItalic" in family_variants:
+        return family_variants["BoldItalic"]
+    if is_bold and "Bold" in family_variants:
+        return family_variants["Bold"]
+    if is_italic and "Italic" in family_variants:
+        return family_variants["Italic"]
+    if "Regular" in family_variants:
+        return family_variants["Regular"]
+    if family_variants:
+        return next(iter(family_variants.values()))
     return None
 
 def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
@@ -318,8 +372,11 @@ def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
         return None
 
     cache_key = (str(family_name).strip(), bool(is_bold), bool(is_italic))
-    if cache_key in FONT_MATCH_CACHE and FONT_MATCH_CACHE[cache_key]:
-        return FONT_MATCH_CACHE[cache_key]
+    with _FONT_CACHE_LOCK:
+        if cache_key in FONT_MATCH_CACHE:
+            cached = FONT_MATCH_CACHE[cache_key]
+            if cached is not None or FONT_SCAN_COMPLETED.is_set():
+                return cached
 
     normalized_family_name = family_name.replace(" ", "").lower()
     
@@ -345,63 +402,38 @@ def find_specific_font_variant(family_name, is_bold=False, is_italic=False):
         print(f"DEBUG: Mapping proprietary font '{family_name}' to '{matched_alias}'")
         normalized_family_name = matched_alias
 
-    # 1. Try SYSTEM_FONTS if font scan has already completed
+    # 1. Try SYSTEM_FONTS in O(1) if font scan has already completed
     if FONT_SCAN_COMPLETED.is_set():
-        found_family_key = None
-        if family_name in SYSTEM_FONTS:
-            found_family_key = family_name
-        else:
-            for key in SYSTEM_FONTS:
-                if key.replace(" ", "").lower() == normalized_family_name:
-                    found_family_key = key
-                    break
-
+        found_family_key = _lookup_system_font_family(family_name, normalized_family_name)
         if found_family_key:
-            family_variants = SYSTEM_FONTS[found_family_key]
-            if is_bold and is_italic and "BoldItalic" in family_variants:
-                path = family_variants["BoldItalic"]
-            elif is_bold and "Bold" in family_variants:
-                path = family_variants["Bold"]
-            elif is_italic and "Italic" in family_variants:
-                path = family_variants["Italic"]
-            elif "Regular" in family_variants:
-                path = family_variants["Regular"]
-            elif family_variants:
-                path = next(iter(family_variants.values()))
-            else:
-                path = None
-
+            path = _pick_variant_path(SYSTEM_FONTS[found_family_key], is_bold, is_italic)
             if path and os.path.isfile(path):
-                FONT_MATCH_CACHE[cache_key] = path
+                with _FONT_CACHE_LOCK:
+                    FONT_MATCH_CACHE[cache_key] = path
                 return path
 
     # 2. Try fast Linux fontconfig match
     fc_path = _match_fontconfig(family_name, is_bold, is_italic)
     if fc_path and os.path.isfile(fc_path):
-        FONT_MATCH_CACHE[cache_key] = fc_path
+        with _FONT_CACHE_LOCK:
+            FONT_MATCH_CACHE[cache_key] = fc_path
         return fc_path
 
     # 3. If font scan hasn't completed and fc-match didn't succeed, wait up to 2 seconds
     if not FONT_SCAN_COMPLETED.is_set():
         FONT_SCAN_COMPLETED.wait(timeout=2.0)
         if FONT_SCAN_COMPLETED.is_set():
-            for key in SYSTEM_FONTS:
-                if key.replace(" ", "").lower() == normalized_family_name:
-                    family_variants = SYSTEM_FONTS[key]
-                    if is_bold and is_italic and "BoldItalic" in family_variants:
-                        path = family_variants["BoldItalic"]
-                    elif is_bold and "Bold" in family_variants:
-                        path = family_variants["Bold"]
-                    elif is_italic and "Italic" in family_variants:
-                        path = family_variants["Italic"]
-                    elif "Regular" in family_variants:
-                        path = family_variants["Regular"]
-                    else:
-                        path = next(iter(family_variants.values())) if family_variants else None
-                    if path and os.path.isfile(path):
+            found_family_key = _lookup_system_font_family(family_name, normalized_family_name)
+            if found_family_key:
+                path = _pick_variant_path(SYSTEM_FONTS[found_family_key], is_bold, is_italic)
+                if path and os.path.isfile(path):
+                    with _FONT_CACHE_LOCK:
                         FONT_MATCH_CACHE[cache_key] = path
-                        return path
+                    return path
 
+    if FONT_SCAN_COMPLETED.is_set():
+        with _FONT_CACHE_LOCK:
+            FONT_MATCH_CACHE[cache_key] = None
     print(f"WARNING: Could not find any font file for family '{family_name}' (normalized: '{normalized_family_name}')")
     return None
 

@@ -7,13 +7,18 @@ with real-time filtering, search, bi-directional canvas selection sync, and
 instant viewport scrolling.
 """
 
-from typing import Any, List, Optional, Tuple
+import contextlib
+import threading
+import time
+import weakref
+from typing import Any, Dict, List, Optional, Set, Tuple
 import gi
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Gdk, GObject, Gio, Pango
+from gi.repository import Gtk, Gdk, GLib, GObject, Gio, Pango
 
+from . import pdf_handler
 from .i18n import _
 from .models import (
     EditableText,
@@ -164,8 +169,16 @@ class AnnotationsSidebar(Gtk.Box):
         self._syncing_selection = False
         self._current_search_query = ""
         self._current_category_filter = self.CATEGORY_ALL
+        self._target_id_to_filter_pos: Dict[int, int] = {}
+        self._filter_pos_index_dirty: bool = True
+        self._async_scan_page_threshold: int = 16
+        self._refresh_debounce_ms: int = 80
+        self._refresh_debounce_id: Optional[int] = None
+        self._scan_gen: int = 0
+        self._destroyed: bool = False
 
         self._build_ui()
+        self.connect("destroy", self._on_destroy)
 
     def _build_ui(self):
         """Construct the sidebar widgets."""
@@ -218,7 +231,6 @@ class AnnotationsSidebar(Gtk.Box):
         controls_box.set_margin_end(10)
 
         self.search_entry = Gtk.SearchEntry(placeholder_text=_("search_annotations_placeholder"))
-        self.search_entry.connect("search-changed", self._on_search_changed)
         self.search_entry.connect("notify::text", self._on_search_changed)
         controls_box.append(self.search_entry)
 
@@ -319,7 +331,11 @@ class AnnotationsSidebar(Gtk.Box):
 
     def _on_search_changed(self, entry: Gtk.SearchEntry, *args):
         """Update search query filter on entry text changes."""
-        self._current_search_query = entry.get_text().strip()
+        new_query = entry.get_text().strip()
+        if new_query == self._current_search_query:
+            return
+        self._current_search_query = new_query
+        self._filter_pos_index_dirty = True
         self.custom_filter.changed(Gtk.FilterChange.DIFFERENT)
         self._update_empty_state_and_count()
 
@@ -330,6 +346,7 @@ class AnnotationsSidebar(Gtk.Box):
             self._current_category_filter = self.category_keys[idx]
         else:
             self._current_category_filter = self.CATEGORY_ALL
+        self._filter_pos_index_dirty = True
         self.custom_filter.changed(Gtk.FilterChange.DIFFERENT)
         self._update_empty_state_and_count()
 
@@ -373,35 +390,578 @@ class AnnotationsSidebar(Gtk.Box):
         if new_vis:
             self.refresh()
 
+    def _on_destroy(self, *_args):
+        self._cancel_pending_scan(mark_destroyed=True)
+
+    def _cancel_pending_scan(self, *, mark_destroyed: bool = False):
+        if mark_destroyed:
+            self._destroyed = True
+        self._scan_gen += 1
+        tid = getattr(self, "_refresh_debounce_id", None)
+        if tid is not None:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            self._refresh_debounce_id = None
+
+    def _rebuild_filter_pos_index(self):
+        mapping: Dict[int, int] = {}
+        n_items = self.filter_model.get_n_items()
+        for i in range(n_items):
+            item = self.filter_model.get_item(i)
+            target = getattr(item, "target_obj", None) if item is not None else None
+            if target is not None:
+                tid = id(target)
+                if tid not in mapping:
+                    mapping[tid] = i
+        self._target_id_to_filter_pos = mapping
+        self._filter_pos_index_dirty = False
+
     def sync_selection(self, selected_obj: Any):
-        """Synchronize list view selection with an object selected on the canvas."""
+        """Synchronize list view selection with an object selected on the canvas in O(1)."""
         if not selected_obj or self._syncing_selection:
             return
 
         self._syncing_selection = True
         try:
-            n_items = self.filter_model.get_n_items()
-            for i in range(n_items):
-                item: AnnotationListItem = self.filter_model.get_item(i)
-                if item and item.target_obj is selected_obj:
-                    self.selection_model.set_selected(i)
-                    if hasattr(self.list_view, "scroll_to"):
-                        try:
-                            self.list_view.scroll_to(i, Gtk.ListScrollFlags.FOCUS, None)
-                        except Exception:
-                            pass
-                    break
+            if self._filter_pos_index_dirty:
+                self._rebuild_filter_pos_index()
+            pos = self._target_id_to_filter_pos.get(id(selected_obj))
+            if pos is not None and 0 <= pos < self.filter_model.get_n_items():
+                self.selection_model.set_selected(pos)
+                if hasattr(self.list_view, "scroll_to"):
+                    try:
+                        self.list_view.scroll_to(pos, Gtk.ListScrollFlags.FOCUS, None)
+                    except Exception:
+                        pass
         finally:
             self._syncing_selection = False
 
     def clear(self):
         """Unconditionally clear all sidebar items even when hidden to release document object references."""
-        self.list_store.remove_all()
+        self._cancel_pending_scan()
+        old_n = self.list_store.get_n_items()
+        if old_n > 0:
+            self.list_store.splice(0, old_n, [])
+        self._target_id_to_filter_pos.clear()
+        self._filter_pos_index_dirty = True
         self._needs_refresh = True
         self._update_empty_state_and_count()
 
-    def refresh(self):
-        """Reload all annotations and objects from the active document session."""
+    def _apply_populated_items(self, items: List[AnnotationListItem]):
+        """Replace list store contents in one batch splice and refresh counts."""
+        old_n = self.list_store.get_n_items()
+        self.list_store.splice(0, old_n, items)
+        self._target_id_to_filter_pos.clear()
+        self._filter_pos_index_dirty = True
+        self._update_empty_state_and_count()
+
+    def _index_session_objects_by_page(self, session: Any) -> Dict[str, Any]:
+        """Pre-index session collections by page number in O(M) total time."""
+        texts_by_page: Dict[int, List[Any]] = {}
+        images_by_page: Dict[int, List[Any]] = {}
+        shapes_by_page: Dict[int, List[Any]] = {}
+        strokes_by_page: Dict[int, List[Any]] = {}
+        forms_by_page: Dict[int, List[Any]] = {}
+        measurements_by_page: Dict[int, List[Any]] = {}
+        sticky_notes_by_page: Dict[int, List[Any]] = {}
+        redactions_by_page: Dict[int, List[Any]] = {}
+        sticky_coords_by_page: Dict[int, List[Tuple[float, float]]] = {}
+        active_pages: Set[int] = set()
+
+        if session is None:
+            return {
+                "texts": texts_by_page,
+                "images": images_by_page,
+                "shapes": shapes_by_page,
+                "strokes": strokes_by_page,
+                "forms": forms_by_page,
+                "measurements": measurements_by_page,
+                "sticky_notes": sticky_notes_by_page,
+                "redactions": redactions_by_page,
+                "pages_with_session_images": set(),
+                "sticky_coords": sticky_coords_by_page,
+                "active_pages": active_pages,
+            }
+
+        for t in (getattr(session, "editable_texts", None) or ()):
+            p = int(getattr(t, "page_number", 0) or 0)
+            texts_by_page.setdefault(p, []).append(t)
+            active_pages.add(p)
+
+        fallback_cur_page = (
+            int(getattr(self.editor_window, "current_page_index", 0) or 0)
+            if self.editor_window is not None and hasattr(self.editor_window, "current_page_index")
+            else 0
+        )
+        for img in (getattr(session, "editable_images", None) or ()):
+            img_page = getattr(img, "page_number", None)
+            p = fallback_cur_page if img_page is None else int(img_page)
+            images_by_page.setdefault(p, []).append(img)
+            active_pages.add(p)
+
+        for shp in (getattr(session, "editable_shapes", None) or ()):
+            p = int(getattr(shp, "page_number", 0) or 0)
+            shapes_by_page.setdefault(p, []).append(shp)
+            active_pages.add(p)
+
+        for stk in (getattr(session, "editable_strokes", None) or ()):
+            p = int(getattr(stk, "page_number", 0) or 0)
+            strokes_by_page.setdefault(p, []).append(stk)
+            active_pages.add(p)
+
+        for ff in (getattr(session, "form_fields", None) or ()):
+            p = int(getattr(ff, "page_number", 0) or 0)
+            forms_by_page.setdefault(p, []).append(ff)
+            active_pages.add(p)
+
+        meas_dict = getattr(session, "measurements", None) or {}
+        if isinstance(meas_dict, dict):
+            for p_raw, m_list in meas_dict.items():
+                if m_list:
+                    p = int(p_raw)
+                    measurements_by_page[p] = list(m_list)
+                    active_pages.add(p)
+
+        notes_dict = getattr(session, "sticky_notes", None) or {}
+        if isinstance(notes_dict, dict):
+            for p_raw, n_list in notes_dict.items():
+                if n_list:
+                    p = int(p_raw)
+                    copied = list(n_list)
+                    sticky_notes_by_page[p] = copied
+                    sticky_coords_by_page[p] = [
+                        (float(getattr(sn, "x", 0.0)), float(getattr(sn, "y", 0.0))) for sn in copied
+                    ]
+                    active_pages.add(p)
+
+        redacts_dict = getattr(session, "redaction_marks", None) or {}
+        if isinstance(redacts_dict, dict):
+            for p_raw, r_list in redacts_dict.items():
+                if r_list:
+                    p = int(p_raw)
+                    redactions_by_page[p] = list(r_list)
+                    active_pages.add(p)
+
+        return {
+            "texts": texts_by_page,
+            "images": images_by_page,
+            "shapes": shapes_by_page,
+            "strokes": strokes_by_page,
+            "forms": forms_by_page,
+            "measurements": measurements_by_page,
+            "sticky_notes": sticky_notes_by_page,
+            "redactions": redactions_by_page,
+            "pages_with_session_images": set(images_by_page.keys()),
+            "sticky_coords": sticky_coords_by_page,
+            "active_pages": active_pages,
+        }
+
+    @staticmethod
+    def _scan_native_pdf_descriptors(
+        doc: Any,
+        page_count: int,
+        pages_with_session_images: Set[int],
+        session_sticky_coords: Dict[int, List[Tuple[float, float]]],
+        cancel_check: Optional[Any] = None,
+    ) -> Dict[int, List[Tuple[Any, ...]]]:
+        """Scan embedded PDF images and native annotations into lightweight descriptors using worker handles."""
+        descriptors_by_page: Dict[int, List[Tuple[Any, ...]]] = {}
+        if not doc or getattr(doc, "is_closed", False) or page_count <= 0:
+            return descriptors_by_page
+
+        with pdf_handler.acquire_worker_doc(doc, allow_readonly=True) as (scan_doc, needs_lock):
+            doc_lock = pdf_handler.get_doc_lock(doc) if needs_lock else None
+            for p in range(page_count):
+                if cancel_check is not None and cancel_check():
+                    return {}
+                if getattr(doc, "is_closed", False) or getattr(scan_doc, "is_closed", False):
+                    return {}
+                page_descs: List[Tuple[Any, ...]] = []
+                with (doc_lock if doc_lock is not None else contextlib.nullcontext()):
+                    if getattr(doc, "is_closed", False) or getattr(scan_doc, "is_closed", False):
+                        return {}
+                    if p not in pages_with_session_images:
+                        try:
+                            if scan_doc.get_page_images(p):
+                                page = scan_doc.load_page(p)
+                                img_infos = page.get_image_info(xrefs=True)
+                                for idx, info in enumerate(img_infos):
+                                    bx = tuple(info.get("bbox", (0, 0, 0, 0)))
+                                    w = info.get("width", abs(bx[2] - bx[0]))
+                                    h = info.get("height", abs(bx[3] - bx[1]))
+                                    page_descs.append(("doc_img", p, idx, int(w), int(h), bx))
+                        except Exception:
+                            pass
+
+                    try:
+                        page = scan_doc.load_page(p)
+                        annots = page.annots()
+                        if annots:
+                            sn_coords = session_sticky_coords.get(p, ())
+                            for idx, a in enumerate(annots):
+                                atype = a.type[0]
+                                atype_name = a.type[1]
+                                arect = (float(a.rect.x0), float(a.rect.y0), float(a.rect.x1), float(a.rect.y1))
+                                content = (a.info.get("content") or "").strip()
+                                axref = int(getattr(a, "xref", 0) or 0)
+                                if atype in (0, 1) and sn_coords:
+                                    if any(
+                                        abs(sx - arect[0]) < 2.0 and abs(sy - arect[1]) < 2.0
+                                        for sx, sy in sn_coords
+                                    ):
+                                        continue
+                                page_descs.append(("native", p, idx, atype, atype_name, arect, content, axref))
+                    except Exception:
+                        pass
+
+                if page_descs:
+                    descriptors_by_page[p] = page_descs
+                if page_count > 64 and (p & 63) == 63 and p + 1 < page_count:
+                    time.sleep(0.002)
+
+        return descriptors_by_page
+
+    def _build_items_from_index(
+        self,
+        page_count: int,
+        session_index: Dict[str, Any],
+        native_descs: Dict[int, List[Tuple[Any, ...]]],
+    ) -> List[AnnotationListItem]:
+        """Materialize AnnotationListItem instances in exact ascending page order on the GTK main thread."""
+        items: List[AnnotationListItem] = []
+        texts_by_page = session_index["texts"]
+        images_by_page = session_index["images"]
+        shapes_by_page = session_index["shapes"]
+        strokes_by_page = session_index["strokes"]
+        forms_by_page = session_index["forms"]
+        measurements_by_page = session_index["measurements"]
+        sticky_notes_by_page = session_index["sticky_notes"]
+        redactions_by_page = session_index["redactions"]
+
+        candidate_pages = sorted(
+            p for p in (session_index["active_pages"] | set(native_descs.keys()))
+            if 0 <= p < page_count
+        )
+
+        for p in candidate_pages:
+            for t in texts_by_page.get(p, ()):
+                clean_text = (t.text or "").replace("\n", " ").strip()
+                snippet = clean_text[:28] + ("…" if len(clean_text) > 28 else "")
+                font_name = getattr(t, "font_family_base", getattr(t, "font_family_original", "Sans"))
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"text_{p}_{id(t)}",
+                        item_type="text",
+                        category=self.CATEGORY_TEXT,
+                        title=snippet if snippet else _("tool_add_text"),
+                        subtitle=f"{font_name}, {getattr(t, 'font_size', 11.0):.1f}pt",
+                        page_number=p,
+                        icon_name="insert-text-symbolic",
+                        target_obj=t,
+                        bbox=getattr(t, "bbox", None),
+                    )
+                )
+
+            for img in images_by_page.get(p, ()):
+                bx = getattr(img, "bbox", (0, 0, 0, 0))
+                w, h = abs(bx[2] - bx[0]), abs(bx[3] - bx[1])
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"img_{p}_{id(img)}",
+                        item_type="image",
+                        category=self.CATEGORY_IMAGES,
+                        title=f"Image ({int(w)}×{int(h)} pt)",
+                        subtitle=_("badge_page_fmt").format(p + 1),
+                        page_number=p,
+                        icon_name="insert-image-symbolic",
+                        target_obj=img,
+                        bbox=bx,
+                    )
+                )
+
+            page_descs = native_descs.get(p, ())
+            for desc in page_descs:
+                if desc[0] == "doc_img":
+                    _tag, dp, idx, w, h, bx = desc
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"doc_img_{dp}_{idx}",
+                            item_type="image",
+                            category=self.CATEGORY_IMAGES,
+                            title=f"Image ({w}×{h} pt)",
+                            subtitle=_("badge_page_fmt").format(dp + 1),
+                            page_number=dp,
+                            icon_name="insert-image-symbolic",
+                            target_obj=None,
+                            bbox=bx,
+                        )
+                    )
+
+            for shp in shapes_by_page.get(p, ()):
+                stype = getattr(shp, "shape_type", "rectangle")
+                icon = "checkbox-symbolic"
+                if stype == "ellipse":
+                    icon = "media-record-symbolic"
+                elif stype == "checkmark":
+                    icon = "emblem-ok-symbolic"
+                elif stype == "cross":
+                    icon = "window-close-symbolic"
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"shape_{p}_{id(shp)}",
+                        item_type=stype,
+                        category=self.CATEGORY_SHAPES,
+                        title=f"Shape: {stype.capitalize()}",
+                        subtitle=f"Stroke: {getattr(shp, 'stroke_width', 1.0):.1f}pt",
+                        page_number=p,
+                        icon_name=icon,
+                        target_obj=shp,
+                        bbox=getattr(shp, "bbox", None),
+                    )
+                )
+
+            for stk in strokes_by_page.get(p, ()):
+                ttype = getattr(stk, "tool_type", "pen")
+                is_hl = ttype == "highlighter"
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"stroke_{p}_{id(stk)}",
+                        item_type=ttype,
+                        category=self.CATEGORY_HIGHLIGHTS if is_hl else self.CATEGORY_PEN,
+                        title=_("tool_highlighter") if is_hl else _("tool_pen"),
+                        subtitle=f"Width: {getattr(stk, 'stroke_width', 2.0):.1f}pt ({len(getattr(stk, 'points', []))} pts)",
+                        page_number=p,
+                        icon_name="marker-symbolic" if is_hl else "document-edit-symbolic",
+                        target_obj=stk,
+                        bbox=getattr(stk, "bbox", None),
+                    )
+                )
+
+            for ff in forms_by_page.get(p, ()):
+                fname = getattr(ff, "field_name", "")
+                ftype = getattr(ff, "field_type", "text")
+                title = f"Field: {fname}" if fname else f"Form {ftype.capitalize()}"
+                rect = getattr(ff, "rect", None)
+                icon_name = "channel-secure-symbolic" if ftype.lower() == "signature" else "edit-select-all-symbolic"
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"field_{p}_{id(ff)}",
+                        item_type="form_field",
+                        category=self.CATEGORY_FORMS,
+                        title=title,
+                        subtitle=f"Type: {ftype.capitalize()}",
+                        page_number=p,
+                        icon_name=icon_name,
+                        target_obj=ff,
+                        bbox=rect,
+                    )
+                )
+
+            for m in measurements_by_page.get(p, ()):
+                mtype = getattr(m, "measurement_type", "distance")
+                mlabel = getattr(m, "label", None)
+                mval = getattr(m, "formatted_value", "")
+                title = mlabel if mlabel else (f"Distance: {mval}" if mtype == "distance" else f"Area: {mval}")
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"meas_{p}_{id(m)}",
+                        item_type=mtype,
+                        category=self.CATEGORY_MEASUREMENTS,
+                        title=title,
+                        subtitle=f"{mtype.capitalize()}",
+                        page_number=p,
+                        icon_name="straighten-symbolic" if mtype == "distance" else "view-grid-symbolic",
+                        target_obj=m,
+                        bbox=getattr(m, "bbox", None),
+                    )
+                )
+
+            for note in sticky_notes_by_page.get(p, ()):
+                content = (note.content or "").strip()
+                title = content[:26] + ("…" if len(content) > 26 else "") if content else _("sticky_note")
+                author_str = note.author or _("author_user")
+                date_snippet = note.created_at[:10] if getattr(note, 'created_at', None) else ""
+                sub = f"{author_str} • {date_snippet}".strip(" •")
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"stickynote_{p}_{note.id}",
+                        item_type="sticky_note",
+                        category=self.CATEGORY_NOTES,
+                        title=title,
+                        subtitle=sub or _("sticky_note"),
+                        page_number=p,
+                        icon_name="dialog-information-symbolic",
+                        target_obj=note,
+                        bbox=note.bbox,
+                    )
+                )
+
+            for mark in redactions_by_page.get(p, ()):
+                otext = (mark.overlay_text or "").strip()
+                title = f"Redact: {otext}" if otext else _("redaction_mark")
+                bx = mark.bbox
+                w, h = abs(bx[2] - bx[0]), abs(bx[3] - bx[1])
+                sub = f"{int(w)}×{int(h)} pt • {'White' if mark.fill_color == (1.0, 1.0, 1.0) else 'Black'}"
+                items.append(
+                    AnnotationListItem(
+                        item_id=f"redact_{p}_{mark.id}",
+                        item_type="redaction_mark",
+                        category=self.CATEGORY_REDACTIONS,
+                        title=title,
+                        subtitle=sub,
+                        page_number=p,
+                        icon_name="edit-clear-symbolic",
+                        target_obj=mark,
+                        bbox=mark.bbox,
+                    )
+                )
+
+            for desc in page_descs:
+                if desc[0] != "native":
+                    continue
+                _tag, np_idx, idx, atype, atype_name, arect, content, axref = desc
+                if atype == 8:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_highlight",
+                            category=self.CATEGORY_HIGHLIGHTS,
+                            title=f"Highlight: {content[:24]}…" if content else _("highlight"),
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="marker-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype == 9:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_underline",
+                            category=self.CATEGORY_HIGHLIGHTS,
+                            title=f"Underline: {content[:24]}…" if content else "Underline",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="format-text-underline-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype == 11:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_strikeout",
+                            category=self.CATEGORY_HIGHLIGHTS,
+                            title=f"StrikeOut: {content[:24]}…" if content else "StrikeOut",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="format-text-strikethrough-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype in (0, 1):
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_note",
+                            category=self.CATEGORY_NOTES,
+                            title=content[:26] + ("…" if len(content) > 26 else "") if content else "Sticky Note",
+                            subtitle="Sticky Note",
+                            page_number=np_idx,
+                            icon_name="dialog-information-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype == 15:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_ink",
+                            category=self.CATEGORY_PEN,
+                            title="PDF Ink / Drawing",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="document-edit-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype in (4, 13):
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_shape",
+                            category=self.CATEGORY_SHAPES,
+                            title="PDF Rectangle",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="checkbox-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype in (5, 14):
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_shape",
+                            category=self.CATEGORY_SHAPES,
+                            title="PDF Ellipse",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="media-record-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                elif atype == 25:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_stamp",
+                            category="other",
+                            title=f"Stamp: {content}" if content else "PDF Stamp",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="emblem-documents-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+                else:
+                    items.append(
+                        AnnotationListItem(
+                            item_id=f"native_{np_idx}_{idx}",
+                            item_type="native_annot",
+                            category="other",
+                            title=f"Annotation ({atype_name})",
+                            subtitle=_("badge_page_fmt").format(np_idx + 1),
+                            page_number=np_idx,
+                            icon_name="dialog-information-symbolic",
+                            target_obj=None,
+                            bbox=arect,
+                            annot_xref=axref,
+                        )
+                    )
+
+        return items
+
+    def refresh(self, immediate: bool = False):
+        """Reload all annotations and objects from the active document session (debounced async for large PDFs)."""
         if not self.editor_window:
             return
         doc = getattr(self.editor_window, "doc", None)
@@ -413,386 +973,78 @@ class AnnotationsSidebar(Gtk.Box):
             return
 
         session = getattr(self.editor_window, "_active_session", None)
-        self.populate(doc, session)
-
-    def populate(self, doc: Any, session: Any):
-        """Scan document and session to populate the annotations list store."""
-        self.list_store.remove_all()
-        if not doc or doc.is_closed:
-            self._update_empty_state_and_count()
+        if immediate or getattr(doc, "page_count", 0) <= self._async_scan_page_threshold:
+            self.populate(doc, session)
             return
 
-        items: List[AnnotationListItem] = []
-        page_count = doc.page_count
+        self._cancel_pending_scan()
+        gen = self._scan_gen
+        page_count = int(doc.page_count)
+        session_index = self._index_session_objects_by_page(session)
+        sb_ref = weakref.ref(self)
 
-        for p in range(page_count):
-            # 1. Session Editable Texts
-            if session and hasattr(session, "editable_texts"):
-                for t in session.editable_texts:
-                    if getattr(t, "page_number", 0) == p:
-                        clean_text = (t.text or "").replace("\n", " ").strip()
-                        snippet = clean_text[:28] + ("…" if len(clean_text) > 28 else "")
-                        font_name = getattr(t, "font_family_base", getattr(t, "font_family_original", "Sans"))
-                        items.append(
-                            AnnotationListItem(
-                                item_id=f"text_{p}_{id(t)}",
-                                item_type="text",
-                                category=self.CATEGORY_TEXT,
-                                title=snippet if snippet else _("tool_add_text"),
-                                subtitle=f"{font_name}, {getattr(t, 'font_size', 11.0):.1f}pt",
-                                page_number=p,
-                                icon_name="insert-text-symbolic",
-                                target_obj=t,
-                                bbox=getattr(t, "bbox", None),
-                            )
-                        )
+        def _is_cancelled() -> bool:
+            sb = sb_ref()
+            return (
+                sb is None
+                or sb._destroyed
+                or sb._scan_gen != gen
+                or getattr(doc, "is_closed", False)
+            )
 
-            # 2. Images: Session Editable Images & PDF Embedded Images
-            page_has_session_images = False
-            if session and hasattr(session, "editable_images") and session.editable_images:
-                for img in session.editable_images:
-                    img_page = getattr(img, "page_number", None)
-                    if img_page is None and hasattr(self.editor_window, "current_page_index"):
-                        img_page = self.editor_window.current_page_index
-                    if img_page == p:
-                        page_has_session_images = True
-                        bx = getattr(img, "bbox", (0, 0, 0, 0))
-                        w, h = abs(bx[2] - bx[0]), abs(bx[3] - bx[1])
-                        items.append(
-                            AnnotationListItem(
-                                item_id=f"img_{p}_{id(img)}",
-                                item_type="image",
-                                category=self.CATEGORY_IMAGES,
-                                title=f"Image ({int(w)}×{int(h)} pt)",
-                                subtitle=_("badge_page_fmt").format(p + 1),
-                                page_number=p,
-                                icon_name="insert-image-symbolic",
-                                target_obj=img,
-                                bbox=bx,
-                            )
-                        )
+        def _worker():
+            native_descs = AnnotationsSidebar._scan_native_pdf_descriptors(
+                doc,
+                page_count,
+                session_index["pages_with_session_images"],
+                session_index["sticky_coords"],
+                cancel_check=_is_cancelled,
+            )
+            if _is_cancelled():
+                return
 
-            # If no session editable images for page p, scan embedded PDF images
-            if not page_has_session_images:
-                try:
-                    if doc.get_page_images(p):
-                        page = doc.load_page(p)
-                        img_infos = page.get_image_info(xrefs=True)
-                        for idx, info in enumerate(img_infos):
-                            bx = info.get("bbox", (0, 0, 0, 0))
-                            w = info.get("width", abs(bx[2] - bx[0]))
-                            h = info.get("height", abs(bx[3] - bx[1]))
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"doc_img_{p}_{idx}",
-                                    item_type="image",
-                                    category=self.CATEGORY_IMAGES,
-                                    title=f"Image ({int(w)}×{int(h)} pt)",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="insert-image-symbolic",
-                                    target_obj=None,
-                                    bbox=tuple(bx),
-                                )
-                            )
-                except Exception:
-                    pass
+            def _apply():
+                sb = sb_ref()
+                if sb is None or sb._destroyed or sb._scan_gen != gen:
+                    return GLib.SOURCE_REMOVE
+                if not sb.editor_window or getattr(sb.editor_window, "doc", None) is not doc or getattr(doc, "is_closed", False):
+                    return GLib.SOURCE_REMOVE
+                items = sb._build_items_from_index(page_count, session_index, native_descs)
+                sb._apply_populated_items(items)
+                sb._needs_refresh = False
+                return GLib.SOURCE_REMOVE
 
-            # 3. Session Editable Shapes
-            if session and hasattr(session, "editable_shapes"):
-                for shp in session.editable_shapes:
-                    if getattr(shp, "page_number", 0) == p:
-                        stype = getattr(shp, "shape_type", "rectangle")
-                        icon = "checkbox-symbolic"
-                        if stype == "ellipse":
-                            icon = "media-record-symbolic"
-                        elif stype == "checkmark":
-                            icon = "emblem-ok-symbolic"
-                        elif stype == "cross":
-                            icon = "window-close-symbolic"
+            GLib.idle_add(_apply)
 
-                        items.append(
-                            AnnotationListItem(
-                                item_id=f"shape_{p}_{id(shp)}",
-                                item_type=stype,
-                                category=self.CATEGORY_SHAPES,
-                                title=f"Shape: {stype.capitalize()}",
-                                subtitle=f"Stroke: {getattr(shp, 'stroke_width', 1.0):.1f}pt",
-                                page_number=p,
-                                icon_name=icon,
-                                target_obj=shp,
-                                bbox=getattr(shp, "bbox", None),
-                            )
-                        )
+        def _start_bg_scan():
+            sb = sb_ref()
+            if sb is None:
+                return GLib.SOURCE_REMOVE
+            sb._refresh_debounce_id = None
+            if sb._destroyed or sb._scan_gen != gen:
+                return GLib.SOURCE_REMOVE
+            if not sb.editor_window or getattr(sb.editor_window, "doc", None) is not doc or getattr(doc, "is_closed", False):
+                return GLib.SOURCE_REMOVE
+            threading.Thread(target=_worker, daemon=True, name="annotations-sidebar-scan").start()
+            return GLib.SOURCE_REMOVE
 
-            # 4. Session Editable Strokes (Pens & Highlighters)
-            if session and hasattr(session, "editable_strokes"):
-                for stk in session.editable_strokes:
-                    if getattr(stk, "page_number", 0) == p:
-                        ttype = getattr(stk, "tool_type", "pen")
-                        is_hl = ttype == "highlighter"
-                        items.append(
-                            AnnotationListItem(
-                                item_id=f"stroke_{p}_{id(stk)}",
-                                item_type=ttype,
-                                category=self.CATEGORY_HIGHLIGHTS if is_hl else self.CATEGORY_PEN,
-                                title=_("tool_highlighter") if is_hl else _("tool_pen"),
-                                subtitle=f"Width: {getattr(stk, 'stroke_width', 2.0):.1f}pt ({len(getattr(stk, 'points', []))} pts)",
-                                page_number=p,
-                                icon_name="marker-symbolic" if is_hl else "document-edit-symbolic",
-                                target_obj=stk,
-                                bbox=getattr(stk, "bbox", None),
-                            )
-                        )
+        self._refresh_debounce_id = GLib.timeout_add(self._refresh_debounce_ms, _start_bg_scan)
 
-            # 5. Session Form Fields
-            if session and hasattr(session, "form_fields"):
-                for ff in session.form_fields:
-                    if getattr(ff, "page_number", 0) == p:
-                        fname = getattr(ff, "field_name", "")
-                        ftype = getattr(ff, "field_type", "text")
-                        title = f"Field: {fname}" if fname else f"Form {ftype.capitalize()}"
-                        rect = getattr(ff, "rect", None)
-                        icon_name = "channel-secure-symbolic" if ftype.lower() == "signature" else "edit-select-all-symbolic"
-                        items.append(
-                            AnnotationListItem(
-                                item_id=f"field_{p}_{id(ff)}",
-                                item_type="form_field",
-                                category=self.CATEGORY_FORMS,
-                                title=title,
-                                subtitle=f"Type: {ftype.capitalize()}",
-                                page_number=p,
-                                icon_name=icon_name,
-                                target_obj=ff,
-                                bbox=rect,
-                            )
-                        )
+    def populate(self, doc: Any, session: Any):
+        """Scan document and session synchronously to populate the annotations list store."""
+        self._cancel_pending_scan()
+        if not doc or getattr(doc, "is_closed", False):
+            self._apply_populated_items([])
+            return
 
-            # 6. Session Measurements (Distance & Area)
-            if session and hasattr(session, "measurements"):
-                page_meas = session.measurements.get(p, [])
-                for m in page_meas:
-                    mtype = getattr(m, "measurement_type", "distance")
-                    mlabel = getattr(m, "label", None)
-                    mval = getattr(m, "formatted_value", "")
-                    title = mlabel if mlabel else (f"Distance: {mval}" if mtype == "distance" else f"Area: {mval}")
-                    items.append(
-                        AnnotationListItem(
-                            item_id=f"meas_{p}_{id(m)}",
-                            item_type=mtype,
-                            category=self.CATEGORY_MEASUREMENTS,
-                            title=title,
-                            subtitle=f"{mtype.capitalize()}",
-                            page_number=p,
-                            icon_name="straighten-symbolic" if mtype == "distance" else "view-grid-symbolic",
-                            target_obj=m,
-                            bbox=getattr(m, "bbox", None),
-                        )
-                    )
-
-            # 7. Session Sticky Notes & Comments
-            if session and hasattr(session, "sticky_notes"):
-                page_notes = session.sticky_notes.get(p, [])
-                for note in page_notes:
-                    content = (note.content or "").strip()
-                    title = content[:26] + ("…" if len(content) > 26 else "") if content else _("sticky_note")
-                    author_str = note.author or _("author_user")
-                    date_snippet = note.created_at[:10] if getattr(note, 'created_at', None) else ""
-                    sub = f"{author_str} • {date_snippet}".strip(" •")
-                    items.append(
-                        AnnotationListItem(
-                            item_id=f"stickynote_{p}_{note.id}",
-                            item_type="sticky_note",
-                            category=self.CATEGORY_NOTES,
-                            title=title,
-                            subtitle=sub or _("sticky_note"),
-                            page_number=p,
-                            icon_name="dialog-information-symbolic",
-                            target_obj=note,
-                            bbox=note.bbox,
-                        )
-                    )
-
-            # 8. Session Redaction Marks (Pending Staged Redactions)
-            if session and hasattr(session, "redaction_marks"):
-                page_redacts = session.redaction_marks.get(p, [])
-                for mark in page_redacts:
-                    otext = (mark.overlay_text or "").strip()
-                    title = f"Redact: {otext}" if otext else _("redaction_mark")
-                    bx = mark.bbox
-                    w, h = abs(bx[2] - bx[0]), abs(bx[3] - bx[1])
-                    sub = f"{int(w)}×{int(h)} pt • {'White' if mark.fill_color == (1.0, 1.0, 1.0) else 'Black'}"
-                    items.append(
-                        AnnotationListItem(
-                            item_id=f"redact_{p}_{mark.id}",
-                            item_type="redaction_mark",
-                            category=self.CATEGORY_REDACTIONS,
-                            title=title,
-                            subtitle=sub,
-                            page_number=p,
-                            icon_name="edit-clear-symbolic",
-                            target_obj=mark,
-                            bbox=mark.bbox,
-                        )
-                    )
-
-            # 8. Native PDF Page Annotations
-            try:
-                page = doc.load_page(p)
-                annots = page.annots()
-                if annots:
-                    for idx, a in enumerate(annots):
-                        atype = a.type[0]
-                        arect = (a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1)
-                        content = (a.info.get("content") or "").strip()
-
-                        if atype == 8:  # Highlight
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_highlight",
-                                    category=self.CATEGORY_HIGHLIGHTS,
-                                    title=f"Highlight: {content[:24]}…" if content else _("highlight"),
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="marker-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype == 9:  # Underline
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_underline",
-                                    category=self.CATEGORY_HIGHLIGHTS,
-                                    title=f"Underline: {content[:24]}…" if content else "Underline",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="format-text-underline-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype == 11:  # StrikeOut
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_strikeout",
-                                    category=self.CATEGORY_HIGHLIGHTS,
-                                    title=f"StrikeOut: {content[:24]}…" if content else "StrikeOut",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="format-text-strikethrough-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype in (0, 1):  # Text / Note
-                            # Avoid duplicate listing if already tracked in session.sticky_notes
-                            if session and hasattr(session, "sticky_notes") and any(
-                                getattr(sn, "native_annot", None) == a or
-                                (abs(sn.x - arect[0]) < 2.0 and abs(sn.y - arect[1]) < 2.0)
-                                for sn in session.sticky_notes.get(p, [])
-                            ):
-                                continue
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_note",
-                                    category=self.CATEGORY_NOTES,
-                                    title=content[:26] + ("…" if len(content) > 26 else "") if content else "Sticky Note",
-                                    subtitle="Sticky Note",
-                                    page_number=p,
-                                    icon_name="dialog-information-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype == 15:  # Ink
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_ink",
-                                    category=self.CATEGORY_PEN,
-                                    title="PDF Ink / Drawing",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="document-edit-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype in (4, 13):  # Square
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_shape",
-                                    category=self.CATEGORY_SHAPES,
-                                    title="PDF Rectangle",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="checkbox-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype in (5, 14):  # Circle
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_shape",
-                                    category=self.CATEGORY_SHAPES,
-                                    title="PDF Ellipse",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="media-record-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        elif atype == 25:  # Stamp
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_stamp",
-                                    category="other",
-                                    title=f"Stamp: {content}" if content else "PDF Stamp",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="emblem-documents-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-                        else:
-                            items.append(
-                                AnnotationListItem(
-                                    item_id=f"native_{p}_{idx}",
-                                    item_type="native_annot",
-                                    category="other",
-                                    title=f"Annotation ({a.type[1]})",
-                                    subtitle=_("badge_page_fmt").format(p + 1),
-                                    page_number=p,
-                                    icon_name="dialog-information-symbolic",
-                                    target_obj=None,
-                                    bbox=arect,
-                                    native_annot=a,
-                                )
-                            )
-            except Exception:
-                pass
-
-        # Populate Gio.ListStore
-        for it in items:
-            self.list_store.append(it)
-
-        self._update_empty_state_and_count()
+        page_count = int(doc.page_count)
+        session_index = self._index_session_objects_by_page(session)
+        native_descs = AnnotationsSidebar._scan_native_pdf_descriptors(
+            doc,
+            page_count,
+            session_index["pages_with_session_images"],
+            session_index["sticky_coords"],
+        )
+        items = self._build_items_from_index(page_count, session_index, native_descs)
+        self._apply_populated_items(items)
+        self._needs_refresh = False

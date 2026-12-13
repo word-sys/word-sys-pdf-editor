@@ -142,6 +142,11 @@ def _clear_global_native_caches() -> None:
                     store.clear()
                 except Exception:
                     pass
+        if hasattr(ph, "set_reading_color_mode"):
+            try:
+                ph.set_reading_color_mode("normal", invalidate_caches=False)
+            except Exception:
+                pass
 
     utils_mod = sys.modules.get("word_sys_pdf_editor.utils")
     if utils_mod is not None:

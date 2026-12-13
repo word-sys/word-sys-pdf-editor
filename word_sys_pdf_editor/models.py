@@ -11,6 +11,7 @@ import functools
 from .utils import normalize_color
 import re
 import copy
+import threading
 
 FLAG_SUPERSCRIPT = 1       # bit 0
 FLAG_ITALIC = 1 << 1       # bit 1
@@ -207,16 +208,31 @@ def _decompose_font_name_cached(font_name, flags):
     return _decompose_font_name_uncached(font_name, flags)
 
 
+_PANGO_MEASURE_TLS = threading.local()
+
+
+def _get_pango_measure_layout():
+    """Return a reusable thread-local `(surface, context, layout)` for 1x1 Pango text measurement."""
+    cached = getattr(_PANGO_MEASURE_TLS, "bundle", None)
+    if cached is not None:
+        return cached
+    import cairo
+    from gi.repository import PangoCairo
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+    cr = cairo.Context(surf)
+    layout = PangoCairo.create_layout(cr)
+    cached = (surf, cr, layout)
+    _PANGO_MEASURE_TLS.bundle = cached
+    return cached
+
+
 def _measure_text_pango(text_str: str, font_family: str, font_size: float, is_bold: bool = False, is_italic: bool = False) -> float:
     """Measure exact rendered pixel width of a text string using Pango and Cairo."""
     if not text_str:
         return 0.0
     try:
-        import cairo
-        from gi.repository import Pango, PangoCairo
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-        cr = cairo.Context(surf)
-        layout = PangoCairo.create_layout(cr)
+        from gi.repository import Pango
+        _surf, _cr, layout = _get_pango_measure_layout()
         font_desc_str = f"{font_family or 'Liberation Sans'} {font_size}"
         if is_bold:
             font_desc_str += " Bold"
@@ -263,8 +279,9 @@ def measure_text_width(
             ) or pdf_handler.find_specific_font_variant(base_family, is_bold, is_italic)
         if font_to_embed:
             try:
-                f = fitz.Font(fontfile=font_to_embed)
-                return max(0.5, float(f.text_length(text_str, fontsize=font_size)))
+                f = pdf_handler.get_cached_fitz_font(font_to_embed)
+                if f is not None:
+                    return max(0.5, float(f.text_length(text_str, fontsize=font_size)))
             except Exception:
                 pass
 
@@ -1578,15 +1595,18 @@ class RedactionMark:
 class SpatialGridIndex:
     """Lightweight 2D spatial hash grid for accelerating canvas hit-testing."""
 
-    def __init__(self, cell_size: float = 64.0):
+    def __init__(self, cell_size: float = 64.0, max_cells_per_item: int = 64):
         self.cell_size = float(max(16.0, cell_size))
+        self.max_cells_per_item = max(1, int(max_cells_per_item))
         self.cells: Dict[Tuple[int, int], List[Any]] = collections.defaultdict(list)
         self.all_items: List[Any] = []
+        self._large_items: List[Any] = []
 
     def clear(self):
         """Reset all cells and indexed items."""
         self.cells.clear()
         self.all_items.clear()
+        self._large_items.clear()
 
     def insert(self, obj: Any, bbox: Optional[Tuple[float, float, float, float]] = None):
         """Insert object into the spatial grid cells matching its bounding box."""
@@ -1608,30 +1628,21 @@ class SpatialGridIndex:
         c_y1 = int(math.floor(max_y / self.cell_size))
 
         self.all_items.append(obj)
+        span_cells = (c_x1 - c_x0 + 1) * (c_y1 - c_y0 + 1)
+        if span_cells > self.max_cells_per_item:
+            self._large_items.append(obj)
+            return
+
         for cx in range(c_x0, c_x1 + 1):
             for cy in range(c_y0, c_y1 + 1):
                 self.cells[(cx, cy)].append(obj)
 
-    def query_point(self, x: float, y: float, tolerance: float = 0.0) -> List[Any]:
-        """Return unique candidate objects in cells intersecting (x, y) with optional tolerance."""
-        if not self.cells:
-            return list(self.all_items)
-
-        if tolerance <= 0.0:
-            cx = int(math.floor(x / self.cell_size))
-            cy = int(math.floor(y / self.cell_size))
-            return list(self.cells.get((cx, cy), []))
-
-        c_x0 = int(math.floor((x - tolerance) / self.cell_size))
-        c_x1 = int(math.floor((x + tolerance) / self.cell_size))
-        c_y0 = int(math.floor((y - tolerance) / self.cell_size))
-        c_y1 = int(math.floor((y + tolerance) / self.cell_size))
-
-        if c_x0 == c_x1 and c_y0 == c_y1:
+    def _collect_candidates_in_box(self, c_x0: int, c_x1: int, c_y0: int, c_y1: int) -> List[Any]:
+        if c_x0 == c_x1 and c_y0 == c_y1 and not self._large_items:
             return list(self.cells.get((c_x0, c_y0), []))
 
         seen = set()
-        candidates = []
+        candidates: List[Any] = []
         for cx in range(c_x0, c_x1 + 1):
             for cy in range(c_y0, c_y1 + 1):
                 cell_objs = self.cells.get((cx, cy))
@@ -1641,11 +1652,32 @@ class SpatialGridIndex:
                         if obj_id not in seen:
                             seen.add(obj_id)
                             candidates.append(obj)
+        for obj in self._large_items:
+            obj_id = id(obj)
+            if obj_id not in seen:
+                seen.add(obj_id)
+                candidates.append(obj)
         return candidates
+
+    def query_point(self, x: float, y: float, tolerance: float = 0.0) -> List[Any]:
+        """Return unique candidate objects in cells intersecting (x, y) with optional tolerance."""
+        if not self.cells and not self._large_items:
+            return list(self.all_items)
+
+        if tolerance <= 0.0:
+            cx = int(math.floor(x / self.cell_size))
+            cy = int(math.floor(y / self.cell_size))
+            return self._collect_candidates_in_box(cx, cx, cy, cy)
+
+        c_x0 = int(math.floor((x - tolerance) / self.cell_size))
+        c_x1 = int(math.floor((x + tolerance) / self.cell_size))
+        c_y0 = int(math.floor((y - tolerance) / self.cell_size))
+        c_y1 = int(math.floor((y + tolerance) / self.cell_size))
+        return self._collect_candidates_in_box(c_x0, c_x1, c_y0, c_y1)
 
     def query_rect(self, rect: Tuple[float, float, float, float]) -> List[Any]:
         """Return unique candidate objects intersecting given bounding box."""
-        if not self.cells:
+        if not self.cells and not self._large_items:
             return list(self.all_items)
 
         x0, y0, x1, y1 = rect
@@ -1653,22 +1685,7 @@ class SpatialGridIndex:
         c_x1 = int(math.floor(max(x0, x1) / self.cell_size))
         c_y0 = int(math.floor(min(y0, y1) / self.cell_size))
         c_y1 = int(math.floor(max(y0, y1) / self.cell_size))
-
-        if c_x0 == c_x1 and c_y0 == c_y1:
-            return list(self.cells.get((c_x0, c_y0), []))
-
-        seen = set()
-        candidates = []
-        for cx in range(c_x0, c_x1 + 1):
-            for cy in range(c_y0, c_y1 + 1):
-                cell_objs = self.cells.get((cx, cy))
-                if cell_objs:
-                    for obj in cell_objs:
-                        obj_id = id(obj)
-                        if obj_id not in seen:
-                            seen.add(obj_id)
-                            candidates.append(obj)
-        return candidates
+        return self._collect_candidates_in_box(c_x0, c_x1, c_y0, c_y1)
 
 
 class PdfPage(GObject.GObject):
@@ -1753,8 +1770,9 @@ class PageObjectsCache(dict):
                     return True
                 bbox = getattr(obj, "bbox", None)
                 orig_bbox = getattr(obj, "original_bbox", None)
-                if orig_bbox is not None and bbox is not None and tuple(bbox) != tuple(orig_bbox):
-                    return True
+                if orig_bbox is not None and bbox is not None and bbox != orig_bbox:
+                    if tuple(bbox) != tuple(orig_bbox):
+                        return True
                 rot = getattr(obj, "rotation", 0.0)
                 orig_rot = getattr(obj, "original_rotation", rot)
                 if abs(float(rot or 0.0) - float(orig_rot or 0.0)) > 1e-6:
@@ -1786,6 +1804,8 @@ class PageObjectsCache(dict):
         return val
 
     def _evict_unmodified(self) -> None:
+        if len(self) - len(self._dirty_pages) <= self.max_unmodified_pages:
+            return
         unmodified_keys = [k for k, v in super().items() if not self.is_page_dirty(k, v)]
         excess = len(unmodified_keys) - self.max_unmodified_pages
         if excess <= 0:

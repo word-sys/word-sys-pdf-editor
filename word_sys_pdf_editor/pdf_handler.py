@@ -15,6 +15,7 @@ import math
 import subprocess
 import shutil
 import tempfile
+import time
 import traceback
 import re
 import uuid
@@ -1904,6 +1905,33 @@ def is_exact_system_font_installed(family_name: str) -> bool:
     return False
 
 
+_FITZ_FONT_CACHE_MAX = 64
+_FITZ_FONT_CACHE: "collections.OrderedDict[str, Any]" = collections.OrderedDict()
+_FITZ_FONT_CACHE_LOCK = threading.Lock()
+
+
+def get_cached_fitz_font(fontfile: Optional[str]) -> Optional[Any]:
+    """Return a bounded-LRU cached `fitz.Font(fontfile=...)` instance for repeated glyph/width queries."""
+    if not fontfile:
+        return None
+    key = str(fontfile)
+    with _FITZ_FONT_CACHE_LOCK:
+        cached = _FITZ_FONT_CACHE.get(key)
+        if cached is not None:
+            _FITZ_FONT_CACHE.move_to_end(key)
+            return cached
+    try:
+        font_obj = fitz.Font(fontfile=key)
+    except Exception:
+        return None
+    with _FITZ_FONT_CACHE_LOCK:
+        _FITZ_FONT_CACHE[key] = font_obj
+        _FITZ_FONT_CACHE.move_to_end(key)
+        while len(_FITZ_FONT_CACHE) > _FITZ_FONT_CACHE_MAX:
+            _FITZ_FONT_CACHE.popitem(last=False)
+    return font_obj
+
+
 def find_style_matched_system_font(
     family_name: str,
     is_bold: bool = False,
@@ -1948,8 +1976,8 @@ def find_style_matched_system_font(
         if not non_ascii:
             return p
         try:
-            f_test = fitz.Font(fontfile=p)
-            if all(f_test.has_glyph(cp) for cp in non_ascii):
+            f_test = get_cached_fitz_font(p)
+            if f_test is not None and all(f_test.has_glyph(cp) for cp in non_ascii):
                 return p
         except Exception:
             continue
@@ -2007,9 +2035,9 @@ def _get_font_args_for_pymupdf(text_obj, doc=None):
 
     if font_to_embed_path:
         try:
-            test_f = fitz.Font(fontfile=font_to_embed_path)
+            test_f = get_cached_fitz_font(font_to_embed_path)
             non_ascii_chars = [c for c in text_obj.text if ord(c) > 127]
-            missing = [c for c in non_ascii_chars if not test_f.has_glyph(ord(c))]
+            missing = [c for c in non_ascii_chars if not test_f.has_glyph(ord(c))] if test_f is not None else []
             if missing:
                 style_cls = infer_font_style_class(
                     fam_base,
@@ -2024,8 +2052,8 @@ def _get_font_args_for_pymupdf(text_obj, doc=None):
                 for cand_fb in (fb_family, "DejaVu Sans"):
                     fb_path = find_specific_font_variant(cand_fb, text_obj.is_bold, text_obj.is_italic)
                     if fb_path and fb_path != font_to_embed_path:
-                        fb_f = fitz.Font(fontfile=fb_path)
-                        if all(fb_f.has_glyph(ord(c)) for c in missing if ord(c) < 0x10000):
+                        fb_f = get_cached_fitz_font(fb_path)
+                        if fb_f is not None and all(fb_f.has_glyph(ord(c)) for c in missing if ord(c) < 0x10000):
                             font_to_embed_path = fb_path
                             print(f"DEBUG (FontHelper): Fallback to {cand_fb} for symbols: {missing}")
                             break
@@ -3235,68 +3263,80 @@ def draw_page_to_cairo(cr, doc, page_index, zoom_level, dirty_rect=None, device_
         return False, "Failed to render page."
 
 
-def _get_page_text_baselines(page):
-    """Get list of (x0, x1, baseline) for all text lines on page."""
-    baselines = []
+def _get_page_text_lines_metrics(page):
+    """Extract sorted baseline and strikethrough metrics in a single `page.get_text("dict")` pass."""
+    raw_baselines = []
+    raw_strikelines = []
     try:
         text_dict = page.get_text("dict", flags=0)
-        for block in text_dict.get("blocks", []):
+        for block in text_dict.get("blocks", ()):
             if block.get("type") == 0:
-                for line in block.get("lines", []):
-                    spans = line.get("spans", [])
+                for line in block.get("lines", ()):
+                    spans = line.get("spans", ())
                     if spans:
                         tx0 = min(s["bbox"][0] for s in spans)
                         tx1 = max(s["bbox"][2] for s in spans)
                         baseline = spans[0].get("origin", (0, line.get("bbox", [0, 0, 0, 0])[3]))[1]
-                        baselines.append((tx0, tx1, baseline))
+                        font_size = float(spans[0].get("size", 11.0) or 11.0)
+                        raw_baselines.append((tx0, tx1, baseline))
+                        raw_strikelines.append((tx0, tx1, baseline, font_size))
     except Exception:
         pass
+
+    baselines = sorted(raw_baselines, key=lambda b: b[2])
+    baseline_ys = [b[2] for b in baselines]
+    strikelines = sorted(raw_strikelines, key=lambda s: s[2] - (s[3] * 0.3))
+    strike_ys = [s[2] - (s[3] * 0.3) for s in strikelines]
+    max_strike_tol = max((max(2.5, s[3] * 0.2) for s in strikelines), default=2.5)
+    return baselines, baseline_ys, strikelines, strike_ys, max_strike_tol
+
+
+def _get_page_text_baselines(page):
+    """Get list of (x0, x1, baseline) for all text lines on page."""
+    baselines, _baseline_ys, _strikelines, _strike_ys, _max_tol = _get_page_text_lines_metrics(page)
     return baselines
 
 
 def _get_page_text_strikelines(page):
     """Get list of (x0, x1, baseline, font_size) for all text lines on page."""
-    strikelines = []
-    try:
-        text_dict = page.get_text("dict", flags=0)
-        for block in text_dict.get("blocks", []):
-            if block.get("type") == 0:
-                for line in block.get("lines", []):
-                    spans = line.get("spans", [])
-                    if spans:
-                        tx0 = min(s["bbox"][0] for s in spans)
-                        tx1 = max(s["bbox"][2] for s in spans)
-                        baseline = spans[0].get("origin", (0, line.get("bbox", [0, 0, 0, 0])[3]))[1]
-                        font_size = spans[0].get("size", 11.0)
-                        strikelines.append((tx0, tx1, baseline, font_size))
-    except Exception:
-        pass
+    _baselines, _baseline_ys, strikelines, _strike_ys, _max_tol = _get_page_text_lines_metrics(page)
     return strikelines
 
 
-def _is_underline_drawing(drawing, baselines):
-    """Check if a drawing is an underline coincident with a text baseline."""
-    if not baselines:
-        return False
+def _get_thin_horizontal_segment(drawing) -> Optional[Tuple[float, float, float]]:
+    """Return `(line_y, line_x0, line_x1)` if `drawing` is a thin horizontal segment/rect, else None."""
     try:
-        items = drawing.get('items', [])
+        items = drawing.get('items', ())
         rect = drawing.get('rect')
-        line_y = None
-        line_x0 = None
-        line_x1 = None
         if len(items) == 1 and items[0][0] == 'l':
             p1, p2 = items[0][1], items[0][2]
             if abs(p1.y - p2.y) <= 1.0 and abs(p1.x - p2.x) >= 4.0:
-                line_y = (p1.y + p2.y) / 2.0
-                line_x0, line_x1 = min(p1.x, p2.x), max(p1.x, p2.x)
+                return ((p1.y + p2.y) / 2.0, min(p1.x, p2.x), max(p1.x, p2.x))
         elif rect and rect.height <= 3.5 and rect.width >= 4.0:
-            line_y = (rect.y0 + rect.y1) / 2.0
-            line_x0, line_x1 = rect.x0, rect.x1
+            return ((rect.y0 + rect.y1) / 2.0, rect.x0, rect.x1)
+    except Exception:
+        pass
+    return None
 
-        if line_y is None or line_x0 is None or line_x1 is None:
-            return False
 
-        for tx0, tx1, baseline in baselines:
+def _is_underline_drawing(drawing, baselines, baseline_ys=None):
+    """Check if a drawing is an underline coincident with a text baseline."""
+    if not baselines:
+        return False
+    seg = _get_thin_horizontal_segment(drawing)
+    if seg is None:
+        return False
+    line_y, line_x0, line_x1 = seg
+
+    try:
+        if baseline_ys is not None and len(baseline_ys) == len(baselines):
+            lo = bisect.bisect_left(baseline_ys, (line_y - 4.0) - 1e-6)
+            hi = bisect.bisect_right(baseline_ys, (line_y + 1.0) + 1e-6)
+            candidates = baselines[lo:hi]
+        else:
+            candidates = baselines
+
+        for tx0, tx1, baseline in candidates:
             if abs(line_y - (baseline + 1.5)) <= 2.5:
                 overlap = min(line_x1, tx1) - max(line_x0, tx0)
                 text_width = max(0.1, tx1 - tx0)
@@ -3307,29 +3347,24 @@ def _is_underline_drawing(drawing, baselines):
     return False
 
 
-def _is_strikethrough_drawing(drawing, strikelines):
+def _is_strikethrough_drawing(drawing, strikelines, strike_ys=None, max_strike_tol=None):
     """Check if a drawing is a strikethrough line across text midpoint."""
     if not strikelines:
         return False
+    seg = _get_thin_horizontal_segment(drawing)
+    if seg is None:
+        return False
+    line_y, line_x0, line_x1 = seg
+
     try:
-        items = drawing.get('items', [])
-        rect = drawing.get('rect')
-        line_y = None
-        line_x0 = None
-        line_x1 = None
-        if len(items) == 1 and items[0][0] == 'l':
-            p1, p2 = items[0][1], items[0][2]
-            if abs(p1.y - p2.y) <= 1.0 and abs(p1.x - p2.x) >= 4.0:
-                line_y = (p1.y + p2.y) / 2.0
-                line_x0, line_x1 = min(p1.x, p2.x), max(p1.x, p2.x)
-        elif rect and rect.height <= 3.5 and rect.width >= 4.0:
-            line_y = (rect.y0 + rect.y1) / 2.0
-            line_x0, line_x1 = rect.x0, rect.x1
+        if strike_ys is not None and len(strike_ys) == len(strikelines) and max_strike_tol is not None:
+            lo = bisect.bisect_left(strike_ys, line_y - max_strike_tol - 1e-6)
+            hi = bisect.bisect_right(strike_ys, line_y + max_strike_tol + 1e-6)
+            candidates = strikelines[lo:hi]
+        else:
+            candidates = strikelines
 
-        if line_y is None or line_x0 is None or line_x1 is None:
-            return False
-
-        for tx0, tx1, baseline, font_sz in strikelines:
+        for tx0, tx1, baseline, font_sz in candidates:
             target_strike_y = baseline - (font_sz * 0.3)
             tolerance = max(2.5, font_sz * 0.2)
             if abs(line_y - target_strike_y) <= tolerance:
@@ -3348,25 +3383,9 @@ def _extract_candidate_horizontal_drawings(drawings):
     if not drawings:
         return candidates, []
     for drawing in drawings:
-        try:
-            items = drawing.get('items', [])
-            rect = drawing.get('rect')
-            line_y = None
-            line_x0 = None
-            line_x1 = None
-            if len(items) == 1 and items[0][0] == 'l':
-                p1, p2 = items[0][1], items[0][2]
-                if abs(p1.y - p2.y) <= 1.0 and abs(p1.x - p2.x) >= 4.0:
-                    line_y = (p1.y + p2.y) / 2.0
-                    line_x0, line_x1 = min(p1.x, p2.x), max(p1.x, p2.x)
-            elif rect and rect.height <= 3.5 and rect.width >= 4.0:
-                line_y = (rect.y0 + rect.y1) / 2.0
-                line_x0, line_x1 = rect.x0, rect.x1
-
-            if line_y is not None and line_x0 is not None and line_x1 is not None:
-                candidates.append((line_y, line_x0, line_x1))
-        except Exception:
-            continue
+        seg = _get_thin_horizontal_segment(drawing)
+        if seg is not None:
+            candidates.append(seg)
 
     if not candidates:
         return [], []
@@ -3571,20 +3590,32 @@ def extract_editable_text(doc, page_index):
                         editable.original_rotation = editable.rotation
                         editable.page_number = page_index
                         if line_rot != 0.0:
-                            editable.char_boxes = [
-                                {
+                            unrot_char_boxes = []
+                            for c in all_chars:
+                                cb = c.get("bbox")
+                                if cb:
+                                    p0 = _unrot_pt(cb[0], cb[1])
+                                    p1 = _unrot_pt(cb[2], cb[1])
+                                    p2 = _unrot_pt(cb[2], cb[3])
+                                    p3 = _unrot_pt(cb[0], cb[3])
+                                    c_bbox = (
+                                        min(p0[0], p1[0], p2[0], p3[0]),
+                                        min(p0[1], p1[1], p2[1], p3[1]),
+                                        max(p0[0], p1[0], p2[0], p3[0]),
+                                        max(p0[1], p1[1], p2[1], p3[1]),
+                                    )
+                                    fallback_x = cb[0]
+                                else:
+                                    c_bbox = (0, 0, 0, 0)
+                                    fallback_x = 0
+                                orig = c.get("origin", (fallback_x, orig_origin[1]))
+                                unrot_char_boxes.append({
                                     "char": c.get("c", ""),
-                                    "bbox": (
-                                        min(_unrot_pt(c["bbox"][0], c["bbox"][1])[0], _unrot_pt(c["bbox"][2], c["bbox"][1])[0], _unrot_pt(c["bbox"][2], c["bbox"][3])[0], _unrot_pt(c["bbox"][0], c["bbox"][3])[0]),
-                                        min(_unrot_pt(c["bbox"][0], c["bbox"][1])[1], _unrot_pt(c["bbox"][2], c["bbox"][1])[1], _unrot_pt(c["bbox"][2], c["bbox"][3])[1], _unrot_pt(c["bbox"][0], c["bbox"][3])[1]),
-                                        max(_unrot_pt(c["bbox"][0], c["bbox"][1])[0], _unrot_pt(c["bbox"][2], c["bbox"][1])[0], _unrot_pt(c["bbox"][2], c["bbox"][3])[0], _unrot_pt(c["bbox"][0], c["bbox"][3])[0]),
-                                        max(_unrot_pt(c["bbox"][0], c["bbox"][1])[1], _unrot_pt(c["bbox"][2], c["bbox"][1])[1], _unrot_pt(c["bbox"][2], c["bbox"][3])[1], _unrot_pt(c["bbox"][0], c["bbox"][3])[1])
-                                    ) if c.get("bbox") else (0, 0, 0, 0),
-                                    "origin": _unrot_pt(c.get("origin", (c.get("bbox", [0, 0])[0], orig_origin[1]))[0], c.get("origin", (c.get("bbox", [0, 0])[0], orig_origin[1]))[1]),
+                                    "bbox": c_bbox,
+                                    "origin": _unrot_pt(orig[0], orig[1]),
                                     "synthetic": bool(c.get("synthetic", False)),
-                                }
-                                for c in all_chars
-                            ]
+                                })
+                            editable.char_boxes = unrot_char_boxes
                         else:
                             editable.char_boxes = [
                                 {
@@ -3595,10 +3626,6 @@ def extract_editable_text(doc, page_index):
                                 }
                                 for c in all_chars
                             ]
-                        editable.font_properties = decompose_font_name(
-                            editable.font_family_original,
-                            flags=first_span.get("flags", 0) if first_span else 0
-                        )
                         if candidates:
                             tx0 = bbox[0]
                             tx1 = bbox[2]
@@ -4929,7 +4956,152 @@ def delete_stroke_from_page(doc, stroke_obj: EditableStroke):
 
 
 
-def extract_editable_shapes(doc, page_index, drawings=None, baselines=None, strikelines=None):
+def _shape_from_drawing(drawing, page_index: int) -> Optional[EditableShape]:
+    """Build an `EditableShape` from a PDF vector drawing if it represents a shape, else None."""
+    items = drawing.get('items', [])
+    if not items:
+        return None
+    raw_fill = drawing.get('fill')
+    raw_stroke = drawing.get('color')
+    raw_width = drawing.get('width', 1.0)
+    is_transparent = (raw_fill is None)
+    fill_color = raw_fill if raw_fill else (1.0, 1.0, 1.0)
+    stroke_color = raw_stroke if raw_stroke else (0.0, 0.0, 0.0)
+    stroke_width = float(raw_width) if raw_width else 1.0
+
+    if len(items) == 1 and items[0][0] == 're':
+        r = fitz.Rect(items[0][1])
+        if r.width >= 2 and r.height >= 2:
+            shape_obj = EditableShape(
+                shape_type=EditableShape.SHAPE_RECTANGLE,
+                bbox=(r.x0, r.y0, r.x1, r.y1),
+                fill_color=fill_color,
+                stroke_color=stroke_color,
+                stroke_width=stroke_width,
+                page_number=page_index,
+                is_new=False,
+                is_transparent=is_transparent,
+                rotation=0.0,
+            )
+            shape_obj.is_baked = True
+            return shape_obj
+        return None
+
+    if len(items) == 4 and all(it[0] == 'c' for it in items):
+        rect = drawing.get('rect')
+        if rect:
+            r = fitz.Rect(rect)
+            if r.width >= 2 and r.height >= 2:
+                shape_obj = EditableShape(
+                    shape_type=EditableShape.SHAPE_ELLIPSE,
+                    bbox=(r.x0, r.y0, r.x1, r.y1),
+                    fill_color=fill_color,
+                    stroke_color=stroke_color,
+                    stroke_width=stroke_width,
+                    page_number=page_index,
+                    is_new=False,
+                    is_transparent=is_transparent,
+                    rotation=0.0,
+                )
+                shape_obj.is_baked = True
+                return shape_obj
+        return None
+
+    if raw_fill is not None:
+        rect = drawing.get('rect')
+        if rect:
+            r = fitz.Rect(rect)
+            if r.width >= 2 and r.height >= 2:
+                shape_obj = EditableShape(
+                    shape_type=EditableShape.SHAPE_RECTANGLE,
+                    bbox=(r.x0, r.y0, r.x1, r.y1),
+                    fill_color=fill_color,
+                    stroke_color=stroke_color,
+                    stroke_width=stroke_width,
+                    page_number=page_index,
+                    is_new=False,
+                    is_transparent=False,
+                    rotation=0.0,
+                )
+                shape_obj.is_baked = True
+                return shape_obj
+    return None
+
+
+def _strokes_from_drawing(drawing, page_index: int) -> List[EditableStroke]:
+    """Build `EditableStroke` objects from a non-shape PDF vector drawing."""
+    items = drawing.get('items', [])
+    if not items:
+        return []
+    if len(items) == 1 and items[0][0] == 're':
+        return []
+    if len(items) == 4 and all(it[0] == 'c' for it in items):
+        return []
+    if drawing.get('fill') is not None:
+        return []
+
+    raw_stroke = drawing.get('color')
+    raw_width = drawing.get('width', 1.0)
+    raw_opacity = drawing.get('opacity')
+
+    subpaths = []
+    current_subpath = []
+    for it in items:
+        if it[0] == 'l':
+            p1, p2 = (it[1].x, it[1].y), (it[2].x, it[2].y)
+            if current_subpath and current_subpath[-1] != p1:
+                subpaths.append(current_subpath)
+                current_subpath = [p1, p2]
+            else:
+                if not current_subpath:
+                    current_subpath.append(p1)
+                current_subpath.append(p2)
+        elif it[0] == 'c':
+            p1, p4 = (it[1].x, it[1].y), (it[4].x, it[4].y)
+            if current_subpath and current_subpath[-1] != p1:
+                subpaths.append(current_subpath)
+                current_subpath = [p1, p4]
+            else:
+                if not current_subpath:
+                    current_subpath.append(p1)
+                current_subpath.append(p4)
+    if current_subpath:
+        subpaths.append(current_subpath)
+
+    stroke_width = float(raw_width) if raw_width else 2.0
+    is_hl = (stroke_width >= 8.0) or (raw_opacity is not None and raw_opacity < 0.9)
+    tool_type = EditableStroke.TOOL_HIGHLIGHTER if is_hl else EditableStroke.TOOL_PEN
+    opacity = float(raw_opacity) if raw_opacity is not None else (0.35 if is_hl else 1.0)
+    stroke_color = raw_stroke if raw_stroke else (0.0, 0.0, 0.0)
+
+    out: List[EditableStroke] = []
+    for sp in subpaths:
+        if sp:
+            stroke_obj = EditableStroke(
+                points=sp,
+                stroke_color=stroke_color,
+                stroke_width=stroke_width,
+                opacity=opacity,
+                tool_type=tool_type,
+                page_number=page_index,
+                is_new=False,
+                rotation=0.0,
+            )
+            stroke_obj.is_baked = True
+            out.append(stroke_obj)
+    return out
+
+
+def extract_editable_shapes(
+    doc,
+    page_index,
+    drawings=None,
+    baselines=None,
+    strikelines=None,
+    baseline_ys=None,
+    strike_ys=None,
+    max_strike_tol=None,
+):
     """Extract editable geometric shapes (rectangles, ellipses)."""
     editable_shapes = []
     if not doc or not (0 <= page_index < doc.page_count):
@@ -4941,89 +5113,23 @@ def extract_editable_shapes(doc, page_index, drawings=None, baselines=None, stri
             drawings = page.get_drawings()
         if not drawings:
             return [], None
-        if baselines is None:
+        if baselines is None or strikelines is None:
             if page is None:
                 page = doc.load_page(page_index)
-            baselines = _get_page_text_baselines(page)
-        if strikelines is None:
-            if page is None:
-                page = doc.load_page(page_index)
-            strikelines = _get_page_text_strikelines(page)
+            b_m, by_m, s_m, sy_m, tol_m = _get_page_text_lines_metrics(page)
+            if baselines is None:
+                baselines, baseline_ys = b_m, by_m
+            if strikelines is None:
+                strikelines, strike_ys, max_strike_tol = s_m, sy_m, tol_m
         for drawing in drawings:
             try:
-                if _is_underline_drawing(drawing, baselines) or _is_strikethrough_drawing(drawing, strikelines):
+                if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
+                    drawing, strikelines, strike_ys, max_strike_tol
+                ):
                     continue
-                items = drawing.get('items', [])
-                if not items:
-                    continue
-
-                raw_fill = drawing.get('fill')
-                raw_stroke = drawing.get('color')
-                raw_width = drawing.get('width', 1.0)
-                is_transparent = (raw_fill is None)
-                fill_color = raw_fill if raw_fill else (1.0, 1.0, 1.0)
-                stroke_color = raw_stroke if raw_stroke else (0.0, 0.0, 0.0)
-                stroke_width = float(raw_width) if raw_width else 1.0
-
-                # Check if rectangle:
-                if len(items) == 1 and items[0][0] == 're':
-                    r = fitz.Rect(items[0][1])
-                    if r.width >= 2 and r.height >= 2:
-                        shape_obj = EditableShape(
-                            shape_type=EditableShape.SHAPE_RECTANGLE,
-                            bbox=(r.x0, r.y0, r.x1, r.y1),
-                            fill_color=fill_color,
-                            stroke_color=stroke_color,
-                            stroke_width=stroke_width,
-                            page_number=page_index,
-                            is_new=False,
-                            is_transparent=is_transparent,
-                            rotation=0.0
-                        )
-                        shape_obj.is_baked = True
-                        editable_shapes.append(shape_obj)
-                    continue
-
-                # Check if ellipse:
-                if len(items) == 4 and all(it[0] == 'c' for it in items):
-                    rect = drawing.get('rect')
-                    if rect:
-                        r = fitz.Rect(rect)
-                        if r.width >= 2 and r.height >= 2:
-                            shape_obj = EditableShape(
-                                shape_type=EditableShape.SHAPE_ELLIPSE,
-                                bbox=(r.x0, r.y0, r.x1, r.y1),
-                                fill_color=fill_color,
-                                stroke_color=stroke_color,
-                                stroke_width=stroke_width,
-                                page_number=page_index,
-                                is_new=False,
-                                is_transparent=is_transparent,
-                                rotation=0.0
-                            )
-                            shape_obj.is_baked = True
-                            editable_shapes.append(shape_obj)
-                    continue
-
-                # If drawing is filled, treat as rectangle shape by bounding box
-                if raw_fill is not None:
-                    rect = drawing.get('rect')
-                    if rect:
-                        r = fitz.Rect(rect)
-                        if r.width >= 2 and r.height >= 2:
-                            shape_obj = EditableShape(
-                                shape_type=EditableShape.SHAPE_RECTANGLE,
-                                bbox=(r.x0, r.y0, r.x1, r.y1),
-                                fill_color=fill_color,
-                                stroke_color=stroke_color,
-                                stroke_width=stroke_width,
-                                page_number=page_index,
-                                is_new=False,
-                                is_transparent=False,
-                                rotation=0.0
-                            )
-                            shape_obj.is_baked = True
-                            editable_shapes.append(shape_obj)
+                shp = _shape_from_drawing(drawing, page_index)
+                if shp is not None:
+                    editable_shapes.append(shp)
             except Exception as item_err:
                 print(f"Warning: skipping shape drawing item: {item_err}")
                 continue
@@ -5035,7 +5141,16 @@ def extract_editable_shapes(doc, page_index, drawings=None, baselines=None, stri
         return [], error_msg
 
 
-def extract_editable_strokes(doc, page_index, drawings=None, baselines=None, strikelines=None):
+def extract_editable_strokes(
+    doc,
+    page_index,
+    drawings=None,
+    baselines=None,
+    strikelines=None,
+    baseline_ys=None,
+    strike_ys=None,
+    max_strike_tol=None,
+):
     """Extract editable freehand and highlighter strokes."""
     editable_strokes = []
     if not doc or not (0 <= page_index < doc.page_count):
@@ -5047,78 +5162,21 @@ def extract_editable_strokes(doc, page_index, drawings=None, baselines=None, str
             drawings = page.get_drawings()
         if not drawings:
             return [], None
-        if baselines is None:
+        if baselines is None or strikelines is None:
             if page is None:
                 page = doc.load_page(page_index)
-            baselines = _get_page_text_baselines(page)
-        if strikelines is None:
-            if page is None:
-                page = doc.load_page(page_index)
-            strikelines = _get_page_text_strikelines(page)
+            b_m, by_m, s_m, sy_m, tol_m = _get_page_text_lines_metrics(page)
+            if baselines is None:
+                baselines, baseline_ys = b_m, by_m
+            if strikelines is None:
+                strikelines, strike_ys, max_strike_tol = s_m, sy_m, tol_m
         for drawing in drawings:
             try:
-                if _is_underline_drawing(drawing, baselines) or _is_strikethrough_drawing(drawing, strikelines):
+                if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
+                    drawing, strikelines, strike_ys, max_strike_tol
+                ):
                     continue
-                items = drawing.get('items', [])
-                if not items:
-                    continue
-
-                # Skip pure shapes (handled by extract_editable_shapes)
-                if len(items) == 1 and items[0][0] == 're':
-                    continue
-                if len(items) == 4 and all(it[0] == 'c' for it in items):
-                    continue
-                if drawing.get('fill') is not None:
-                    continue
-
-                raw_stroke = drawing.get('color')
-                raw_width = drawing.get('width', 1.0)
-                raw_opacity = drawing.get('opacity')
-
-                subpaths = []
-                current_subpath = []
-                for it in items:
-                    if it[0] == 'l':
-                        p1, p2 = (it[1].x, it[1].y), (it[2].x, it[2].y)
-                        if current_subpath and current_subpath[-1] != p1:
-                            subpaths.append(current_subpath)
-                            current_subpath = [p1, p2]
-                        else:
-                            if not current_subpath:
-                                current_subpath.append(p1)
-                            current_subpath.append(p2)
-                    elif it[0] == 'c':
-                        p1, p4 = (it[1].x, it[1].y), (it[4].x, it[4].y)
-                        if current_subpath and current_subpath[-1] != p1:
-                            subpaths.append(current_subpath)
-                            current_subpath = [p1, p4]
-                        else:
-                            if not current_subpath:
-                                current_subpath.append(p1)
-                            current_subpath.append(p4)
-                if current_subpath:
-                    subpaths.append(current_subpath)
-
-                stroke_width = float(raw_width) if raw_width else 2.0
-                is_hl = (stroke_width >= 8.0) or (raw_opacity is not None and raw_opacity < 0.9)
-                tool_type = EditableStroke.TOOL_HIGHLIGHTER if is_hl else EditableStroke.TOOL_PEN
-                opacity = float(raw_opacity) if raw_opacity is not None else (0.35 if is_hl else 1.0)
-                stroke_color = raw_stroke if raw_stroke else (0.0, 0.0, 0.0)
-
-                for sp in subpaths:
-                    if sp and len(sp) >= 1:
-                        stroke_obj = EditableStroke(
-                            points=sp,
-                            stroke_color=stroke_color,
-                            stroke_width=stroke_width,
-                            opacity=opacity,
-                            tool_type=tool_type,
-                            page_number=page_index,
-                            is_new=False,
-                            rotation=0.0
-                        )
-                        stroke_obj.is_baked = True
-                        editable_strokes.append(stroke_obj)
+                editable_strokes.extend(_strokes_from_drawing(drawing, page_index))
             except Exception as item_err:
                 print(f"Warning: skipping stroke drawing item: {item_err}")
                 continue
@@ -5131,30 +5189,37 @@ def extract_editable_strokes(doc, page_index, drawings=None, baselines=None, str
 
 
 def extract_editable_shapes_and_strokes(doc, page_index):
-    """Extract both shapes and strokes in a single page.get_drawings() pass."""
+    """Extract both shapes and strokes in a single `get_text('dict')` + single `get_drawings()` pass."""
     if not doc or not (0 <= page_index < doc.page_count):
         return [], [], "Invalid document or page index for drawing extraction.", "Invalid document or page index for drawing extraction."
     try:
         page = doc.load_page(page_index)
         drawings = page.get_drawings()
         if not drawings:
-            baselines = []
-            strikelines = []
-        else:
-            baselines = _get_page_text_baselines(page)
-            strikelines = _get_page_text_strikelines(page)
+            return [], [], None, None
+        baselines, baseline_ys, strikelines, strike_ys, max_strike_tol = _get_page_text_lines_metrics(page)
     except Exception as e:
         err = f"Error reading drawings from page {page_index}: {e}"
         print(err)
         return [], [], err, err
 
-    shapes, shapes_err = extract_editable_shapes(
-        doc, page_index, drawings=drawings, baselines=baselines, strikelines=strikelines
-    )
-    strokes, strokes_err = extract_editable_strokes(
-        doc, page_index, drawings=drawings, baselines=baselines, strikelines=strikelines
-    )
-    return shapes or [], strokes or [], shapes_err, strokes_err
+    shapes: List[EditableShape] = []
+    strokes: List[EditableStroke] = []
+    for drawing in drawings:
+        try:
+            if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
+                drawing, strikelines, strike_ys, max_strike_tol
+            ):
+                continue
+            shp = _shape_from_drawing(drawing, page_index)
+            if shp is not None:
+                shapes.append(shp)
+            else:
+                strokes.extend(_strokes_from_drawing(drawing, page_index))
+        except Exception as item_err:
+            print(f"Warning: skipping drawing item: {item_err}")
+            continue
+    return shapes, strokes, None, None
 
 
 _WIDGET_TYPE_MAP = {
@@ -5253,6 +5318,12 @@ def _encode_pdf_string(text: str) -> str:
     return f"({escaped})"
 
 
+_PDF_XREF_SINGLE_RE = re.compile(r"\s*(\d+)\s+\d+\s+R")
+_NON_HEX_RE = re.compile(r"[^0-9a-fA-F]")
+_RICH_TEXT_TOKEN_RE = re.compile(r"\S+|\s+")
+_AP_N_XREF_RE = re.compile(r"/N\s+(\d+)\s+\d+\s+R")
+
+
 def _get_widget_xref_key_inherited(doc, xref: int, key: str) -> Tuple[str, str, int]:
     """Read a PDF dictionary key from `xref`, walking `/Parent` links up to 8 levels if absent."""
     if not doc or not xref or xref <= 0:
@@ -5274,7 +5345,7 @@ def _get_widget_xref_key_inherited(doc, xref: int, key: str) -> Tuple[str, str, 
         except Exception:
             break
         if ptype == "xref":
-            m = re.match(r"\s*(\d+)\s+\d+\s+R", str(pval or ""))
+            m = _PDF_XREF_SINGLE_RE.match(str(pval or ""))
             if m:
                 curr = int(m.group(1))
                 continue
@@ -5307,14 +5378,14 @@ def _read_pdf_text_or_stream_key(doc, xref: int, key: str) -> str:
         return str(kval)
     if ktype == "hex":
         try:
-            cleaned = re.sub(r"[^0-9a-fA-F]", "", str(kval))
+            cleaned = _NON_HEX_RE.sub("", str(kval))
             if len(cleaned) % 2 == 1:
                 cleaned += "0"
             return _decode_pdf_bytes_text(bytes.fromhex(cleaned))
         except Exception:
             return str(kval)
     if ktype == "xref":
-        m = re.match(r"\s*(\d+)\s+\d+\s+R", str(kval or ""))
+        m = _PDF_XREF_SINGLE_RE.match(str(kval or ""))
         if m:
             ref_xref = int(m.group(1))
             try:
@@ -5329,7 +5400,7 @@ def _read_pdf_text_or_stream_key(doc, xref: int, key: str) -> str:
                     if s_clean.startswith("(") and s_clean.endswith(")"):
                         return s_clean[1:-1]
                     if s_clean.startswith("<") and s_clean.endswith(">") and not s_clean.startswith("<<"):
-                        hex_s = re.sub(r"[^0-9a-fA-F]", "", s_clean[1:-1])
+                        hex_s = _NON_HEX_RE.sub("", s_clean[1:-1])
                         if len(hex_s) % 2 == 1:
                             hex_s += "0"
                         return _decode_pdf_bytes_text(bytes.fromhex(hex_s))
@@ -5345,7 +5416,7 @@ def _resolve_field_dict_xref(doc, widget_xref: int) -> int:
     try:
         ptype, pval = doc.xref_get_key(widget_xref, "Parent")
         if ptype == "xref":
-            m = re.match(r"\s*(\d+)\s+\d+\s+R", str(pval or ""))
+            m = _PDF_XREF_SINGLE_RE.match(str(pval or ""))
             if m:
                 parent_xref = int(m.group(1))
                 # Confirm parent is an AcroForm field node (/T, /FT, or /Kids)
@@ -5572,7 +5643,7 @@ def _layout_rich_text_runs_into_lines(
     base_color: Tuple[float, float, float],
     is_multiline: bool,
 ) -> List[Dict[str, Any]]:
-    """Lay out `RichTextRun` spans into wrapped lines with per-segment Base-14 font metrics and widths."""
+    """Lay out `RichTextRun` spans into wrapped lines in O(N) with per-segment Base-14 metrics."""
     # Split into explicit paragraphs on '\n'
     paragraphs: List[List[RichTextRun]] = [[]]
     for r in runs or []:
@@ -5582,18 +5653,28 @@ def _layout_rich_text_runs_into_lines(
                 if is_multiline:
                     paragraphs.append([])
                 else:
-                    # Single-line fields collapse explicit newlines into spaces
-                    sp_run = copy.deepcopy(r)
-                    sp_run.text = " "
-                    paragraphs[-1].append(sp_run)
+                    paragraphs[-1].append(
+                        r.clone(text=" ") if hasattr(r, "clone") else copy.deepcopy(r)
+                    )
+                    if not hasattr(r, "clone"):
+                        paragraphs[-1][-1].text = " "
             if part:
-                sub = copy.deepcopy(r)
-                sub.text = part
-                paragraphs[-1].append(sub)
+                if hasattr(r, "clone"):
+                    paragraphs[-1].append(r.clone(text=part))
+                else:
+                    sub = copy.deepcopy(r)
+                    sub.text = part
+                    paragraphs[-1].append(sub)
 
     laid_out_lines: List[Dict[str, Any]] = []
 
     def _finalize_line(segs: List[Dict[str, Any]], trim_trailing_ws: bool = False) -> Dict[str, Any]:
+        for s in segs:
+            parts_list = s.pop("_parts", None)
+            if parts_list is not None:
+                s["text"] = "".join(parts_list)
+                if len(parts_list) > 1:
+                    s["width"] = _measure_base14_text_width(s["text"], s["fitz_font"], s["size"])
         if trim_trailing_ws:
             while segs and segs[-1]["text"].isspace():
                 segs.pop()
@@ -5618,7 +5699,7 @@ def _layout_rich_text_runs_into_lines(
             r_size = float(r.font_size) if r.font_size and r.font_size > 0 else base_size
             r_col = normalize_color(r.color if r.color is not None else base_color)
 
-            tokens = re.findall(r"\S+|\s+", r.text) if is_multiline else [r.text]
+            tokens = _RICH_TEXT_TOKEN_RE.findall(r.text) if is_multiline else [r.text]
             for tok in tokens:
                 if not tok:
                     continue
@@ -5632,19 +5713,6 @@ def _layout_rich_text_runs_into_lines(
                 if is_multiline and not cur_segs and tok.isspace() and laid_out_lines:
                     continue
 
-                seg_entry = {
-                    "text": tok,
-                    "font_res": font_res,
-                    "fitz_font": fitz_font,
-                    "size": r_size,
-                    "color": r_col,
-                    "bold": bool(r.bold),
-                    "italic": bool(r.italic),
-                    "underline": bool(r.underline),
-                    "strikethrough": bool(r.strikethrough),
-                    "width": tok_w,
-                }
-                # Coalesce adjacent segments with identical style on the same line
                 if cur_segs and (
                     cur_segs[-1]["font_res"] == font_res
                     and abs(cur_segs[-1]["size"] - r_size) < 0.05
@@ -5652,17 +5720,54 @@ def _layout_rich_text_runs_into_lines(
                     and cur_segs[-1]["underline"] == bool(r.underline)
                     and cur_segs[-1]["strikethrough"] == bool(r.strikethrough)
                 ):
-                    cur_segs[-1]["text"] += tok
-                    cur_segs[-1]["width"] = _measure_base14_text_width(
-                        cur_segs[-1]["text"], fitz_font, r_size
-                    )
+                    cur_segs[-1]["_parts"].append(tok)
+                    cur_segs[-1]["width"] += tok_w
                 else:
-                    cur_segs.append(seg_entry)
-                cur_w = sum(s["width"] for s in cur_segs)
+                    cur_segs.append({
+                        "text": tok,
+                        "_parts": [tok],
+                        "font_res": font_res,
+                        "fitz_font": fitz_font,
+                        "size": r_size,
+                        "color": r_col,
+                        "bold": bool(r.bold),
+                        "italic": bool(r.italic),
+                        "underline": bool(r.underline),
+                        "strikethrough": bool(r.strikethrough),
+                        "width": tok_w,
+                    })
+                cur_w += tok_w
 
         laid_out_lines.append(_finalize_line(cur_segs, trim_trailing_ws=False))
 
     return laid_out_lines
+
+
+def _find_reusable_ap_n_xref(doc, target_xref: int) -> Optional[int]:
+    """Return an existing Form XObject `/AP /N` xref on `target_xref` suitable for in-place reuse."""
+    try:
+        ap_type, ap_val = doc.xref_get_key(target_xref, "AP")
+        n_xref = 0
+        if ap_type == "dict":
+            m = _AP_N_XREF_RE.search(str(ap_val or ""))
+            if m:
+                n_xref = int(m.group(1))
+        elif ap_type == "xref":
+            m_ap = _PDF_XREF_SINGLE_RE.match(str(ap_val or ""))
+            if m_ap:
+                ap_dict_xref = int(m_ap.group(1))
+                n_type, n_val = doc.xref_get_key(ap_dict_xref, "N")
+                if n_type == "xref":
+                    m_n = _PDF_XREF_SINGLE_RE.match(str(n_val or ""))
+                    if m_n:
+                        n_xref = int(m_n.group(1))
+        if n_xref > 0 and doc.xref_is_stream(n_xref):
+            st_type, st_val = doc.xref_get_key(n_xref, "Subtype")
+            if st_type == "name" and st_val.strip() == "/Form":
+                return n_xref
+    except Exception:
+        pass
+    return None
 
 
 def _synthesize_rich_text_appearance_stream(
@@ -5789,7 +5894,8 @@ def _synthesize_rich_text_appearance_stream(
 
         stream_bytes = ("\n".join(ops) + "\n").encode("latin-1", errors="replace")
 
-        ap_xref = doc.get_new_xref()
+        reusable_ap_xref = _find_reusable_ap_n_xref(doc, target_xref)
+        ap_xref = reusable_ap_xref if reusable_ap_xref is not None else doc.get_new_xref()
         font_res = (
             "<< "
             "/Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> "
@@ -5813,7 +5919,8 @@ def _synthesize_rich_text_appearance_stream(
         )
         doc.update_object(ap_xref, form_dict)
         doc.update_stream(ap_xref, stream_bytes)
-        doc.xref_set_key(target_xref, "AP", f"<< /N {ap_xref} 0 R >>")
+        if reusable_ap_xref is None:
+            doc.xref_set_key(target_xref, "AP", f"<< /N {ap_xref} 0 R >>")
 
         # Ensure /AcroForm does not force NeedAppearances true so our /AP /N is rendered directly
         try:
@@ -5821,7 +5928,7 @@ def _synthesize_rich_text_appearance_stream(
             if cat_xref > 0:
                 af_type, af_val = doc.xref_get_key(cat_xref, "AcroForm")
                 if af_type == "xref":
-                    m_af = re.match(r"\s*(\d+)\s+\d+\s+R", str(af_val or ""))
+                    m_af = _PDF_XREF_SINGLE_RE.match(str(af_val or ""))
                     if m_af:
                         af_xref = int(m_af.group(1))
                         na_type, _ = doc.xref_get_key(af_xref, "NeedAppearances")
@@ -9531,8 +9638,10 @@ def _resolve_stamp_font_spec(
                 continue
             seen_paths.add(p)
             try:
-                f_test = fitz.Font(fontfile=p)
+                f_test = get_cached_fitz_font(p)
             except Exception:
+                f_test = None
+            if f_test is None:
                 continue
             if fallback_path is None:
                 fallback_path = p
@@ -9547,7 +9656,7 @@ def _resolve_stamp_font_spec(
                 def_path = get_default_unicode_font_path()
                 if def_path and os.path.isfile(def_path):
                     chosen_path = def_path
-                    chosen_font = fitz.Font(fontfile=def_path)
+                    chosen_font = get_cached_fitz_font(def_path)
             except Exception:
                 pass
 
@@ -11717,7 +11826,7 @@ def embed_ocr_text_layer_on_page(
                     unicode_font_path = get_default_unicode_font_path() or ""
                     if unicode_font_path:
                         try:
-                            unicode_font_obj = fitz.Font(fontfile=unicode_font_path)
+                            unicode_font_obj = get_cached_fitz_font(unicode_font_path)
                         except Exception:
                             unicode_font_obj = None
                 if unicode_font_path:
@@ -12093,51 +12202,54 @@ def is_visual_toc_index_line(
     return False
 
 
-def detect_heading_candidates(
+_HEADING_PAGE_NUM_RE = re.compile(
+    r"^(?:[-–—\s]*\d+[-–—\s]*|page\s+\d+(?:\s*(?:/|of)\s*\d+)?)$",
+    re.IGNORECASE,
+)
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+
+
+def scan_document_heading_stats(
     doc,
-    max_levels: int = 3,
-    min_size_ratio: float = 1.15,
-    include_bold_body: bool = True,
-    deduplicate: bool = True,
-) -> List[Any]:
-    """Detect candidate TOC headings from document typography (font sizes & bold weights).
-
-    Analyzes text spans relative to the document's character-weighted median body font size
-    to classify Level 1..max_levels headings while ignoring body paragraphs, standalone page
-    numbers, repeated running headers/footers, and visual Table of Contents index lines.
-    """
-    from .models import TocEntry
-
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Scan document typography statistics (per-page locking) for cached heading classification."""
     if not doc or getattr(doc, "is_closed", False):
-        return []
+        return None
 
     try:
         page_count = len(doc)
     except Exception:
-        return []
+        return None
     if page_count <= 0:
-        return []
+        return None
 
-    max_lvl = max(1, min(6, int(max_levels)))
-    ratio_thresh = max(1.02, float(min_size_ratio))
     dict_flags = getattr(fitz, "TEXTFLAGS_DICT", 0) & ~getattr(fitz, "TEXT_PRESERVE_IMAGES", 0)
-    page_num_re = re.compile(r"^(?:[-–—\s]*\d+[-–—\s]*|page\s+\d+(?:\s*(?:/|of)\s*\d+)?)$", re.IGNORECASE)
-
     size_char_weights: Dict[float, int] = {}
     # Tuple: (p_idx, line_y0, line_text, rounded_line_size, line_bold, is_explicit_toc_line)
     raw_lines: List[Tuple[int, float, str, float, bool, bool]] = []
 
     with acquire_worker_doc(doc, allow_readonly=True) as (read_doc, needs_lock):
-        lock_ctx = get_doc_lock(doc) if needs_lock else contextlib.nullcontext()
-        with lock_ctx:
-            for p_idx in range(page_count):
+        doc_lock = get_doc_lock(doc) if needs_lock else None
+        for p_idx in range(page_count):
+            if cancel_check is not None and cancel_check():
+                return None
+            if getattr(doc, "is_closed", False) or getattr(read_doc, "is_closed", False):
+                return None
+
+            text_dict = None
+            page_width = 0.0
+            with (doc_lock if doc_lock is not None else contextlib.nullcontext()):
+                if getattr(doc, "is_closed", False) or getattr(read_doc, "is_closed", False):
+                    return None
                 try:
                     page = read_doc[p_idx]
                     page_width = float(page.rect.width) if page.rect else 0.0
                     text_dict = page.get_text("dict", flags=dict_flags)
                 except Exception:
-                    continue
+                    text_dict = None
 
+            if text_dict is not None:
                 for block in text_dict.get("blocks", ()):
                     if block.get("type") != 0:
                         continue
@@ -12199,8 +12311,11 @@ def detect_heading_candidates(
 
                         raw_lines.append((p_idx, line_y0, line_text, rounded_line_size, line_bold, is_toc_row))
 
+            if page_count > 64 and (p_idx & 63) == 63 and p_idx + 1 < page_count:
+                time.sleep(0.002)
+
     if not size_char_weights or not raw_lines:
-        return []
+        return None
 
     # Identify Table of Contents pages so glued/leaderless TOC rows (e.g. '1. Giriş2') are also excluded
     lines_by_page: Dict[int, List[Tuple[float, str, bool]]] = {}
@@ -12265,7 +12380,44 @@ def detect_heading_candidates(
             if len(pages_set) >= 3:
                 running_header_keys.add(key)
 
-    # Filter qualifying heading lines
+    return {
+        "raw_lines": raw_lines,
+        "size_char_weights": size_char_weights,
+        "toc_page_header_y": toc_page_header_y,
+        "body_median_size": body_median_size,
+        "running_header_keys": running_header_keys,
+        "page_count": page_count,
+    }
+
+
+def classify_heading_candidates(
+    stats: Optional[Dict[str, Any]],
+    max_levels: int = 3,
+    min_size_ratio: float = 1.15,
+    include_bold_body: bool = True,
+    deduplicate: bool = True,
+) -> List[Any]:
+    """Classify TOC heading candidates from precomputed `scan_document_heading_stats` metrics."""
+    from .models import TocEntry
+
+    if not stats:
+        return []
+
+    raw_lines = stats.get("raw_lines") or ()
+    if not raw_lines:
+        return []
+
+    page_count = int(stats.get("page_count", 0) or 0)
+    if page_count <= 0:
+        return []
+
+    toc_page_header_y = stats.get("toc_page_header_y") or {}
+    body_median_size = float(stats.get("body_median_size", 10.0) or 10.0)
+    running_header_keys = stats.get("running_header_keys") or set()
+
+    max_lvl = max(1, min(6, int(max_levels)))
+    ratio_thresh = max(1.02, float(min_size_ratio))
+
     qualifying: List[Tuple[int, float, str, float, bool]] = []
     for p_idx, y0, txt, sz, is_bold, is_toc_row in raw_lines:
         if is_toc_row:
@@ -12280,7 +12432,7 @@ def detect_heading_candidates(
             continue
         if not any(ch.isalpha() for ch in txt):
             continue
-        if page_num_re.match(txt):
+        if _HEADING_PAGE_NUM_RE.match(txt):
             continue
         if (txt.lower(), int(round(y0 / 15.0))) in running_header_keys:
             continue
@@ -12299,14 +12451,12 @@ def detect_heading_candidates(
     if not qualifying:
         return []
 
-    # Rank distinct heading style tiers: larger font size first, then bold over regular
     distinct_tiers = sorted(
         {(sz, is_bold) for (_p, _y, _t, sz, is_bold) in qualifying},
         key=lambda item: (item[0], 1 if item[1] else 0),
         reverse=True,
     )
 
-    # Merge tiers separated by < 0.75 pt with same boldness so minor rounding jitter does not split levels
     merged_tiers: List[Tuple[float, bool]] = []
     tier_to_level: Dict[Tuple[float, bool], int] = {}
     for sz, is_bold in distinct_tiers:
@@ -12323,7 +12473,7 @@ def detect_heading_candidates(
     candidates: List[TocEntry] = []
     seen_page_titles: Set[Tuple[int, str]] = set()
     for p_idx, y0, txt, sz, is_bold in qualifying:
-        norm_title = re.sub(r"\s+", " ", txt).strip().lower()
+        norm_title = _WHITESPACE_RUN_RE.sub(" ", txt).strip().lower()
         if deduplicate and (p_idx, norm_title) in seen_page_titles:
             continue
         seen_page_titles.add((p_idx, norm_title))
@@ -12338,6 +12488,30 @@ def detect_heading_candidates(
         )
 
     return validate_toc_hierarchy(candidates, page_count=page_count)
+
+
+def detect_heading_candidates(
+    doc,
+    max_levels: int = 3,
+    min_size_ratio: float = 1.15,
+    include_bold_body: bool = True,
+    deduplicate: bool = True,
+    _precomputed_stats: Optional[Dict[str, Any]] = None,
+) -> List[Any]:
+    """Detect candidate TOC headings from document typography (font sizes & bold weights).
+
+    Analyzes text spans relative to the document's character-weighted median body font size
+    to classify Level 1..max_levels headings while ignoring body paragraphs, standalone page
+    numbers, repeated running headers/footers, and visual Table of Contents index lines.
+    """
+    stats = _precomputed_stats if _precomputed_stats is not None else scan_document_heading_stats(doc)
+    return classify_heading_candidates(
+        stats,
+        max_levels=max_levels,
+        min_size_ratio=min_size_ratio,
+        include_bold_body=include_bold_body,
+        deduplicate=deduplicate,
+    )
 
 
 _TOC_ROW_LEADER_PARSE_RE = re.compile(

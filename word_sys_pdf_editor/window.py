@@ -9240,7 +9240,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                             self._fast_scroll_needs_crisp_refinement = True
                         pdf_handler.request_page_cairo_surface(
                             self.doc, page_index, req_zoom,
-                            callback=self._on_async_page_surface_ready,
+                            callback=getattr(self, "_on_async_page_surface_ready", None),
                             progressive=(not is_capped),
                             device_scale=device_scale
                         )

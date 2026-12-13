@@ -199,6 +199,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
                 patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
                 patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_editable_shapes_and_strokes", wraps=pdf_handler.extract_editable_shapes_and_strokes) as m_shapes_strokes,
                 patch.object(pdf_handler, "extract_acroform_fields", wraps=pdf_handler.extract_acroform_fields) as m_form,
                 patch.object(pdf_handler, "has_acroforms", wraps=pdf_handler.has_acroforms) as m_has_forms,
             ):
@@ -211,6 +212,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 self.assertEqual(m_img.call_count, 0)
                 self.assertEqual(m_shape.call_count, 0)
                 self.assertEqual(m_stroke.call_count, 0)
+                self.assertEqual(m_shapes_strokes.call_count, 0)
                 self.assertEqual(m_form.call_count, 0)
                 self.assertEqual(m_has_forms.call_count, 1)
                 self.assertIs(win._active_session.has_acroforms, False)
@@ -230,6 +232,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
                 patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
                 patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_editable_shapes_and_strokes", wraps=pdf_handler.extract_editable_shapes_and_strokes) as m_shapes_strokes,
                 patch.object(pdf_handler, "extract_acroform_fields", wraps=pdf_handler.extract_acroform_fields) as m_form,
             ):
                 win._load_page(0, reload_objects=True)
@@ -251,6 +254,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 self.assertEqual(m_img.call_count, 0)
                 self.assertEqual(m_shape.call_count, 0)
                 self.assertEqual(m_stroke.call_count, 0)
+                self.assertEqual(m_shapes_strokes.call_count, 0)
         finally:
             win.cleanup_timers()
             doc.close()
@@ -263,8 +267,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
             with (
                 patch.object(pdf_handler, "extract_editable_text", wraps=pdf_handler.extract_editable_text) as m_text,
                 patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
-                patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
-                patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_editable_shapes_and_strokes", wraps=pdf_handler.extract_editable_shapes_and_strokes) as m_shapes_strokes,
             ):
                 win._load_page(0, reload_objects=True)
                 win._switch_active_page(2)
@@ -275,8 +278,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 self.assertFalse(win.view_mode)
                 self.assertEqual(m_text.call_count, 1)
                 self.assertEqual(m_img.call_count, 1)
-                self.assertEqual(m_shape.call_count, 1)
-                self.assertEqual(m_stroke.call_count, 1)
+                self.assertEqual(m_shapes_strokes.call_count, 1)
                 self.assertTrue(any("Page 3" in t.text for t in win.editable_texts))
 
                 # Toggle View -> Edit again on same page -> zero redundant extractions
@@ -309,6 +311,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 patch.object(pdf_handler, "extract_editable_images", wraps=pdf_handler.extract_editable_images) as m_img,
                 patch.object(pdf_handler, "extract_editable_shapes", wraps=pdf_handler.extract_editable_shapes) as m_shape,
                 patch.object(pdf_handler, "extract_editable_strokes", wraps=pdf_handler.extract_editable_strokes) as m_stroke,
+                patch.object(pdf_handler, "extract_editable_shapes_and_strokes", wraps=pdf_handler.extract_editable_shapes_and_strokes) as m_shapes_strokes,
             ):
                 # Rapidly scroll across pages 1..9 without pausing
                 for p_idx in range(1, 10):
@@ -322,6 +325,7 @@ class TestViewModeFastPathAndDebouncedEditLoading(unittest.TestCase):
                 self.assertEqual(m_img.call_count, 0)
                 self.assertEqual(m_shape.call_count, 0)
                 self.assertEqual(m_stroke.call_count, 0)
+                self.assertEqual(m_shapes_strokes.call_count, 0)
 
                 # Let debounce settle
                 _pump_glib(duration_ms=90)

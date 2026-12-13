@@ -63,6 +63,19 @@ def color_tuple_to_hex(color: Optional[Sequence[float]], default: str = "#000000
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
+_RGB_RE = re.compile(r"rgba?\(\s*([^)]+)\s*\)")
+_CSS_BOLD_RE = re.compile(r"\b(bold|700|800|900)\b")
+_CSS_ITALIC_RE = re.compile(r"\b(italic|oblique)\b")
+_CSS_FONT_SIZE_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:pt|px|em)?", re.IGNORECASE)
+_CSS_FONT_STRIP_RE = re.compile(
+    r"\b(italic|oblique|bold|normal|regular|\d+(?:\.\d+)?\s*(?:pt|px|em)?)\b",
+    re.IGNORECASE,
+)
+_CSS_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
+_XHTML_ROOT_RE = re.compile(r"^\s*<(?:body|html|div)\b", re.IGNORECASE)
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
 def parse_css_color(color_str: Optional[str]) -> Optional[Tuple[float, float, float]]:
     """Parse a CSS color value (``#rgb``, ``#rrggbb``, ``rgb(...)``, or named color) into normalized ``(r, g, b)``."""
     if not color_str:
@@ -90,7 +103,7 @@ def parse_css_color(color_str: Optional[str]) -> Optional[Tuple[float, float, fl
                 return (round(r, 4), round(g, 4), round(b, 4))
             except ValueError:
                 return None
-    m_rgb = re.match(r"rgba?\(\s*([^)]+)\s*\)", raw)
+    m_rgb = _RGB_RE.match(raw)
     if m_rgb:
         parts = [p.strip() for p in m_rgb.group(1).split(",")]
         if len(parts) >= 3:
@@ -214,6 +227,19 @@ class RichTextRun:
             return True
         return False
 
+    def clone(self, text: Optional[str] = None) -> "RichTextRun":
+        """Create a fast shallow copy without `copy.deepcopy` or redundant `__post_init__` regex work."""
+        dup = object.__new__(RichTextRun)
+        dup.text = self.text if text is None else str(text)
+        dup.bold = self.bold
+        dup.italic = self.italic
+        dup.underline = self.underline
+        dup.strikethrough = self.strikethrough
+        dup.font_family = self.font_family
+        dup.font_size = self.font_size
+        dup.color = self.color
+        return dup
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "text": self.text,
@@ -229,7 +255,7 @@ class RichTextRun:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RichTextRun":
         if isinstance(data, RichTextRun):
-            return copy.deepcopy(data)
+            return data.clone()
         col = data.get("color")
         return cls(
             text=data.get("text", ""),
@@ -254,7 +280,7 @@ def coalesce_rich_text_runs(runs: Sequence[RichTextRun]) -> List[RichTextRun]:
         if merged and merged[-1].same_style(run):
             merged[-1].text += run.text
         else:
-            merged.append(copy.deepcopy(run))
+            merged.append(run.clone())
     return merged
 
 
@@ -284,23 +310,18 @@ def _apply_css_to_style_state(style_str: str, state: Dict[str, Any]) -> Dict[str
     if "font" in props:
         font_val = props["font"]
         low_font = font_val.lower()
-        if re.search(r"\b(bold|700|800|900)\b", low_font):
+        if _CSS_BOLD_RE.search(low_font):
             new_state["bold"] = True
-        if re.search(r"\b(italic|oblique)\b", low_font):
+        if _CSS_ITALIC_RE.search(low_font):
             new_state["italic"] = True
-        m_size = re.search(r"(\d+(?:\.\d+)?)\s*(?:pt|px|em)?", font_val, re.IGNORECASE)
+        m_size = _CSS_FONT_SIZE_UNIT_RE.search(font_val)
         if m_size:
             try:
                 new_state["font_size"] = float(m_size.group(1))
             except ValueError:
                 pass
         # Remove size and style keywords to isolate font family
-        fam_candidate = re.sub(
-            r"\b(italic|oblique|bold|normal|regular|\d+(?:\.\d+)?\s*(?:pt|px|em)?)\b",
-            " ",
-            font_val,
-            flags=re.IGNORECASE,
-        ).strip()
+        fam_candidate = _CSS_FONT_STRIP_RE.sub(" ", font_val).strip()
         if fam_candidate:
             cleaned_fam = _clean_font_family(fam_candidate, default="")
             if cleaned_fam:
@@ -312,7 +333,7 @@ def _apply_css_to_style_state(style_str: str, state: Dict[str, Any]) -> Dict[str
             new_state["font_family"] = cleaned_fam
 
     if "font-size" in props:
-        m_sz = re.search(r"(\d+(?:\.\d+)?)", props["font-size"])
+        m_sz = _CSS_NUM_RE.search(props["font-size"])
         if m_sz:
             try:
                 new_state["font_size"] = float(m_sz.group(1))
@@ -416,7 +437,7 @@ def parse_rv_xhtml_to_runs(rv_xhtml: str, default_style: str = "") -> List[RichT
 
     # Wrap in a synthetic root if needed so fragments or multiple <p> elements parse cleanly
     xml_candidate = raw
-    if not re.match(r"^\s*<(?:body|html|div)\b", xml_candidate, re.IGNORECASE):
+    if not _XHTML_ROOT_RE.match(xml_candidate):
         xml_candidate = f"<body>{xml_candidate}</body>"
 
     # Replace common HTML entities not predefined in XML
@@ -430,7 +451,7 @@ def parse_rv_xhtml_to_runs(rv_xhtml: str, default_style: str = "") -> List[RichT
         root = ET.fromstring(xml_candidate)
     except ET.ParseError:
         # Fallback: strip malformed tags and return plain text run
-        plain = html.unescape(re.sub(r"<[^>]+>", "", raw))
+        plain = html.unescape(_HTML_TAG_STRIP_RE.sub("", raw))
         if not plain:
             return []
         return [
@@ -484,7 +505,7 @@ def parse_rv_xhtml_to_runs(rv_xhtml: str, default_style: str = "") -> List[RichT
             if elem.get("face"):
                 st["font_family"] = _clean_font_family(elem.get("face"), st["font_family"])
             if elem.get("size"):
-                m_sz = re.search(r"(\d+(?:\.\d+)?)", elem.get("size", ""))
+                m_sz = _CSS_NUM_RE.search(elem.get("size", ""))
                 if m_sz:
                     try:
                         st["font_size"] = float(m_sz.group(1))
@@ -568,9 +589,7 @@ def serialize_runs_to_rv_xhtml(
             if idx > 0:
                 paragraphs.append([])
             if part:
-                sub_run = copy.deepcopy(r)
-                sub_run.text = part
-                paragraphs[-1].append(sub_run)
+                paragraphs[-1].append(r.clone(text=part))
 
     p_elements: List[str] = []
     for para_runs in paragraphs:
