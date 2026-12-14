@@ -1,3 +1,19 @@
+word-sys-pdf-editor (1.13.0) bookworm; urgency=medium
+
+  * Added seamless in-place rich text box editing with 8 resize handles, partial-selection formatting, per-run links/fonts/sizes/colors, and More Format popover (superscript, subscript, lists, justify, spacing, horizontal scale)
+  * Added smart same-line and multi-line paragraph grouping plus WYSIWYG Pango/Cairo rendering and native multi-run PyMuPDF PDF baking
+  * Added Collapsible Left Sidebar (F9 / Ctrl+\) switching Pages, Hierarchical TOC/Bookmarks Editor (with Auto-Generate TOC & Clickable In-Page TOC Links), and clickable Found Texts Search Results list
+  * Added Back/Forward navigation history (Alt+Left / Alt+Right) for internal LINK_GOTO / LINK_NAMED and in-page TOC links
+  * Added Detachable Compact Floating Palettes (Tools, Properties, Navigation Sidebar, Annotations) with Dock All action
+  * Added Reading Comfort Modes (Dark-Invert, Sepia, High-Contrast), Two-Page Facing Book Spread, and Independent Dual-Pane Split View (F8)
+  * Added Visual Page Crop tool, Document Properties & Raw Xref Inspector (Ctrl+I), Fuzzy Command Palette (Ctrl+K), and Regex search toggle
+  * Added PDF Layers (OCG) panel, Split/Extract/Imposition dialog, Batch Watermarks/Headers/Footers/Bates Numbering, and Side-by-Side PDF Compare with diff report export
+  * Eliminated large-PDF View-Mode scrolling lag and memory spikes with zero-extraction fast path, bounded LRU caches, lock-free worker handles, multi-core rasterizer pool, vectorized LUT color filters/print conversion, and non-blocking dialogs
+  * Added Japanese, Simplified Chinese, and Korean UI & OCR language support (10 languages total) plus system GTK icon theme fallback
+  * Added AppImage X-AppImage-* metadata, embedded gh-releases-zsync update info, and .AppImage.zsync release artifacts
+
+ -- Barın Güzeldemirci <baringuzeldemir@gmail.com>  Tue, 15 Dec 2026 00:30:00 +0300
+
 word-sys-pdf-editor (1.12.1) bookworm; urgency=medium
 
   * Added dedicated Libadwaita Preferences Window (Ctrl+,) backed by schema-validated SettingsManager

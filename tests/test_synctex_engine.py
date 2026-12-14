@@ -664,7 +664,7 @@ class TestSyncTeXBackwardSearchAndPreferences:
                 with patch.object(Gtk.EventController, "get_current_event_state", return_value=Gdk.ModifierType.CONTROL_MASK), \
                      patch.object(win, "canvas_to_page_coords", return_value=(0, 115.0, 115.0)), \
                      patch.object(win, "is_canvas_point_on_page", return_value=True), \
-                     patch.object(win, "_get_link_url_at_pos", return_value=None), \
+                     patch.object(win, "_get_link_at_pos", return_value=None), \
                      patch("subprocess.Popen") as popen_mock:
                     win.on_pdf_view_pressed(gesture, 1, 115.0, 115.0)
                     assert popen_mock.call_count == 1
@@ -675,7 +675,7 @@ class TestSyncTeXBackwardSearchAndPreferences:
                 with patch.object(Gtk.EventController, "get_current_event_state", return_value=Gdk.ModifierType.CONTROL_MASK), \
                      patch.object(win, "canvas_to_page_coords", return_value=(0, 115.0, 115.0)), \
                      patch.object(win, "is_canvas_point_on_page", return_value=True), \
-                     patch.object(win, "_get_link_url_at_pos", return_value="https://example.org"), \
+                     patch.object(win, "_get_link_at_pos", return_value={"kind": "uri", "uri": "https://example.org"}), \
                      patch.object(win, "_open_url") as open_url_mock, \
                      patch("subprocess.Popen") as popen_mock:
                     win.on_pdf_view_pressed(gesture, 1, 115.0, 115.0)

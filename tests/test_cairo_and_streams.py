@@ -580,7 +580,7 @@ class TestContentStreamReplacement(unittest.TestCase):
 
     @unittest.skipUnless(has_screen_display(), "Screen display not available")
     def test_inline_editor_opaque_white_styling(self):
-        """Verify inline editor frame and textview have opaque white backgrounds."""
+        """Verify seamless inline editor styling uses transparent overlay with sampled page mask RGB."""
         self.win.view_mode = False
         target = self.win.editable_texts[0]
         self.win._show_inline_editor(target)
@@ -590,8 +590,8 @@ class TestContentStreamReplacement(unittest.TestCase):
         self.assertIsNotNone(self.win._inline_editor_css_provider)
 
         css_str = self.win._inline_editor_css_provider.to_string()
-        # Ensure white background is present for frame and textview
-        self.assertTrue("rgb(255,255,255)" in css_str or "rgb(255, 255, 255)" in css_str or "#ffffff" in css_str)
+        self.assertTrue("transparent" in css_str or "rgba(0,0,0,0)" in css_str or "rgba(0, 0, 0, 0)" in css_str)
+        self.assertIsNotNone(getattr(self.win, "_inline_editor_mask_rgb", None))
 
     @unittest.skipUnless(has_screen_display(), "Screen display not available")
     def test_single_click_selects_underlying_text_and_return_key_opens_editor(self):
@@ -647,22 +647,25 @@ class TestContentStreamReplacement(unittest.TestCase):
 
         # Content stream in document must contain updated text
         text_now = self.win.doc[0].get_text()
-        self.assertIn("GUNCELLENMIS BASLIK", text_now)
-        self.assertNotIn("TAVSIYE MEKTUBU", text_now)
+        norm_now = " ".join(text_now.split())
+        self.assertIn("GUNCELLENMIS BASLIK", norm_now)
+        self.assertNotIn("TAVSIYE MEKTUBU", norm_now)
 
         # Test Undo
         self.assertTrue(self.win.undo_manager.can_undo())
         self.win.undo_manager.undo()
         text_after_undo = self.win.doc[0].get_text()
-        self.assertIn("TAVSIYE MEKTUBU", text_after_undo)
-        self.assertNotIn("GUNCELLENMIS BASLIK", text_after_undo)
+        norm_undo = " ".join(text_after_undo.split())
+        self.assertIn("TAVSIYE MEKTUBU", norm_undo)
+        self.assertNotIn("GUNCELLENMIS BASLIK", norm_undo)
 
         # Test Redo
         self.assertTrue(self.win.undo_manager.can_redo())
         self.win.undo_manager.redo()
         text_after_redo = self.win.doc[0].get_text()
-        self.assertIn("GUNCELLENMIS BASLIK", text_after_redo)
-        self.assertNotIn("TAVSIYE MEKTUBU", text_after_redo)
+        norm_redo = " ".join(text_after_redo.split())
+        self.assertIn("GUNCELLENMIS BASLIK", norm_redo)
+        self.assertNotIn("TAVSIYE MEKTUBU", norm_redo)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-**Langues:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md)
+**Langues:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [中文](README.zh.md) | [한국어](README.ko.md)
 
 # word-sys's PDF Editor
 <img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
@@ -15,27 +15,43 @@ Licence : **GPL-3.0-or-later**
 ---
 
 > [!TIP]
-> **Version stable recommandée : v1.12.1** — Pour une expérience optimale et stable, il est fortement recommandé d'utiliser la version **1.12.1**. Consultez les sections d'installation ci-dessous pour plus de détails.
+> **Version stable recommandée : v1.13.0** — Pour une expérience optimale et stable, il est fortement recommandé d'utiliser la version **1.13.0**. Consultez les sections d'installation ci-dessous pour plus de détails.
 
 ---
 
 ## Captures d'écran
 
-| **Zone d'édition PDF et défilement continu** | **Écran d'accueil et gestionnaire de documents** |
+| **Édition de texte enrichi sur place et onglets multi-documents** | **Écran d'accueil et gestionnaire de documents** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Zone d'édition PDF et défilement continu" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Écran d'accueil et gestionnaire de documents" width="450"/></a> |
-| **Création d'un nouveau document** | **Guide interactif et manuel d'utilisation** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Création d'un nouveau document" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Guide interactif et manuel d'utilisation" width="450"/></a> |
-| **Espace de fusion visuelle de documents** | **Onglets multi-documents et bannière de signature numérique** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Espace de fusion visuelle de documents" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Onglets multi-documents et bannière de signature" width="450"/></a> |
-| **Déverrouillage de document chiffré par mot de passe** | **Signature numérique PAdES et jeton matériel** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Déverrouillage de document chiffré par mot de passe" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Signature numérique PAdES et jeton matériel" width="450"/></a> |
-| **Vérification de signature cryptographique et détails** | **Moteur de reconnaissance optique (OCR) et couche de texte** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Vérification de signature cryptographique et détails" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Moteur de reconnaissance optique (OCR) et couche de texte" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Édition de texte enrichi sur place et onglets multi-documents" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Écran d'accueil et gestionnaire de documents" width="450"/></a> |
+| **Vue double page en vis-à-vis (mise en page livre)** | **Vue scindée à double volet indépendant** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Vue double page en vis-à-vis" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Vue scindée à double volet indépendant" width="450"/></a> |
+| **Mode de lecture sombre intelligent** | **Couche de texte OCR et inspecteur de confiance** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Mode de lecture sombre intelligent" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Couche de texte OCR et inspecteur de confiance" width="450"/></a> |
+| **Comparaison de PDF côte à côte (diff visuel et textuel)** | **Palette de commandes floue (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Comparaison de PDF côte à côte" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Palette de commandes floue" width="450"/></a> |
+| **Fenêtre de division, extraction et imposition** | **Filigranes, en-têtes, pieds de page et numérotation Bates en lot** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Fenêtre de division, extraction et imposition" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Filigranes, en-têtes, pieds de page et numérotation Bates en lot" width="450"/></a> |
+| **Propriétés du document, répartition de taille et inspecteur de polices** | **Fenêtre d'exportation native de documents (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Propriétés du document, répartition de taille et inspecteur de polices" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Fenêtre d'exportation native de documents" width="450"/></a> |
+| **Signature numérique PAdES et jeton matériel** | **Vérification de signature cryptographique et détails RFC 3161** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="Signature numérique PAdES et jeton matériel" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Vérification de signature cryptographique et détails RFC 3161" width="450"/></a> |
+| **Fenêtre personnalisable de création de document** | **Guide interactif de prise en main et raccourcis (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Fenêtre personnalisable de création de document" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Guide interactif de prise en main et raccourcis" width="450"/></a> |
 
 ---
 
 ## Fonctionnalités principales
+
+*   **Édition fluide sur place de zones de texte enrichi et redistribution du texte** : Éditeur transparent sur place avec 8 poignées de redimensionnement sur les coins et côtés, redistribution dynamique selon la largeur du conteneur, mise en forme par sélection partielle (police, taille, couleur, gras, italique, souligné, barré, hyperliens, exposant, indice, espacement des caractères, mise à l'échelle horizontale mot par mot), fenêtre contextuelle **Plus de formats** (listes à puces/numérotées, alignement justifié, interligne et espacement des paragraphes) et écriture native multi-segments dans le PDF via PyMuPDF
+*   **Moteur de performance et d'optimisation mémoire pour fichiers volumineux** : Chemin rapide sans extraction en mode lecture pour un défilement fluide sur les PDF numérisés/OCR de 30 Mo à 247 Mo, descripteurs de travail sans verrouillage, pool de rastérisation multicœur, chargement différé des images, caches LRU bornés, filtres de couleur et conversion d'impression vectorisés par LUT et boîtes de dialogue lourdes non bloquantes
+*   **Barre latérale gauche repliable (`F9` / `Ctrl+\`)** : Sélecteur unifié combinant miniatures de pages, éditeur interactif de signets / table des matières (ajouter, renommer, augmenter/réduire le retrait, réordonner, supprimer, générer automatiquement la table des matières depuis les titres) et résultats de recherche **Textes trouvés** cliquables avec extraits de contexte
+*   **Liens internes et historique de navigation** : Hyperliens interactifs `LINK_GOTO`, `LINK_NAMED` et URI, détection visuelle intelligente des liens de table des matières interne avec intégration **Lier la table des matières interne**, et historique de navigation `Alt+Gauche` / `Alt+Droite`
+*   **Palettes flottantes compactes détachables** : Détachez la grille d'outils, la barre supérieure de mise en forme/propriétés, le volet de navigation gauche et le volet d'annotations droit en panneaux flottants avec prise en charge de **Tout ancrer**
+*   **Modes de lecture avancés et vue scindée à double volet (`F8`)** : Filtres de confort de lecture (inversion sombre intelligente, sépia, contraste élevé), mise en page double page en vis-à-vis (livre) et vue scindée à double volet indépendant
+*   **Recadrage visuel des pages, propriétés, palette de commandes et calques** : Outil visuel de recadrage des pages / rognage des marges, propriétés du document, répartition de taille, pièces jointes intégrées et inspecteur Xref brut (`Ctrl+I`), palette de commandes floue (`Ctrl+K`) + recherche par expression régulière (`.*`) et panneau de gestion des calques PDF (OCG)
+*   **Boîte à outils d'ingénierie PDF professionnelle** : Division de PDF / extraction de pages / imposition N-Up et livret, filigranes, en-têtes, pieds de page, numérotation de pages et Bates en lot, et comparaison de PDF côte à côte (diff visuel et textuel + exportation de rapport)
+*   **Localisation en 10 langues et mise à jour automatique AppImage** : Prise en charge complète de l'interface et des modèles OCR en anglais, français, turc, allemand, espagnol, italien, russe, japonais, chinois et coréen, ainsi que métadonnées de mise à jour AppImage `gh-releases-zsync` et fichiers `.zsync` pour AppManager / AppImageUpdate
 
 *   Fenêtre Préférences Libadwaita dédiée (`Ctrl+,`) avec personnalisation de l'ordre/visibilité de la barre d'outils, profils de travail, préréglages du menu principal et retour automatique à Sélection (inversion par `Maj`)
 *   Glisser-déposer de pages entre onglets (changement d'onglet au survol 350 ms), presse-papiers de pages persistant (`Ctrl+Maj+C` / `V` / `D`) et transfert par plages de pages avec Annuler/Rétablir complet
@@ -131,18 +147,18 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 Cette méthode est la plus simple pour les distributions basées sur Debian, Ubuntu et Pardus.
 
-1.  Téléchargez le dernier paquet `.deb` depuis la page des [**Versions GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). Le fichier se nomme `word-sys-pdf-editor_1.12.1_amd64.deb` (ou `_arm64.deb` pour ARM64).
+1.  Téléchargez le dernier paquet `.deb` depuis la page des [**Versions GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). Le fichier se nomme `word-sys-pdf-editor_1.13.0_amd64.deb` (ou `_arm64.deb` pour ARM64).
 
     > [!TIP]
-    > **Utilisez la version 1.12.1** pour une expérience stable : recherchez `word-sys-pdf-editor_1.12.1_amd64.deb` sur la page des versions.
+    > **Utilisez la version 1.13.0** pour une expérience stable : recherchez `word-sys-pdf-editor_1.13.0_amd64.deb` sur la page des versions.
 
 2.  Ouvrez un terminal dans le dossier où vous avez téléchargé le fichier `.deb`.
 3.  Exécutez la commande suivante pour installer le paquet :
     ```bash
     sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.12.1_amd64.deb
+    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
     ```
-    *(Remarque : remplacez `word-sys-pdf-editor_1.12.1_amd64.deb` par le nom exact du fichier téléchargé si différent.)*
+    *(Remarque : remplacez `word-sys-pdf-editor_1.13.0_amd64.deb` par le nom exact du fichier téléchargé si différent.)*
 4.  Si vous rencontrez une erreur de dépendance, exécutez la commande suivante pour corriger les dépendances manquantes :
     ```bash
     sudo apt --fix-broken install
@@ -155,9 +171,9 @@ Cette méthode est la plus simple pour les distributions basées sur Debian, Ubu
 
 Cette méthode est prête à l'emploi pour toutes les distributions Linux.
 
-1.  Téléchargez le paquet `.AppImage` ou `*-linux-*.tar.gz` depuis la page des [**Versions GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases) (`word-sys-pdf-editor-x86_64.AppImage` ou `word-sys-pdf-editor-linux-x86_64.tar.gz`).
+1.  Téléchargez le paquet `.AppImage` (accompagné de ses métadonnées `.AppImage.zsync` pour les mises à jour différentielles automatiques dans AppManager / AppImageUpdate) ou `*-linux-*.tar.gz` depuis la page des [**Versions GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases) (`word-sys-pdf-editor-x86_64.AppImage` ou `word-sys-pdf-editor-linux-x86_64.tar.gz`).
 
-    > **Utilisez la version 1.12.1** pour une stabilité optimale : vérifiez l'étiquette `v1.12.1` sur la page des versions.
+    > **Utilisez la version 1.13.0** pour une stabilité optimale : vérifiez l'étiquette `v1.13.0` sur la page des versions.
 
 #### A. Installation AppImage
 
@@ -204,7 +220,7 @@ Cette méthode est prête à l'emploi pour toutes les distributions Linux.
 Cette méthode convient aux personnes souhaitant exécuter l'application directement depuis le code source ou contribuer au projet.
 
 > [!TIP]
-> Pour une version stable, utilisez l'étiquette **v1.12.1** lors du clonage. Si vous souhaitez tester les dernières modifications de développement, vous pouvez cloner directement la branche `main` (qui peut être moins stable).
+> Pour une version stable, utilisez l'étiquette **v1.13.0** lors du clonage. Si vous souhaitez tester les dernières modifications de développement, vous pouvez cloner directement la branche `main` (qui peut être moins stable).
 
 ---
 
@@ -222,9 +238,9 @@ Cette méthode convient aux personnes souhaitant exécuter l'application directe
 
 2.  **Télécharger le code source :**
 
-    **Recommandé (stable v1.12.1) :**
+    **Recommandé (stable v1.13.0) :**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -267,9 +283,9 @@ Cette méthode convient aux personnes souhaitant exécuter l'application directe
 
 2.  **Télécharger le code source :**
 
-    **Recommandé (stable v1.12.1) :**
+    **Recommandé (stable v1.13.0) :**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -301,9 +317,9 @@ Cette méthode convient aux personnes souhaitant exécuter l'application directe
 
 1.  **Télécharger le code source :**
 
-    **Recommandé (stable v1.12.1) :**
+    **Recommandé (stable v1.13.0) :**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 

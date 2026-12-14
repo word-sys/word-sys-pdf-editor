@@ -134,7 +134,7 @@ def render_stamp_pil_image(
     scale_factor: float = 2.5,
 ) -> Optional[Any]:
     """
-    Render an Adobe Acrobat style multilingual digital signature stamp.
+    Render a multilingual digital signature stamp.
 
     Returns:
         PIL.Image instance or None if renderer unavailable.

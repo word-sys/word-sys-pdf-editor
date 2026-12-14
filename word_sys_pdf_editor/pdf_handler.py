@@ -3520,7 +3520,7 @@ def _get_span_style_signature(span):
 
 
 def group_paragraph_editable_texts(editable_texts: List[EditableText]) -> List[EditableText]:
-    """Merge same-line styled runs and contiguous multi-line PDF block lines into Acrobat-style EditableText boxes."""
+    """Merge same-line styled runs and contiguous multi-line PDF block lines into multi-run EditableText boxes."""
     if not editable_texts:
         return []
 

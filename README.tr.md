@@ -1,4 +1,4 @@
-**Diller:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md)
+**Diller:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [中文](README.zh.md) | [한국어](README.ko.md)
 
 # word-sys's PDF Editor
 <img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
@@ -15,27 +15,43 @@ Lisans: **GPL-3.0-or-later**
 ---
 
 > [!TIP]
-> **Önerilen Kararlı Sürüm: v1.12.1** — En kararlı deneyim için **1.12.1** sürümünü kullanmanız önemle tavsiye edilir. Kurulum ayrıntıları için aşağıdaki bölümleri inceleyebilirsiniz.
+> **Önerilen Kararlı Sürüm: v1.13.0** — En kararlı deneyim için **1.13.0** sürümünü kullanmanız önemle tavsiye edilir. Kurulum ayrıntıları için aşağıdaki bölümleri inceleyebilirsiniz.
 
 ---
 
 ## Ekran Görüntüleri
 
-| **PDF Düzenleme Tuvali ve Kesintisiz Kaydırma** | **Başlangıç Ekranı ve Belge Merkezi** |
+| **Yerinde Zengin Metin Düzenleme ve Çoklu Belge Sekmeleri** | **Başlangıç Ekranı ve Belge Merkezi** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="PDF Düzenleme Tuvali ve Kesintisiz Kaydırma" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Başlangıç Ekranı ve Belge Merkezi" width="450"/></a> |
-| **Yeni Belge Oluşturma Penceresi** | **Etkileşimli Hızlı Başlangıç Kılavuzu ve Rehber** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Yeni Belge Oluşturma Penceresi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Etkileşimli Hızlı Başlangıç Kılavuzu ve Rehber" width="450"/></a> |
-| **Görsel Belge Birleştirme Çalışma Alanı** | **Çoklu Belge Sekmeleri ve Doğrulanmış Dijital İmza Çubuğu** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Görsel Belge Birleştirme Çalışma Alanı" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Çoklu Belge Sekmeleri ve Doğrulanmış Dijital İmza Çubuğu" width="450"/></a> |
-| **Şifreli Belge Parola Çözme Penceresi** | **PAdES Dijital İmza ve Donanım Anahtarı Penceresi** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Şifreli Belge Parola Çözme Penceresi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="PAdES Dijital İmza ve Donanım Anahtarı Penceresi" width="450"/></a> |
-| **Kriptografik İmza Doğrulama ve Sertifika Ayrıntıları** | **Optik Karakter Tanıma (OCR) Motoru ve Metin Katmanı** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Kriptografik İmza Doğrulama ve Sertifika Ayrıntıları" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Optik Karakter Tanıma Motoru ve Metin Katmanı" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Yerinde Zengin Metin Düzenleme ve Çoklu Belge Sekmeleri" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Başlangıç Ekranı ve Belge Merkezi" width="450"/></a> |
+| **Karşılıklı İki Sayfa (Kitap Düzeni) Görünümü** | **Bağımsız Çift Bölmeli Bölünmüş Görünüm** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Karşılıklı İki Sayfa Kitap Düzeni Görünümü" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Bağımsız Çift Bölmeli Bölünmüş Görünüm" width="450"/></a> |
+| **Akıllı Koyu Okuma Modu** | **OCR Metin Katmanı ve Güven Düzeyi İnceleyicisi** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Akıllı Koyu Okuma Modu" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR Metin Katmanı ve Güven Düzeyi İnceleyicisi" width="450"/></a> |
+| **Yan Yana PDF Karşılaştırma (Görsel ve Metin Farkı)** | **Bulanık Komut Paleti (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Yan Yana PDF Karşılaştırma" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Bulanık Komut Paleti" width="450"/></a> |
+| **Bölme, Ayıklama ve Baskı Yerleşimi (Imposition) Penceresi** | **Toplu Filigran, Üstbilgi, Altbilgi ve Bates Numaralandırma** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Bölme, Ayıklama ve Baskı Yerleşimi Penceresi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Toplu Filigran, Üstbilgi, Altbilgi ve Bates Numaralandırma" width="450"/></a> |
+| **Belge Özellikleri, Boyut Dağılımı ve Yazı Tipi İnceleyicisi** | **Yerel Belge Dışa Aktarma Penceresi (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Belge Özellikleri, Boyut Dağılımı ve Yazı Tipi İnceleyicisi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Yerel Belge Dışa Aktarma Penceresi" width="450"/></a> |
+| **PAdES Dijital İmza ve Donanım Anahtarı Penceresi** | **Kriptografik İmza Doğrulama ve RFC 3161 Ayrıntıları** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES Dijital İmza ve Donanım Anahtarı Penceresi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Kriptografik İmza Doğrulama ve RFC 3161 Ayrıntıları" width="450"/></a> |
+| **Özelleştirilebilir Yeni Belge Oluşturma Penceresi** | **Etkileşimli Hızlı Başlangıç Kılavuzu ve Kısayollar (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Özelleştirilebilir Yeni Belge Oluşturma Penceresi" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Etkileşimli Hızlı Başlangıç Kılavuzu ve Kısayollar" width="450"/></a> |
 
 ---
 
 ## Temel Özellikler
+
+*   **Kesintisiz Yerinde Zengin Metin Kutusu Düzenleme ve Yeniden Akış (Reflow)**: 8 köşe/kenar boyutlandırma tutamacıyla şeffaf yerinde düzenleyici, canlı kapsayıcı genişliğine göre metin yeniden akışı, kısmi seçim biçimlendirmesi (kelime bazında yazı tipi, boyut, renk, kalın, italik, altı çizili, üstü çizili, köprü, üst simge, alt simge, karakter aralığı, yatay ölçeklendirme), **Daha Fazla Biçim** açılır penceresi (madde işaretli/numaralı listeler, iki yana yaslama, satır ve paragraf aralığı) ve yerel çok parçalı PyMuPDF PDF gömme
+*   **Büyük Dosya Performansı ve Bellek Optimizasyon Motoru**: 30 MB–247 MB boyutundaki taranmış/OCR'lı PDF'lerde akıcı kaydırma için Görüntüleme Modunda sıfır çıkarma hızlı yolu, kilitsiz çalışan (worker) tutamaçları, çok çekirdekli rasterleştirici havuzu, tembel (lazy) görsel yükleme, sınırlı LRU önbellekleri, vektörleştirilmiş LUT renk filtreleri/yazdırma dönüşümü ve engellemesiz ağır iletişim pencereleri
+*   **Daraltılabilir Sol Kenar Çubuğu (`F9` / `Ctrl+\`)**: Sayfa Küçük Resimlerini, Etkileşimli Yer İmleri / İçindekiler (TOC) Düzenleyicisini (Ekle, Yeniden Adlandır, Girinti Artır/Azalt, Sırala, Sil, Başlıklardan Otomatik İçindekiler Oluştur) ve bağlam parçacıkları içeren tıklanabilir **Bulunan Metinler** Arama Sonuçlarını tek bir geçişte birleştiren panel
+*   **Sayfa İçi Bağlantılar ve Gezinme Geçmişi**: Etkileşimli `LINK_GOTO`, `LINK_NAMED`, URI köprüleri, akıllı görsel sayfa içi İçindekiler bağlantısı algılama + **Sayfa İçi İçindekiler Bağla** gömme ve `Alt+Sol` / `Alt+Sağ` gezinme geçmişi
+*   **Ayrılabilir Kompakt Yüzen Paletler**: Araçlar Izgarasını, Biçimlendirme/Özellik Üst Çubuğunu, Sol Gezinme Kenar Çubuğunu ve Sağ Açıklamalar Kenar Çubuğunu **Tümünü Yerleştir** destekli yüzen panellere ayırabilme
+*   **Gelişmiş Okuma Modları ve Çift Bölmeli Bölünmüş Görünüm (`F8`)**: Okuma Konforu renk filtreleri (Akıllı Koyu Ters Çevirme, Sepya, Yüksek Kontrast), İki Sayfa Karşılıklı Kitap Düzeni ve Bağımsız Çift Bölmeli Bölünmüş Görünüm
+*   **Görsel Sayfa Kırpma, Özellikler, Komut Paleti ve Katmanlar**: Görsel Sayfa Kırpma / Kenar Boşluğu Kırpma aracı, Belge Özellikleri ve Boyut Dağılımı / Gömülü Ekler / Ham Xref İnceleyicisi (`Ctrl+I`), Bulanık Komut Paleti (`Ctrl+K`) + Düzenli İfade (Regex) Arama (`.*`) ve PDF Katmanları (OCG) açma/kapama paneli
+*   **Profesyonel PDF Mühendislik Araç Seti**: PDF Bölme / Sayfa Ayıklama / N-Up ve Kitapçık Baskı Yerleşimi (Imposition), Toplu Filigran / Üstbilgi / Altbilgi / Sayfa ve Bates Numaralandırma ve Yan Yana PDF Karşılaştırma (Görsel ve Metin Farkı + Rapor Dışa Aktarma)
+*   **10 Dilde Yerelleştirme ve AppImage Otomatik Güncelleme Desteği**: İngilizce, Türkçe, Fransızca, Almanca, İspanyolca, İtalyanca, Rusça, Japonca, Çince ve Korece dillerinde tam arayüz ve OCR modeli desteği, ayrıca AppManager / AppImageUpdate için `gh-releases-zsync` AppImage güncelleme meta verileri ve `.zsync` dosyaları
 
 *   Özelleştirilebilir kenar araç çubuğu sırası/görünürlüğü, iş akışı ön ayarları, Ana Menü düzenleri ve `Shift` geçersiz kılmalı tutarlı Seç aracına otomatik geçiş içeren Libadwaita Tercihler Penceresi (`Ctrl+,`)
 *   Sekmeler arası sayfa sürükle-bırak (350 ms sekme üzerine gelme geçişiyle), kalıcı Sayfa Panosu (`Ctrl+Shift+C` / `V` / `D`) ve tam Geri Al/Yinele destekli çoklu sayfa aralığı aktarımı
@@ -126,16 +142,16 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 Pardus, Debian ve Ubuntu tabanlı dağıtımlar için en kolay paket kurulum yöntemidir.
 
-1.  [**GitHub Sürümleri**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından en güncel `.deb` paketini indirin. Dosya adı `word-sys-pdf-editor_1.12.1_amd64.deb` (veya ARM64 için `_arm64.deb`) şeklindedir.
+1.  [**GitHub Sürümleri**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından en güncel `.deb` paketini indirin. Dosya adı `word-sys-pdf-editor_1.13.0_amd64.deb` (veya ARM64 için `_arm64.deb`) şeklindedir.
 
     > [!TIP]
-    > En kararlı deneyim için **1.12.1 sürümünü** tercih edin: Sürümler sayfasında `word-sys-pdf-editor_1.12.1_amd64.deb` dosyasını bulun.
+    > En kararlı deneyim için **1.13.0 sürümünü** tercih edin: Sürümler sayfasında `word-sys-pdf-editor_1.13.0_amd64.deb` dosyasını bulun.
 
 2.  `.deb` dosyasını indirdiğiniz dizinde bir uçbirim (terminal) açın.
 3.  Paketi kurmak için aşağıdaki komutu çalıştırın:
     ```bash
     sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.12.1_amd64.deb
+    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
     ```
     *(Not: İndirdiğiniz dosya adı farklıysa komuttaki dosya adını güncelleyin.)*
 4.  Kurulum sırasında bağımlılık sorunu yaşarsanız eksik paketleri gidermek için şu komutu çalıştırın:
@@ -150,9 +166,9 @@ Pardus, Debian ve Ubuntu tabanlı dağıtımlar için en kolay paket kurulum yö
 
 Tüm Linux dağıtımlarında kurulum yapmadan doğrudan çalıştırmak için uygundur.
 
-1.  [**GitHub Sürümleri**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından `.AppImage` veya `*-linux-*.tar.gz` paketini indirin (`word-sys-pdf-editor-x86_64.AppImage` veya `word-sys-pdf-editor-linux-x86_64.tar.gz`).
+1.  [**GitHub Sürümleri**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından `.AppImage` (AppManager / AppImageUpdate ile otomatik delta güncellemeleri için eşlik eden `.AppImage.zsync` meta verisiyle birlikte) veya `*-linux-*.tar.gz` paketini indirin (`word-sys-pdf-editor-x86_64.AppImage` veya `word-sys-pdf-editor-linux-x86_64.tar.gz`).
 
-    > En kararlı sürüm için sürümler sayfasındaki `v1.12.1` etiketini kullanın.
+    > En kararlı sürüm için sürümler sayfasındaki `v1.13.0` etiketini kullanın.
 
 #### A. AppImage ile Çalıştırma
 
@@ -199,7 +215,7 @@ Tüm Linux dağıtımlarında kurulum yapmadan doğrudan çalıştırmak için u
 Uygulamayı doğrudan kaynak koddan çalıştırmak veya geliştirmeye katkıda bulunmak isteyenler için uygundur.
 
 > [!TIP]
-> Kararlı bir deneyim için klonlarken **v1.12.1** etiketini kullanın. Geliştirme aşamasındaki en son değişiklikleri denemek isterseniz doğrudan `main` dalını klonlayabilirsiniz.
+> Kararlı bir deneyim için klonlarken **v1.13.0** etiketini kullanın. Geliştirme aşamasındaki en son değişiklikleri denemek isterseniz doğrudan `main` dalını klonlayabilirsiniz.
 
 ---
 
@@ -217,9 +233,9 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya geliştirmeye katkıda 
 
 2.  **Kaynak Kodu İndirin:**
 
-    **Önerilen (kararlı v1.12.1):**
+    **Önerilen (kararlı v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -262,9 +278,9 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya geliştirmeye katkıda 
 
 2.  **Kaynak Kodu İndirin:**
 
-    **Önerilen (kararlı v1.12.1):**
+    **Önerilen (kararlı v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -296,9 +312,9 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya geliştirmeye katkıda 
 
 1.  **Kaynak Kodu İndirin:**
 
-    **Önerilen (kararlı v1.12.1):**
+    **Önerilen (kararlı v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 

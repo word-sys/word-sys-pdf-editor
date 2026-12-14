@@ -23,47 +23,76 @@
   <screenshots>
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot1.png</image>
-      <caption>PDF editing canvas with continuous page scrolling, text editing, and vector shapes</caption>
+      <caption>In-place rich text box editing canvas with multi-document tabs and formatting toolbar</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot2.png</image>
-      <caption>Welcome screen and document hub with quick actions and recent files</caption>
+      <caption>Welcome screen and document hub with language switcher, quick actions, and recent files</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot3.png</image>
-      <caption>Customizable New Document creation dialog with dimension presets</caption>
+      <caption>Two-page facing book spread layout with multi-document tabs and annotation toolbar</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot4.png</image>
-      <caption>Interactive Quick Start Guide and keyboard shortcuts cheatsheet with live search</caption>
+      <caption>Independent dual-pane split view displaying two pages side-by-side with separate zoom and navigation</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot5.png</image>
-      <caption>Visual Document Merging Workspace with drag-and-drop page ordering</caption>
+      <caption>Smart dark reading mode inverting page backgrounds while preserving rich colors</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot6.png</image>
-      <caption>Multi-document tabs with verified digital signature status banner</caption>
+      <caption>Optical Character Recognition text layer and word confidence inspector</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot7.png</image>
-      <caption>Encrypted document password unlock dialog with AES security verification</caption>
+      <caption>Side-by-side PDF comparison showing visual and text differences with diff report export</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot8.png</image>
-      <caption>PAdES digital signature creation dialog supporting PKCS#12 credentials and hardware tokens</caption>
+      <caption>Fuzzy command palette for quick actions, bookmark filtering, and direct page jumps</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot9.png</image>
-      <caption>Cryptographic signature verification details and X.509 certificate inspector</caption>
+      <caption>Split, extract, and imposition dialog for custom page ranges and layout resizing</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot10.png</image>
-      <caption>Optical Character Recognition (OCR) engine dialog with searchable text layer generation</caption>
+      <caption>Batch watermarks, headers, footers, and Bates numbering configuration dialog</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot11.png</image>
+      <caption>Document properties inspector showing page geometry, file size breakdown, and embedded fonts</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot12.png</image>
+      <caption>Native DOCX and office document export dialog with Canvas and Flow modes</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot13.png</image>
+      <caption>PAdES digital signature creation dialog supporting PKCS#12 certificates and hardware tokens</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot14.png</image>
+      <caption>Digital signature verification and RFC 3161 timestamp inspector</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot15.png</image>
+      <caption>Customizable new document creation dialog with paper templates, orientation, and unit conversion</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/main/screenshots/screenshot16.png</image>
+      <caption>Interactive quick start guide and searchable keyboard shortcuts cheatsheet</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.13.0" date="2026-12-15">
+      <description>
+        <p>Major performance, rich text editing, and reading toolkit release adding seamless in-place rich text box editing with 8 resize handles and per-run formatting, View-Mode zero-extraction fast scrolling for large scanned PDFs, Collapsible Left Sidebar with Bookmarks/TOC Editor and clickable Found Texts results, Detachable Floating Palettes, Dark/Sepia Reading Filters, Book Spread, Dual-Pane Split View, Visual Page Crop, Document Properties and Xref Inspector, Command Palette, PDF Layers, Split/Imposition, Batch Watermarks/Bates, PDF Compare, 10-language localization (adding Japanese, Chinese, and Korean), and AppImage zsync update metadata.</p>
+      </description>
+    </release>
     <release version="1.12.1" date="2026-11-22">
       <description>
         <p>Quality-of-life, workflow, LaTeX, and Rich Text Forms release introducing a dedicated Preferences Window (Ctrl+,) with customizable Toolbar ordering/visibility and Hamburger Menu presets, consistent post-action auto-switch to Select with Shift override, cross-tab page drag-and-drop with hover tab switching and Page Clipboard (Ctrl+Shift+C/V/D) plus multi-page range transfer, ISO 32000 Rich Text AcroForm fields with floating B/I/U/color mini-toolbar and Form Builder toggle, full bidirectional SyncTeX LaTeX forward/backward search with live Gio.FileMonitor auto-reload, AppImage host Python environment isolation, updated anyconvert 0.1.13 export engine, and complete 7-language localization.</p>

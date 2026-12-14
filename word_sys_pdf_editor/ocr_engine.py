@@ -306,7 +306,7 @@ def download_language_model(
 
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "word-sys-pdf-editor/1.12.1 (X11; Linux)"},
+        headers={"User-Agent": "word-sys-pdf-editor/1.13.0 (X11; Linux)"},
     )
 
     try:

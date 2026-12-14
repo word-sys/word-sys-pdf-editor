@@ -1,4 +1,4 @@
-**Языки:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md)
+**Языки:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [中文](README.zh.md) | [한국어](README.ko.md)
 
 # word-sys's PDF Editor
 <img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
@@ -15,27 +15,43 @@
 ---
 
 > [!TIP]
-> **Рекомендуемая стабильная версия: v1.12.1** — Для наиболее стабильной работы настоятельно рекомендуется использовать версию **1.12.1**. Инструкции по установке приведены ниже.
+> **Рекомендуемая стабильная версия: v1.13.0** — Для наиболее стабильной работы настоятельно рекомендуется использовать версию **1.13.0**. Инструкции по установке приведены ниже.
 
 ---
 
 ## Скриншоты
 
-| **Холст редактирования PDF и непрерывная прокрутка** | **Стартовый экран и центр документов** |
+| **Редактирование форматированного текста на месте и вкладки документов** | **Стартовый экран и центр документов** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Холст редактирования PDF и непрерывная прокрутка" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Стартовый экран и центр документов" width="450"/></a> |
-| **Окно создания нового документа** | **Интерактивное руководство и справка** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Окно создания нового документа" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Интерактивное руководство и справка" width="450"/></a> |
-| **Визуальное объединение документов** | **Вкладки документов и панель проверенной цифровой подписи** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Визуальное объединение документов" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Вкладки документов и панель цифровой подписи" width="450"/></a> |
-| **Диалог ввода пароля для зашифрованного документа** | **Цифровая подпись PAdES и аппаратный токен** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Диалог ввода пароля для зашифрованного документа" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Цифровая подпись PAdES и аппаратный токен" width="450"/></a> |
-| **Проверка криптографической подписи и сведения о сертификате** | **Распознавание текста (OCR) и инспектор текстового слоя** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Проверка криптографической подписи и сведения" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Распознавание текста (OCR) и инспектор текстового слоя" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Редактирование форматированного текста на месте и вкладки документов" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Стартовый экран и центр документов" width="450"/></a> |
+| **Разворот двух страниц (режим книги)** | **Независимый разделенный режим с двумя панелями** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Разворот двух страниц режим книги" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Независимый разделенный режим с двумя панелями" width="450"/></a> |
+| **Умный темный режим чтения** | **Текстовый слой OCR и инспектор уверенности распознавания** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Умный темный режим чтения" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Текстовый слой OCR и инспектор уверенности распознавания" width="450"/></a> |
+| **Сравнение PDF бок о бок (визуальные и текстовые отличия)** | **Нечеткая палитра команд (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Сравнение PDF бок о бок" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Нечеткая палитра команд" width="450"/></a> |
+| **Диалог разделения, извлечения и спуска полос** | **Пакетные водяные знаки, колонтитулы и нумерация Бейтса** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Диалог разделения, извлечения и спуска полос" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Пакетные водяные знаки, колонтитулы и нумерация Бейтса" width="450"/></a> |
+| **Свойства документа, анализ размера и инспектор шрифтов** | **Встроенный диалог экспорта документов (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Свойства документа, анализ размера и инспектор шрифтов" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Встроенный диалог экспорта документов" width="450"/></a> |
+| **Цифровая подпись PAdES и аппаратный токен** | **Проверка криптографической подписи и детали RFC 3161** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="Цифровая подпись PAdES и аппаратный токен" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Проверка криптографической подписи и детали RFC 3161" width="450"/></a> |
+| **Настраиваемый диалог создания нового документа** | **Интерактивное руководство и горячие клавиши (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Настраиваемый диалог создания нового документа" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Интерактивное руководство и горячие клавиши" width="450"/></a> |
 
 ---
 
 ## Основные возможности
+
+*   **Бесшовное редактирование текстовых блоков на месте и перекомпоновка**: Прозрачный редактор на месте с 8 угловыми и боковыми маркерами изменения размера, перекомпоновкой строк в реальном времени по ширине контейнера, стилизацией выделенных фрагментов (отдельные шрифты, размеры, цвета, полужирный, курсив, подчеркнутый, зачеркнутый, гиперссылки, надстрочный и подстрочный текст, межсимвольный интервал и горизонтальное масштабирование для отдельных слов), всплывающим меню **Дополнительное форматирование** (маркированные и нумерованные списки, выравнивание по ширине, межстрочный и межабзацный интервалы) и нативным многофрагментным запеканием в PDF через PyMuPDF
+*   **Движок производительности и оптимизации памяти для больших файлов**: Быстрый путь без извлечения данных в режиме просмотра для плавной прокрутки отсканированных и OCR PDF объемом 30–247 МБ, неблокирующие обработчики рабочих потоков, многоядерный пул растеризации, отложенная загрузка изображений, ограниченные LRU-кэши, векторизованные LUT-фильтры цвета/подготовки к печати и неблокирующие ресурсоемкие диалоги
+*   **Сворачиваемая левая боковая панель (`F9` / `Ctrl+\`)**: Единый переключатель, объединяющий миниатюры страниц, интерактивный редактор закладок и оглавления (добавление, переименование, изменение уровня отступа, переупорядочивание, удаление, автогенерация оглавления по заголовкам) и кликабельные результаты поиска **Найденные тексты** с фрагментами контекста
+*   **Внутристраничные ссылки и история навигации**: Интерактивные ссылки `LINK_GOTO`, `LINK_NAMED`, URI-гиперссылки, интеллектуальное визуальное распознавание ссылок оглавления на странице + встраивание **Связать внутреннее оглавление**, а также история переходов `Alt+Влево` / `Alt+Вправо`
+*   **Открепляемые компактные плавающие палитры**: Отсоединяйте сетку инструментов, верхнюю панель форматирования и свойств, левую панель навигации и правую панель аннотаций в отдельные плавающие окна с поддержкой функции **Прикрепить все**
+*   **Продвинутые режимы чтения и разделенный двухпанельный вид (`F8`)**: Цветовые фильтры для комфортного чтения (умная темная инверсия, сепия, высокий контраст), разворот двух страниц как в книге и независимый разделенный режим с двумя панелями
+*   **Визуальная обрезка страниц, свойства, палитра команд и слои**: Визуальный инструмент обрезки страниц и полей, окно свойств документа с разбивкой размера, встроенными вложениями и инспектором сырых Xref-таблиц (`Ctrl+I`), нечеткая палитра команд (`Ctrl+K`) + поиск по регулярным выражениям (`.*`) и панель управления слоями PDF (OCG)
+*   **Профессиональный инструментарий PDF-инженерии**: Разделение PDF / извлечение страниц / спуск полос N-Up и брошюр, пакетные водяные знаки, колонтитулы, нумерация страниц и нумерация Бейтса, а также сравнение PDF бок о бок (визуальные и текстовые отличия + экспорт отчета)
+*   **Локализация на 10 языков и автообновление AppImage**: Полная поддержка интерфейса и нейросетевых моделей OCR на английском, турецком, французском, немецком, испанском, итальянском, русском, японском, китайском и корейском языках, а также метаданные обновления `gh-releases-zsync` и файлы `.zsync` для AppManager / AppImageUpdate
 
 *   Окно настроек Libadwaita (`Ctrl+,`) с настройкой порядка/видимости панели инструментов, профилями рабочего процесса, макетами главного меню и автопереключением на «Выбор» (переопределение клавишей `Shift`)
 *   Перетаскивание страниц между вкладками (автопереключение при наведении 350 мс), постоянный буфер страниц (`Ctrl+Shift+C` / `V` / `D`) и перенос диапазонов страниц с полной поддержкой Отмены/Повтора
@@ -131,16 +147,16 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 Наиболее простой способ установки пакета для дистрибутивов на базе Debian, Ubuntu и Pardus.
 
-1.  Скачайте свежий пакет `.deb` со страницы [**Релизы GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). Имя файла: `word-sys-pdf-editor_1.12.1_amd64.deb` (или `_arm64.deb` для ARM64).
+1.  Скачайте свежий пакет `.deb` со страницы [**Релизы GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). Имя файла: `word-sys-pdf-editor_1.13.0_amd64.deb` (или `_arm64.deb` для ARM64).
 
     > [!TIP]
-    > **Используйте версию 1.12.1** для максимальной стабильности: найдите файл `word-sys-pdf-editor_1.12.1_amd64.deb` на странице релизов.
+    > **Используйте версию 1.13.0** для максимальной стабильности: найдите файл `word-sys-pdf-editor_1.13.0_amd64.deb` на странице релизов.
 
 2.  Откройте терминал в папке с загруженным `.deb` пакетом.
 3.  Выполните команду установки:
     ```bash
     sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.12.1_amd64.deb
+    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
     ```
     *(Примечание: укажите точное имя загруженного файла, если оно отличается.)*
 4.  При возникновении ошибок зависимостей выполните команду исправления:
@@ -155,9 +171,9 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 Универсальный запуск на любых дистрибутивах Linux.
 
-1.  Скачайте пакет `.AppImage` или архив `*-linux-*.tar.gz` со страницы [**Релизы GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases) (`word-sys-pdf-editor-x86_64.AppImage` или `word-sys-pdf-editor-linux-x86_64.tar.gz`).
+1.  Скачайте пакет `.AppImage` (вместе с сопутствующими метаданными `.AppImage.zsync` для автоматических дельта-обновлений через AppManager / AppImageUpdate) или архив `*-linux-*.tar.gz` со страницы [**Релизы GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases) (`word-sys-pdf-editor-x86_64.AppImage` или `word-sys-pdf-editor-linux-x86_64.tar.gz`).
 
-    > **Используйте версию 1.12.1** для максимальной надежности: ориентируйтесь на тег `v1.12.1`.
+    > **Используйте версию 1.13.0** для максимальной надежности: ориентируйтесь на тег `v1.13.0`.
 
 #### A. Установка AppImage
 
@@ -204,7 +220,7 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 Подходит для тех, кто хочет запускать приложение непосредственно из исходников или участвовать в разработке.
 
 > [!TIP]
-> Для стабильной работы используйте тег **v1.12.1** при клонировании. Для тестирования актуальных разработок клонируйте ветку `main` (может быть менее стабильной).
+> Для стабильной работы используйте тег **v1.13.0** при клонировании. Для тестирования актуальных разработок клонируйте ветку `main` (может быть менее стабильной).
 
 ---
 
@@ -222,9 +238,9 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 2.  **Загрузка исходного кода:**
 
-    **Рекомендуется (стабильная v1.12.1):**
+    **Рекомендуется (стабильная v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -267,9 +283,9 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 2.  **Загрузка исходного кода:**
 
-    **Рекомендуется (стабильная v1.12.1):**
+    **Рекомендуется (стабильная v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 
@@ -301,9 +317,9 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 1.  **Загрузка исходного кода:**
 
-    **Рекомендуется (стабильная v1.12.1):**
+    **Рекомендуется (стабильная v1.13.0):**
     ```bash
-    git clone --branch v1.12.1 https://github.com/word-sys/word-sys-pdf-editor.git
+    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
     cd word-sys-pdf-editor
     ```
 

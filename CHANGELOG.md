@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.13.0] - 2026-12-15
+
+### Added
+- **Seamless Rich Text Box Editing & Reflow**:
+  - Added borderless transparent in-place text editor (`TextSpanRun`) with always-visible 8 corner/edge resize handles, live container-width reflow, downward auto-growth, and corner proportional scaling.
+  - Added partial-selection formatting directly inside text boxes (per-run font family, font size, bold, italic, underline, strikethrough, color, per-word hyperlinks, superscript, subscript, character spacing, horizontal scaling) plus top-bar **More Format** popover (bulleted/numbered lists, justify alignment, line spacing, paragraph spacing, tracking, and horizontal scale).
+  - Added smart same-line mixed-run and multi-line paragraph grouping (`group_paragraph_editable_texts`), WYSIWYG Pango/Cairo multi-run rendering, and native PyMuPDF multi-run PDF baking with full Undo/Redo support.
+- **Collapsible Left Sidebar, Bookmarks/TOC Editor & Search Results Hub (`F9` / `Ctrl+\`)**:
+  - Unified Left Sidebar (`Pages`, `Bookmarks / TOC`, and clickable `Found Texts` Search Results list with context snippets and instant click-to-warp navigation).
+  - Full interactive hierarchical Table of Contents / Bookmarks Editor (Add, Rename, Indent/Outdent, Reorder, Delete, Filter) with **Auto-Generate TOC from Document Headings**, clickable `LINK_GOTO` / `LINK_NAMED` / smart in-page visual TOC links, permanent **Link In-Page TOC** embedding, and `Alt+Left` / `Alt+Right` navigation history.
+- **Detachable Compact Floating Toolbars & Side Panels**:
+  - Detach Tools Grid, Formatting/Property Top Bar, Navigation Left Sidebar, and Annotations Right Sidebar into slim floating tool windows with persistent dock state and **Dock All Floating Panels**.
+- **Power Reading, Navigation & Pro PDF Toolkit**:
+  - Added Reading Color Filters (Smart Night Dark-Invert, Sepia, High-Contrast LUTs), Two-Page Book Facing Spread layout, and Independent Dual-Pane Split View (`F8`).
+  - Added Visual Page Crop & Margin Trim tool, Document Properties / Size Breakdown / Embedded Attachments / Raw Xref Inspector (`Ctrl+I`), Fuzzy Command Palette (`Ctrl+K`), and Regex search (`.*`).
+  - Added PDF Layers (OCG) toggle panel, Split/Extract & Resize/N-Up/Booklet Imposition dialog, Batch Watermarks/Headers/Footers/Page & Bates Numbering, and Side-by-Side Visual & Text PDF Compare with diff report export.
+- **10-Language Localization & AppImage Auto-Update Support**:
+  - Added full Japanese (`ja`), Chinese (`zh`), and Korean (`ko`) translations and OCR language models alongside existing 7 languages (`en`, `tr`, `de`, `fr`, `es`, `it`, `ru`).
+  - Added dynamic build-time `X-AppImage-*` desktop metadata, embedded `gh-releases-zsync` update info, and `.AppImage.zsync` release artifacts for AppManager / AppImageUpdate compatibility.
+  - Updated README documentation and AppStream showcase with 16 high-resolution screenshots.
+
+### Performance & Memory
+- Eliminated scrolling lag on large scanned/OCR PDFs (30 MB–247 MB) via View-Mode zero-extraction fast path, debounced Edit-Mode page object extraction, lazy `ensure_image_bytes()` payload loading, bounded LRU page-object & thumbnail caches, and lock-free read-only `WorkerDocHandlePool` handles.
+- Replaced per-frame MuPDF renders with cached Cairo surface blitting at 60 FPS, scaled multi-core `PageRasterizerPool` rendering with Eco Mode caps and cancellation, vectorized NumPy LUT color filters and print conversion (~500x faster), bounded `UndoManager` byte budget, non-blocking background Compare/Properties/OCR/Split/Watermark dialogs, and lazy locale loading for faster startup and lower RAM footprint.
+
+### Fixed & Changed
+- Fixed Preferences window long-locale layout squeezing (especially German) and Pango markup escaping (`GLib.markup_escape_text`).
+- Modernized remaining modal dialogs (`Adw.Window`, `Adw.HeaderBar`, `Adw.Clamp`) for Libadwaita 1.1 compatibility, including modal link URL entry dialogs and focus preservation when stepping `font_size_spin` over partial text selections.
+- Fixed host GTK icon theme lookup with clean fallback onto bundled icons and aligned `<Del>` tooltip/menu wording.
+
+---
+
 ## [1.12.1] - 2026-11-22
 
 ### Added

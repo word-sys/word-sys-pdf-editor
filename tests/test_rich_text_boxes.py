@@ -1,4 +1,4 @@
-"""Tests for Acrobat-style rich-text span models, reflow layout, 8-handle box resizing, and wrapped PDF baking."""
+"""Tests for rich-text span models, reflow layout, 8-handle box resizing, and wrapped PDF baking."""
 
 import cairo
 import unittest
@@ -211,7 +211,7 @@ class TestEditableTextResizeHandlesAndReflow(unittest.TestCase):
 
     def test_handle_resize_update_reflows_box_without_font_stretch(self):
         mock_win = self._make_mock_window()
-        long_text = "Adobe Acrobat style container wrapping cleanly without changing the font size"
+        long_text = "Rich text box container wrapping cleanly without changing the font size"
         t = EditableText(50.0, 100.0, long_text, font_size=12.0, page_number=0)
         t.bbox = (50.0, 100.0, 450.0, 116.0)
         t.baseline = 110.2

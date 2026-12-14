@@ -284,7 +284,8 @@ class TestDetachableToolsAndPropertiesPalettes(unittest.TestCase):
             cfg_path = Path(tmp_dir) / "settings.json"
             mgr = SettingsManager(config_file=cfg_path)
             app = Adw.Application(application_id="org.word_sys.test_detach_tools_palette")
-            with patch("word_sys_pdf_editor.i18n._save_settings"):
+            with patch("word_sys_pdf_editor.i18n._save_settings"), \
+                 patch("word_sys_pdf_editor.settings_manager.get_settings_manager", return_value=mgr):
                 win = PdfEditorWindow(application=app)
                 win.font_scan_in_progress = False
                 win._settings_manager = mgr
@@ -356,7 +357,8 @@ class TestDetachableToolsAndPropertiesPalettes(unittest.TestCase):
             cfg_path = Path(tmp_dir) / "settings.json"
             mgr = SettingsManager(config_file=cfg_path)
             app = Adw.Application(application_id="org.word_sys.test_detach_props_palette")
-            with patch("word_sys_pdf_editor.i18n._save_settings"):
+            with patch("word_sys_pdf_editor.i18n._save_settings"), \
+                 patch("word_sys_pdf_editor.settings_manager.get_settings_manager", return_value=mgr):
                 win = PdfEditorWindow(application=app)
                 win.font_scan_in_progress = False
                 win._settings_manager = mgr
@@ -441,7 +443,8 @@ class TestDetachableToolsAndPropertiesPalettes(unittest.TestCase):
             cfg_path = Path(tmp_dir) / "settings.json"
             mgr = SettingsManager(config_file=cfg_path)
             app = Adw.Application(application_id="org.word_sys.test_detach_sidebars_dock_all")
-            with patch("word_sys_pdf_editor.i18n._save_settings"):
+            with patch("word_sys_pdf_editor.i18n._save_settings"), \
+                 patch("word_sys_pdf_editor.settings_manager.get_settings_manager", return_value=mgr):
                 win = PdfEditorWindow(application=app)
                 win.font_scan_in_progress = False
                 win._settings_manager = mgr
