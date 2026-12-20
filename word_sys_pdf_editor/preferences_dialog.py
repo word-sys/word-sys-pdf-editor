@@ -526,12 +526,14 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self.toolbar_move_down_buttons: Dict[str, Gtk.Button] = {}
         self._refresh_toolbar_rows()
 
-        self.floating_palettes_group = Adw.PreferencesGroup()
+        self.floating_palettes_group = Adw.PreferencesGroup(
+            title=_escape_markup(_("prefs_group_floating_palettes")),
+        )
         self.dock_all_palettes_row = Adw.ActionRow(
-            title=_escape_markup(_("palette_dock_all")),
+            title=_escape_markup(_("prefs_dock_all_palettes_title")),
             subtitle=_escape_markup(_("palette_dock_all_tip")),
         )
-        self.dock_all_palettes_button = Gtk.Button(label=_("palette_dock_all"))
+        self.dock_all_palettes_button = Gtk.Button(label=_("prefs_dock_all_palettes_btn"))
         self.dock_all_palettes_button.set_valign(Gtk.Align.CENTER)
         self.dock_all_palettes_button.set_tooltip_text(_("palette_dock_all_tip"))
         self.dock_all_palettes_button.connect("clicked", self._on_dock_all_palettes_clicked)

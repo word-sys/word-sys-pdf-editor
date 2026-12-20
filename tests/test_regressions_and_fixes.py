@@ -4883,7 +4883,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
     def test_german_and_english_toolbar_page_layout_not_squeezed(self, tmp_path):
         import re
         from unittest.mock import patch
-        from gi.repository import Gtk, Pango
+        from gi.repository import Adw, Gtk, Pango
         from word_sys_pdf_editor.i18n import get_language, set_language
         from word_sys_pdf_editor.preferences_dialog import PreferencesWindow
         from word_sys_pdf_editor.settings_manager import SettingsManager
@@ -4902,6 +4902,39 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                         # Reset button lives in the group header suffix rather than crowding the preset row
                         assert prefs.toolbar_preset_group.get_header_suffix() is prefs.toolbar_reset_button
                         assert prefs.toolbar_preset_row.get_activatable_widget() is prefs.toolbar_preset_dropdown
+
+                        # Top header Adw.ViewSwitcher fits inside default 680px window so tabs stay at top in all locales
+                        header_vs = None
+                        vst = None
+                        walk = [prefs]
+                        while walk and vst is None:
+                            node = walk.pop()
+                            if isinstance(node, Adw.ViewSwitcherTitle):
+                                vst = node
+                                break
+                            ch = node.get_first_child()
+                            while ch is not None:
+                                walk.append(ch)
+                                ch = ch.get_next_sibling()
+                        assert vst is not None, f"{lang_code}: missing Adw.ViewSwitcherTitle in PreferencesWindow"
+                        walk = [vst]
+                        while walk and header_vs is None:
+                            node = walk.pop()
+                            if isinstance(node, Adw.ViewSwitcher):
+                                header_vs = node
+                                break
+                            ch = node.get_first_child()
+                            while ch is not None:
+                                walk.append(ch)
+                                ch = ch.get_next_sibling()
+                        assert header_vs is not None, f"{lang_code}: missing top header Adw.ViewSwitcher"
+                        _vs_min_w, vs_nat_w, _vs_mb, _vs_nb = header_vs.measure(
+                            Gtk.Orientation.HORIZONTAL, -1
+                        )
+                        assert vs_nat_w <= 440, (
+                            f"{lang_code}: top header Adw.ViewSwitcher too wide ({vs_nat_w}px > 440px); "
+                            f"tabs would collapse to bottom bar at 680px default width"
+                        )
 
                         # All dropdowns have separate compact button factory and full-label popup list_factory
                         dropdowns = (
@@ -4958,6 +4991,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             prefs.hamburger_inline_toggles_group,
                             prefs.toolbar_preset_group,
                             prefs.toolbar_tools_group,
+                            prefs.floating_palettes_group,
                         )
                         for grp in groups:
                             title_val = grp.get_title() or ""
@@ -4967,6 +5001,24 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             assert "&amp;" not in title_val, (
                                 f"{lang_code}: double-escaped '&amp;' in PreferencesGroup title: {title_val!r}"
                             )
+
+                        # Verify Floating Panels group heading, row title, and compact button are distinct and balanced
+                        fp_group_title = (prefs.floating_palettes_group.get_title() or "").strip()
+                        fp_row_title = (prefs.dock_all_palettes_row.get_title() or "").strip()
+                        fp_btn_label = (prefs.dock_all_palettes_button.get_label() or "").strip()
+                        assert fp_group_title != "", f"{lang_code}: floating_palettes_group title is empty"
+                        assert fp_row_title != "", f"{lang_code}: dock_all_palettes_row title is empty"
+                        assert fp_btn_label != "", f"{lang_code}: dock_all_palettes_button label is empty"
+                        assert len({fp_group_title, fp_row_title, fp_btn_label}) == 3, (
+                            f"{lang_code}: repeated Floating Panels labels: "
+                            f"group={fp_group_title!r}, row={fp_row_title!r}, btn={fp_btn_label!r}"
+                        )
+                        assert prefs.dock_all_palettes_row.get_activatable_widget() is prefs.dock_all_palettes_button
+                        dock_min_w, dock_nat_w, _dmb, _dnb = prefs.dock_all_palettes_button.measure(
+                            Gtk.Orientation.HORIZONTAL, -1
+                        )
+                        assert dock_min_w <= 200, f"{lang_code}: dock_all button min width too wide ({dock_min_w}px)"
+                        assert dock_nat_w <= 200, f"{lang_code}: dock_all button nat width too wide ({dock_nat_w}px)"
 
                         # Verify ActionRow titles have no unescaped '&' and subtitles did not blank out
                         rows = (
