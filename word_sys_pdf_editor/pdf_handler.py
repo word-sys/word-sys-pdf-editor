@@ -2321,8 +2321,8 @@ def save_encrypted_standard_pdf(
                 pass
         return False, str(e)
 
-def load_pdf_document(filepath, password=None):
-    """Load PDF document or word-sys Exclusive Vault container (.wspdf).
+def load_pdf_document(filepath, password=None, ebook_settings=None):
+    """Load PDF document, word-sys Exclusive Vault container (.wspdf), or E-Book/document.
     
     Returns (doc, None) on success.
     Returns (None, error_code_or_message) on failure or when password is required:
@@ -2332,6 +2332,12 @@ def load_pdf_document(filepath, password=None):
       - 'Error opening PDF: ...': for general file errors
     """
     try:
+        from . import ebook_engine
+
+        if ebook_engine.is_ebook_file(filepath):
+            doc, _meta, err = ebook_engine.open_ebook_as_pdf(filepath, reader_settings=ebook_settings)
+            return doc, err
+
         if is_wspdf_file(filepath):
             if password is None:
                 return None, "PASSWORD_REQUIRED_WSPDF"

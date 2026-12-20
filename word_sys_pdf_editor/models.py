@@ -2559,6 +2559,8 @@ class DocumentSession:
     is_vault: bool = False
     vault_password: Optional[str] = None
     pdf_password: Optional[str] = None
+    is_ebook: bool = False
+    ebook_info: Any = None
     digital_signatures: Optional[List[Dict[str, Any]]] = None
     sig_inspection_in_progress: bool = False
     sig_inspection_token: int = 0
@@ -2742,6 +2744,8 @@ class DocumentSession:
         self.toc_modified = False
         self.synctex_doc = None
         self.synctex_file_path = None
+        self.is_ebook = False
+        self.ebook_info = None
         self.nav_back_stack.clear()
         self.nav_forward_stack.clear()
         self.scroll_x = 0.0

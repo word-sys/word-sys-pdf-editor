@@ -8,6 +8,6 @@ Icon=f-pv1
 Terminal=false
 Categories=Office;Graphics;GTK;
 Keywords=PDF;Editor;Text;word-sys;
-MimeType=application/pdf;
+MimeType=application/pdf;application/epub+zip;application/x-fictionbook+xml;application/x-mobipocket-ebook;application/vnd.comicbook+zip;
 StartupNotify=true
 StartupWMClass=org.word_sys.pdfeditor

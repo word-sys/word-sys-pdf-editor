@@ -425,6 +425,11 @@ def get_default_settings() -> Dict[str, Any]:
         "synctex_enabled": True,
         "synctex_editor_preset": "vscode",
         "synctex_editor_command": SYNCTEX_EDITOR_PRESETS["vscode"],
+        "ebook_font_size": 13.0,
+        "ebook_line_height": 1.5,
+        "ebook_margin_mode": "normal",
+        "ebook_font_family": "publisher",
+        "ebook_reading_positions": {},
     }
 
 
@@ -514,6 +519,57 @@ def validate_setting_value(key: str, value: Any) -> Any:
             if low in VALID_SPLIT_VIEW_ORIENTATIONS:
                 return low
         return "horizontal"
+
+    if key == "ebook_font_size":
+        try:
+            fval = float(value)
+            return max(10.0, min(28.0, round(fval, 1)))
+        except (TypeError, ValueError):
+            return 13.0
+
+    if key == "ebook_line_height":
+        try:
+            fval = float(value)
+            return max(1.1, min(2.4, round(fval, 2)))
+        except (TypeError, ValueError):
+            return 1.5
+
+    if key == "ebook_margin_mode":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("compact", "normal", "wide"):
+                return low
+        return "normal"
+
+    if key == "ebook_font_family":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("publisher", "serif", "sans", "mono"):
+                return low
+        return "publisher"
+
+    if key == "ebook_reading_positions":
+        result_pos: Dict[str, Dict[str, Any]] = {}
+        if isinstance(value, dict):
+            for raw_path, entry in value.items():
+                if not isinstance(raw_path, str) or not raw_path.strip() or not isinstance(entry, dict):
+                    continue
+                try:
+                    page_i = max(0, int(entry.get("page", 0)))
+                    total_i = max(1, int(entry.get("total_pages", max(1, page_i + 1))))
+                    ratio_f = float(entry.get("ratio", page_i / max(1, total_i - 1) if total_i > 1 else 0.0))
+                    ratio_f = max(0.0, min(1.0, ratio_f))
+                except (TypeError, ValueError):
+                    continue
+                result_pos[raw_path] = {
+                    "page": page_i,
+                    "ratio": round(ratio_f, 4),
+                    "total_pages": total_i,
+                }
+            if len(result_pos) > 50:
+                keys_to_keep = list(result_pos.keys())[-50:]
+                result_pos = {k: result_pos[k] for k in keys_to_keep}
+        return result_pos
 
     if key == "default_font_family":
         if isinstance(value, str) and value.strip():

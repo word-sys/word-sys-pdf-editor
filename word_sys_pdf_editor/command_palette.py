@@ -269,6 +269,22 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:save", _("btn_save"), cat_action, "Ctrl+S", keywords="save file write", callback=lambda: _activate_action("save"), priority=25),
             PaletteItem("action:save_as", _("menu_save_as"), cat_action, "Ctrl+Shift+S", keywords="save as export copy", callback=lambda: _activate_action("save_as"), priority=18),
             PaletteItem("action:export_as", _("menu_export_as"), cat_action, "", keywords="export convert docx pptx odt odp rtf txt html markdown md epub svg typst latex json csv xlsx anyconvert", callback=lambda: _activate_action("export_as"), priority=21),
+            PaletteItem("action:export_epub", _("ebook_menu_export_epub"), cat_action, "", keywords="epub ebook convert book reader", callback=lambda: _activate_action("export_epub"), priority=19),
+        ])
+        active_sess = getattr(editor_window, "_active_session", None)
+        if getattr(active_sess, "is_ebook", False):
+            items.append(
+                PaletteItem(
+                    "action:convert_ebook_to_pdf",
+                    _("ebook_menu_convert_pdf"),
+                    cat_action,
+                    "",
+                    keywords="ebook epub convert pdf save book reader",
+                    callback=lambda: _activate_action("convert_ebook_to_pdf"),
+                    priority=23,
+                )
+            )
+        items.extend([
             PaletteItem("action:find", _("search_placeholder"), cat_action, "Ctrl+F", keywords="find search text regex", callback=lambda: _activate_action("find"), priority=24),
             PaletteItem("action:go_to_page", _("go_to_page_title"), cat_action, "Ctrl+G", keywords="jump goto page number", callback=lambda: _activate_action("go_to_page"), priority=20),
             PaletteItem("action:print", _("print_tip"), cat_action, "Ctrl+P", keywords="print paper printer", callback=lambda: _activate_action("print"), priority=15),

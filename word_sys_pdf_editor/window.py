@@ -1756,6 +1756,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, '_update_external_reload_banner'):
                 self._update_external_reload_banner(session)
             self._restore_session_search_state(session)
+            if hasattr(self, '_sync_ebook_reader_bar'):
+                self._sync_ebook_reader_bar(session)
             if getattr(self, 'secondary_pdf_viewport', None) is not None:
                 if getattr(self, 'split_view_enabled', False):
                     self.secondary_pdf_viewport.set_document(
@@ -1768,6 +1770,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if getattr(self, 'secondary_pdf_viewport', None) is not None:
                 self.secondary_pdf_viewport.set_document(None)
             self._restore_session_search_state(session)
+            if hasattr(self, '_sync_ebook_reader_bar'):
+                self._sync_ebook_reader_bar(session)
             self._update_signature_banner(None)
             if hasattr(self, '_update_external_reload_banner'):
                 self._update_external_reload_banner(None)
@@ -3151,6 +3155,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.secondary_pdf_viewport.set_visible(False)
         self.split_view_paned.set_end_child(self.secondary_pdf_viewport)
 
+        from .ebook_reader_bar import EbookReaderBar
+        self.ebook_reader_bar = EbookReaderBar(
+            on_settings_changed=self.reflow_active_ebook,
+            on_theme_changed=lambda mode: self.set_reading_color_mode(mode, persist=True),
+            on_convert_to_pdf=lambda: self.on_convert_ebook_to_pdf(),
+        )
+        content_box.append(self.ebook_reader_bar)
         content_box.append(self.split_view_paned)
 
         self.main_content_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, shrink_end_child=False)
@@ -3550,6 +3561,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.reading_mode_button.set_menu_model(self._build_reading_mode_menu_model())
         self.toolbar_row1.append(self.reading_mode_button)
         self._sync_reading_mode_controls()
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        if eb_bar is not None and hasattr(eb_bar, "sync_reading_mode"):
+            eb_bar.sync_reading_mode(norm)
 
         self.page_layout_button = Gtk.MenuButton()
         self.page_layout_button.set_icon_name("view-paged-symbolic")
@@ -4366,6 +4380,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 print(f"Warning: could not persist reading_color_mode: {exc}")
 
         self._sync_reading_mode_controls()
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        if eb_bar is not None and hasattr(eb_bar, "sync_reading_mode"):
+            eb_bar.sync_reading_mode(norm)
         if hasattr(self, "pdf_view") and self.pdf_view is not None:
             self.pdf_view.queue_draw()
         sec = getattr(self, "secondary_pdf_viewport", None)
@@ -5718,6 +5735,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_copy_pages_to_tab.connect('activate', lambda a, p: self.show_copy_pages_to_tab_dialog())
         self.add_action(action_copy_pages_to_tab)
 
+        action_convert_ebook = Gio.SimpleAction.new('convert_ebook_to_pdf', None)
+        action_convert_ebook.connect('activate', self.on_convert_ebook_to_pdf)
+        self.add_action(action_convert_ebook)
+
     def _update_ui_state(self):
         """Update UI state."""
         has_doc = self.doc is not None
@@ -5741,6 +5762,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(has_doc)
+        conv_eb_act = self.lookup_action("convert_ebook_to_pdf")
+        if conv_eb_act:
+            conv_eb_act.set_enabled(bool(has_doc and getattr(self._active_session, "is_ebook", False)))
         if self.lookup_action("print"):
             self.lookup_action("print").set_enabled(has_doc)
 
@@ -6373,11 +6397,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if pw_to_try is None and target_sess:
             pw_to_try = getattr(target_sess, 'vault_password', None) or getattr(target_sess, 'pdf_password', None)
 
+        from . import ebook_engine
+        eb_settings = self._get_ebook_reader_settings() if ebook_engine.is_ebook_file(filepath) else None
+
         def _load_async():
-            doc, error_msg = pdf_handler.load_pdf_document(filepath, password=pw_to_try)
+            doc, error_msg = pdf_handler.load_pdf_document(filepath, password=pw_to_try, ebook_settings=eb_settings)
             if doc and not error_msg:
-                has_forms = pdf_handler.has_acroforms(doc)
-                sticky_notes = pdf_handler.extract_sticky_notes(doc)
+                has_forms = False if getattr(doc, '_is_ebook', False) else pdf_handler.has_acroforms(doc)
+                sticky_notes = {} if getattr(doc, '_is_ebook', False) else pdf_handler.extract_sticky_notes(doc)
             else:
                 has_forms = None
                 sticky_notes = None
@@ -6555,10 +6582,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             sess.doc = doc
             sess.has_acroforms = has_acroforms
             sess.is_repaired_file = getattr(doc, 'is_repaired', False)
+            sess.is_ebook = bool(getattr(doc, '_is_ebook', False))
+            sess.ebook_info = getattr(doc, '_ebook_info', None)
             sess.pdf_path = filepath
             sess.original_file_path = filepath
             sess.allow_incremental_save = True
             sess.is_modified = False
+            restored_ebook_page = None
+            if sess.is_ebook:
+                sess.view_mode = True
+                if target_page == 0:
+                    restored_ebook_page = self._restore_ebook_reading_position(filepath, len(doc))
+                    if restored_ebook_page is not None and restored_ebook_page > 0:
+                        target_page = restored_ebook_page
             sess.current_page_index = target_page
             sess.pdf_password = getattr(doc, '_pdf_password', None)
             sess.pdf_owner_password = getattr(doc, '_pdf_owner_password', None)
@@ -6609,6 +6645,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._load_thumbnails(sess)
             if hasattr(self, 'refresh_left_sidebar_panels'):
                 self.refresh_left_sidebar_panels(sess)
+            if hasattr(self, '_sync_ebook_reader_bar'):
+                self._sync_ebook_reader_bar(sess)
+            if restored_ebook_page is not None and restored_ebook_page > 0 and getattr(self, 'status_label', None):
+                self.status_label.set_text(_("ebook_position_restored", restored_ebook_page + 1))
 
             # Discover and load SyncTeX index for this document and apply any deferred forward search
             pending_map = getattr(self, '_pending_synctex_forward', None)
@@ -8673,6 +8713,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
+        if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+            self._record_ebook_reading_position(self._active_session)
         self._create_form_field_overlays()
         self.pdf_view.queue_draw()
 
@@ -8845,6 +8887,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
+        if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+            self._record_ebook_reading_position(self._active_session)
         self._create_form_field_overlays()
         
         fallback_font = None
@@ -8875,6 +8919,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
         if hasattr(self, '_active_session') and self._active_session:
+            if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+                self._record_ebook_reading_position(self._active_session)
             if self._active_session.undo_manager:
                 self._active_session.undo_manager.clear()
             self._active_session.is_repaired_file = False
@@ -8891,6 +8937,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._update_signature_banner(None)
         if hasattr(self, '_update_external_reload_banner'):
             self._update_external_reload_banner(None)
+        eb_bar = getattr(self, 'ebook_reader_bar', None)
+        if eb_bar is not None and hasattr(eb_bar, 'configure_for_ebook'):
+            eb_bar.configure_for_ebook(None)
         self.temp_stroke = None
         self.selected_form_field = None
         if hasattr(self, 'search_engine') and self.search_engine:
@@ -15293,15 +15342,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         return False
 
     def on_drop(self, drop_target, value, x, y):
-        """Handle drag-and-drop of PDF documents into the main viewer."""
+        """Handle drag-and-drop of PDF documents, e-books, or supported documents into the viewer."""
         if isinstance(value, Gio.File):
             filepath = value.get_path()
-            if filepath and filepath.lower().endswith('.pdf'):
-                if self.doc:
-                    self._offer_merge_or_open(filepath)
-                else:
-                    GLib.idle_add(self.load_document, filepath)
-                return True
+            if filepath:
+                from . import ebook_engine
+                low = filepath.lower()
+                if low.endswith('.pdf'):
+                    if self.doc:
+                        self._offer_merge_or_open(filepath)
+                    else:
+                        GLib.idle_add(self.load_document, filepath)
+                    return True
+                if ebook_engine.is_ebook_file(filepath):
+                    GLib.idle_add(self.load_document, filepath, 0, bool(self.doc))
+                    return True
         return False
 
     def _offer_merge_or_open(self, filepath):
@@ -15375,7 +15430,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         return False
 
     def on_open_clicked(self, button=None):
-        """Prompt open file dialog to load an existing PDF into active or new tab."""
+        """Prompt open file dialog to load a PDF, e-book, or supported document."""
+        from . import ebook_engine
+
+        filter_supported = Gtk.FileFilter(name=_("filter_supported_docs"))
+        filter_supported.add_pattern("*.pdf")
+        filter_supported.add_pattern("*.wspdf")
+        filter_supported.add_mime_type("application/pdf")
+        filter_ebooks = Gtk.FileFilter(name=_("filter_ebooks"))
+        for ext in sorted(ebook_engine.ALL_EBOOK_EXTENSIONS):
+            pat = f"*{ext}"
+            filter_supported.add_pattern(pat)
+            filter_ebooks.add_pattern(pat)
+        filter_ebooks.add_mime_type("application/epub+zip")
+        filter_supported.add_mime_type("application/epub+zip")
+
         filter_pdf = Gtk.FileFilter(name=_("filter_pdf"))
         filter_pdf.add_pattern("*.pdf")
         filter_pdf.add_mime_type("application/pdf")
@@ -15391,14 +15460,245 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         show_open_file_dialog(
             self,
             _("open_pdf_title"),
-            filters=[filter_pdf, filter_wspdf, filter_all],
-            default_filter=filter_pdf,
+            filters=[filter_supported, filter_pdf, filter_ebooks, filter_wspdf, filter_all],
+            default_filter=filter_supported,
             callback=on_open_finish
+        )
+
+    def _get_ebook_reader_settings(self):
+        """Construct EbookReaderSettings from persisted SettingsManager preferences."""
+        from .ebook_engine import EbookReaderSettings
+        from .settings_manager import get_settings_manager
+
+        mgr = getattr(self, "_settings_manager", None) or get_settings_manager()
+        return EbookReaderSettings(
+            font_size=mgr.get("ebook_font_size", 13.0),
+            line_height=mgr.get("ebook_line_height", 1.5),
+            margin_mode=mgr.get("ebook_margin_mode", "normal"),
+            font_family=mgr.get("ebook_font_family", "publisher"),
+        )
+
+    def _sync_ebook_reader_bar(self, session=None):
+        """Show/hide and update EbookReaderBar for the active session."""
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        if eb_bar is None:
+            return
+        sess = session if session is not None else getattr(self, "_active_session", None)
+        if sess is not None and getattr(sess, "is_ebook", False) and getattr(sess, "doc", None) is not None:
+            eb_info = getattr(sess, "ebook_info", None)
+            eb_bar.configure_for_ebook(eb_info, reading_mode=getattr(self, "reading_color_mode", "normal"))
+        else:
+            eb_bar.configure_for_ebook(None)
+
+    def _record_ebook_reading_position(self, session=None):
+        """Persist current reading page and proportional ratio for an open ebook session."""
+        from .settings_manager import get_settings_manager
+
+        sess = session if session is not None else getattr(self, "_active_session", None)
+        if sess is None or not getattr(sess, "is_ebook", False):
+            return
+        doc = getattr(sess, "doc", None)
+        src = getattr(sess, "original_file_path", None) or getattr(sess, "pdf_path", None)
+        if doc is None or not src:
+            return
+        try:
+            total = len(doc)
+        except Exception:
+            return
+        if total <= 0:
+            return
+        page_idx = max(0, min(total - 1, int(getattr(sess, "current_page_index", 0) or 0)))
+        ratio = page_idx / max(1, total - 1) if total > 1 else 0.0
+        norm_key = os.path.abspath(str(src))
+        mgr = getattr(self, "_settings_manager", None) or get_settings_manager()
+        try:
+            positions = dict(mgr.get("ebook_reading_positions", {}) or {})
+            positions[norm_key] = {
+                "page": page_idx,
+                "ratio": round(ratio, 4),
+                "total_pages": total,
+            }
+            mgr.set("ebook_reading_positions", positions)
+        except Exception:
+            pass
+
+    def _restore_ebook_reading_position(self, filepath: str, page_count: int) -> Optional[int]:
+        """Restore saved 0-based page index for an ebook path, or None if not recorded."""
+        from .settings_manager import get_settings_manager
+
+        if not filepath or page_count <= 0:
+            return None
+        mgr = getattr(self, "_settings_manager", None) or get_settings_manager()
+        positions = mgr.get("ebook_reading_positions", {}) or {}
+        norm_key = os.path.abspath(str(filepath))
+        entry = positions.get(norm_key)
+        if not isinstance(entry, dict):
+            return None
+        try:
+            saved_total = int(entry.get("total_pages", page_count))
+            saved_page = int(entry.get("page", 0))
+            if saved_total == page_count:
+                return max(0, min(page_count - 1, saved_page))
+            ratio = float(entry.get("ratio", 0.0))
+            return max(0, min(page_count - 1, int(round(ratio * max(0, page_count - 1)))))
+        except (TypeError, ValueError):
+            return None
+
+    def reflow_active_ebook(self, new_settings, on_complete=None):
+        """Re-render active reflowable ebook with updated typography/margins off the main thread."""
+        from . import ebook_engine
+        from .settings_manager import get_settings_manager
+
+        sess = getattr(self, "_active_session", None)
+        if sess is None or not getattr(sess, "is_ebook", False) or getattr(sess, "doc", None) is None:
+            return
+        src_path = getattr(sess, "original_file_path", None) or getattr(sess, "pdf_path", None)
+        if not src_path or not os.path.isfile(src_path):
+            return
+
+        mgr = getattr(self, "_settings_manager", None) or get_settings_manager()
+        try:
+            mgr.set("ebook_font_size", new_settings.font_size)
+            mgr.set("ebook_line_height", new_settings.line_height)
+            mgr.set("ebook_margin_mode", new_settings.margin_mode)
+            mgr.set("ebook_font_family", new_settings.font_family)
+        except Exception:
+            pass
+
+        old_total = max(1, len(sess.doc))
+        old_page = max(0, min(old_total - 1, int(getattr(sess, "current_page_index", 0) or 0)))
+        ratio = old_page / max(1, old_total - 1) if old_total > 1 else 0.0
+
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        if eb_bar is not None:
+            eb_bar.set_busy(True)
+        if getattr(self, "status_label", None) is not None:
+            self.status_label.set_text(_("ebook_reflowing_status"))
+
+        gen_token = getattr(self, "_ebook_reflow_gen", 0) + 1
+        self._ebook_reflow_gen = gen_token
+
+        def _worker():
+            new_doc, new_meta, err = ebook_engine.open_ebook_as_pdf(src_path, reader_settings=new_settings)
+            GLib.idle_add(self._apply_reflowed_ebook, sess, new_doc, new_meta, err, ratio, gen_token, on_complete)
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+
+    def _apply_reflowed_ebook(self, sess, new_doc, new_meta, err, ratio, gen_token, on_complete=None):
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        is_stale = (
+            gen_token != getattr(self, "_ebook_reflow_gen", gen_token)
+            or getattr(self, "_active_session", None) is not sess
+            or not getattr(sess, "is_ebook", False)
+        )
+        if is_stale or err or new_doc is None:
+            if new_doc is not None and not getattr(new_doc, "is_closed", False):
+                try:
+                    new_doc.close()
+                except Exception:
+                    pass
+            if eb_bar is not None and gen_token == getattr(self, "_ebook_reflow_gen", gen_token):
+                eb_bar.set_busy(False)
+            if err and not is_stale:
+                show_error_dialog(self, _("ebook_open_error", err))
+            if on_complete and callable(on_complete):
+                on_complete(False, err)
+            return GLib.SOURCE_REMOVE
+
+        old_doc = sess.doc
+        sess.doc = new_doc
+        sess.ebook_info = new_meta
+        sess.toc_entries = pdf_handler.extract_toc_entries(new_doc)
+        sess.toc_modified = False
+        sess.page_cache.clear()
+        sess.page_objects_cache.clear()
+        sess.clear_doc_caches()
+        if isinstance(sess.thumbnail_lru, dict):
+            sess.thumbnail_lru.clear()
+
+        new_count = len(new_doc)
+        target_page = max(0, min(new_count - 1, int(round(ratio * max(0, new_count - 1)))))
+        sess.current_page_index = target_page
+
+        if old_doc is not None:
+            try:
+                pdf_handler.release_page_snapshots(old_doc)
+                pdf_handler.close_pdf_document(old_doc)
+            except Exception:
+                try:
+                    old_doc.close()
+                except Exception:
+                    pass
+
+        self._invalidate_continuous_layout(update_canvas=False)
+        self._load_page(target_page, reload_objects=True)
+        self._load_thumbnails(sess)
+        if hasattr(self, "refresh_left_sidebar_panels"):
+            self.refresh_left_sidebar_panels(sess)
+        self._sync_ebook_reader_bar(sess)
+        if eb_bar is not None:
+            eb_bar.set_busy(False)
+        self._record_ebook_reading_position(sess)
+        if on_complete and callable(on_complete):
+            on_complete(True, None)
+        return GLib.SOURCE_REMOVE
+
+    def on_convert_ebook_to_pdf(self, action=None, param=None):
+        """Prompt destination to save an opened e-book as a permanent editable PDF file."""
+        sess = getattr(self, "_active_session", None)
+        if not self.doc or sess is None:
+            return
+        src_path = getattr(sess, "original_file_path", None) or getattr(sess, "pdf_path", None)
+        base_stem = Path(src_path).stem if src_path else "ebook"
+
+        filter_pdf = Gtk.FileFilter(name=_("filter_pdf"))
+        filter_pdf.add_pattern("*.pdf")
+        filter_pdf.add_mime_type("application/pdf")
+
+        def _on_save_pdf(file, _selected_filter=None):
+            if not file:
+                return
+            out_path = file.get_path()
+            if not out_path:
+                return
+            if not out_path.lower().endswith(".pdf"):
+                out_path = f"{out_path}.pdf"
+            ok, err = pdf_handler.save_document(self.doc, out_path, incremental=False)
+            if ok:
+                sess.is_ebook = False
+                sess.ebook_info = None
+                sess.pdf_path = out_path
+                sess.original_file_path = out_path
+                sess.is_modified = False
+                if hasattr(self.doc, "_is_ebook"):
+                    self.doc._is_ebook = False
+                if hasattr(self.doc, "_ebook_info"):
+                    self.doc._ebook_info = None
+                self.doc._file_path = os.path.abspath(out_path)
+                self._sync_ebook_reader_bar(sess)
+                self._update_tab_title(sess)
+                self._sync_window_title_and_subtitle()
+                self._update_ui_state()
+                self.status_label.set_text(_("ebook_converted_status", os.path.basename(out_path)))
+            else:
+                show_error_dialog(self, err or _("doc_load_failed"))
+
+        show_save_file_dialog(
+            self,
+            _("ebook_convert_pdf_title"),
+            initial_name=f"{base_stem}.pdf",
+            filters=[filter_pdf],
+            default_filter=filter_pdf,
+            callback=_on_save_pdf,
         )
 
     def on_save_clicked(self, button):
         """Save active document to current path or prompt Save As if untitled."""
         if not self.doc or (getattr(self, 'is_saving', False) is True):
+            return
+        if getattr(self._active_session, 'is_ebook', False):
+            self.on_convert_ebook_to_pdf()
             return
 
         redacts = getattr(self._active_session, 'redaction_marks', {}) if self._active_session else {}
