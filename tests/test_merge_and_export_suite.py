@@ -1316,6 +1316,41 @@ class TestExportLocalization(unittest.TestCase):
         "export_format_odt",
         "export_format_odp",
         "export_format_txt",
+        "export_format_rtf",
+        "export_format_html",
+        "export_format_md",
+        "export_format_epub",
+        "export_format_svg",
+        "export_format_typst",
+        "export_format_latex",
+        "export_format_json",
+        "export_format_csv",
+        "export_format_xlsx",
+        "filter_rtf",
+        "filter_html",
+        "filter_md",
+        "filter_epub",
+        "filter_svg",
+        "filter_typst",
+        "filter_latex",
+        "filter_json",
+        "filter_csv",
+        "filter_xlsx",
+        "export_cat_office",
+        "export_cat_web",
+        "export_cat_typesetting",
+        "export_cat_tabular",
+        "export_options_title",
+        "export_page_range_title",
+        "export_page_range_subtitle",
+        "export_page_range_placeholder",
+        "export_page_range_invalid",
+        "export_extract_images_title",
+        "export_extract_images_subtitle",
+        "export_tables_only_title",
+        "export_tables_only_subtitle",
+        "export_cancel_btn",
+        "status_export_cancelled",
         "export_in_progress",
     ]
 
@@ -1390,6 +1425,67 @@ class TestExportDialog(unittest.TestCase):
         self.assertEqual(result.get("format"), "ODP")
         self.assertEqual(result.get("mode"), "canvas")
 
+    def test_all_fifteen_formats_and_specs_registered(self):
+        from word_sys_pdf_editor.export_dialog import FORMAT_SPECS, get_format_spec
+
+        expected_keys = [
+            "DOCX", "PPTX", "ODT", "ODP", "RTF", "TXT",
+            "HTML", "MD", "EPUB", "SVG",
+            "TYPST", "LATEX", "JSON",
+            "CSV", "XLSX",
+        ]
+        self.assertEqual([k for k, _ in FORMAT_ITEMS], expected_keys)
+        self.assertEqual(set(FORMAT_SPECS.keys()), set(expected_keys))
+        self.assertEqual(get_format_spec("TYPST")["extension"], "typ")
+        self.assertEqual(get_format_spec("LATEX")["extension"], "tex")
+        self.assertEqual(get_format_spec("markdown")["anyconvert_format"], "md")
+
+    def test_format_specific_options_visibility_and_layout_sensitivity(self):
+        dialog = ExportDialog(None, initial_format="DOCX", page_count=5)
+        self.assertTrue(dialog.layout_group.get_sensitive())
+        self.assertFalse(dialog.extract_images_row.get_visible())
+        self.assertFalse(dialog.tables_only_row.get_visible())
+
+        layout_enabled = {"DOCX", "PPTX", "ODT", "ODP", "HTML", "SVG", "JSON"}
+        image_formats = {"MD", "TYPST", "LATEX"}
+        table_formats = {"CSV", "XLSX"}
+
+        for idx, (fmt_key, _lk) in enumerate(FORMAT_ITEMS):
+            dialog.format_row.set_selected(idx)
+            self.assertEqual(dialog.get_selected_format(), fmt_key)
+            self.assertEqual(dialog.layout_group.get_sensitive(), fmt_key in layout_enabled, fmt_key)
+            self.assertEqual(dialog.extract_images_row.get_visible(), fmt_key in image_formats, fmt_key)
+            self.assertEqual(dialog.tables_only_row.get_visible(), fmt_key in table_formats, fmt_key)
+
+    def test_page_range_validation_and_three_arg_callback(self):
+        captured = {}
+
+        def on_confirm(fmt, mode, options):
+            captured["format"] = fmt
+            captured["mode"] = mode
+            captured["options"] = options
+
+        dialog = ExportDialog(None, initial_format="MD", page_count=5, on_confirm_callback=on_confirm)
+        self.assertTrue(dialog.export_btn.get_sensitive())
+
+        for bad_range in ("abc", "5-2", "99", "1-10"):
+            dialog.page_range_entry.set_text(bad_range)
+            self.assertFalse(dialog.export_btn.get_sensitive(), f"Expected invalid range {bad_range!r}")
+            self.assertTrue(dialog.page_range_error_label.get_visible())
+
+        dialog.page_range_entry.set_text("1-2, 4")
+        self.assertTrue(dialog.export_btn.get_sensitive())
+        self.assertFalse(dialog.page_range_error_label.get_visible())
+        dialog.extract_images_switch.set_active(True)
+        dialog._on_export_clicked(dialog.export_btn)
+
+        self.assertEqual(captured.get("format"), "MD")
+        self.assertEqual(captured.get("mode"), "flow")
+        self.assertEqual(
+            captured.get("options"),
+            {"page_range": "1-2, 4", "extract_images": True, "export_tables_only": False},
+        )
+
 
 @unittest.skipIf(Gdk.Display.get_default() is None, "Screen display not available (headless build environment)")
 class TestWindowExportActions(unittest.TestCase):
@@ -1403,15 +1499,32 @@ class TestWindowExportActions(unittest.TestCase):
     def test_export_actions_registered(self):
         expected_actions = [
             "export_as",
-            "export_docx",
-            "export_pptx",
-            "export_odt",
-            "export_odp",
-            "export_txt",
+            "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
+            "export_html", "export_md", "export_epub", "export_svg",
+            "export_typst", "export_latex", "export_json",
+            "export_csv", "export_xlsx",
         ]
         for act in expected_actions:
             action_obj = self.win.lookup_action(act)
             self.assertIsNotNone(action_obj, f"Action {act} not registered on window")
+
+    def test_command_palette_includes_export_action(self):
+        from word_sys_pdf_editor.command_palette import build_window_palette_items
+
+        doc = fitz.open()
+        doc.new_page(width=300, height=300)
+        orig_doc = self.win.doc
+        self.win.doc = doc
+        try:
+            items = build_window_palette_items(self.win)
+            export_item = next((i for i in items if i.item_id == "action:export_as"), None)
+            self.assertIsNotNone(export_item)
+            self.assertIn("epub", export_item.keywords)
+            self.assertIn("typst", export_item.keywords)
+            self.assertIn("xlsx", export_item.keywords)
+        finally:
+            self.win.doc = orig_doc
+            doc.close()
 
     def test_actions_disabled_without_document(self):
         self.win.doc = None
@@ -1419,11 +1532,10 @@ class TestWindowExportActions(unittest.TestCase):
 
         expected_actions = [
             "export_as",
-            "export_docx",
-            "export_pptx",
-            "export_odt",
-            "export_odp",
-            "export_txt",
+            "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
+            "export_html", "export_md", "export_epub", "export_svg",
+            "export_typst", "export_latex", "export_json",
+            "export_csv", "export_xlsx",
             "protect_document",
             "digitally_sign_document",
             "inspect_digital_signatures",
@@ -1454,11 +1566,10 @@ class TestWindowExportActions(unittest.TestCase):
 
         expected_actions = [
             "export_as",
-            "export_docx",
-            "export_pptx",
-            "export_odt",
-            "export_odp",
-            "export_txt",
+            "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
+            "export_html", "export_md", "export_epub", "export_svg",
+            "export_typst", "export_latex", "export_json",
+            "export_csv", "export_xlsx",
             "protect_document",
             "digitally_sign_document",
             "inspect_digital_signatures",
@@ -1629,6 +1740,72 @@ class TestAsynchronousExportExecution(unittest.TestCase):
 
         self.assertFalse(result.get("success"))
         self.assertEqual(result.get("error"), i18n._("err_unknown_export_format"))
+
+    def test_async_export_extended_formats_and_cancel_helper(self):
+        rich_pdf = os.path.join(self.temp_dir.name, "rich_async.pdf")
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=320)
+        page.insert_text((40, 40), "Extended Format Heading", fontsize=14)
+        for y in (90, 120, 150):
+            page.draw_line((40, y), (240, y))
+        for x in (40, 140, 240):
+            page.draw_line((x, 90), (x, 150))
+        page.insert_text((50, 110), "Item", fontsize=10)
+        page.insert_text((150, 110), "Qty", fontsize=10)
+        page.insert_text((50, 140), "Apples", fontsize=10)
+        page.insert_text((150, 140), "42", fontsize=10)
+        doc.save(rich_pdf)
+        doc.close()
+
+        rich_doc = fitz.open(rich_pdf)
+        orig_doc, orig_path = self.win.doc, self.win.current_file_path
+        self.win.doc = rich_doc
+        self.win.current_file_path = rich_pdf
+        try:
+            for fmt, expected_ext, mode in (
+                ("RTF", "rtf", "flow"),
+                ("HTML", "html", "canvas"),
+                ("MD", "md", "flow"),
+                ("EPUB", "epub", "flow"),
+                ("SVG", "svg", "canvas"),
+                ("TYPST", "typ", "flow"),
+                ("LATEX", "tex", "flow"),
+                ("JSON", "json", "flow"),
+                ("CSV", "csv", "flow"),
+                ("XLSX", "xlsx", "flow"),
+            ):
+                base_out = os.path.join(self.temp_dir.name, f"async_{fmt.lower()}")
+                done_ev = threading.Event()
+                res = {}
+
+                def _done(ok, err, _res=res, _ev=done_ev):
+                    _res["ok"] = ok
+                    _res["err"] = err
+                    _ev.set()
+
+                self.win._execute_export(fmt, base_out, mode=mode, on_finish=_done)
+                self.assertIn(fmt, self.win.status_label.get_text())
+                start = time.time()
+                while not done_ev.is_set():
+                    if time.time() - start > 15.0:
+                        self.fail(f"Async export {fmt} timed out")
+                    run_main_loop(iterations=5, delay=0.02)
+                self.assertTrue(res.get("ok"), f"Async export {fmt} failed: {res.get('err')}")
+                self.assertTrue(os.path.exists(f"{base_out}.{expected_ext}"))
+                self.assertGreater(os.path.getsize(f"{base_out}.{expected_ext}"), 0)
+                self.assertFalse(self.win.export_progress_box.get_visible())
+
+            # Verify cancel helper triggers clean cancellation status without error dialog
+            cancel_ev = threading.Event()
+            self.win._export_cancel_event = cancel_ev
+            self.win.cancel_active_export()
+            self.assertTrue(cancel_ev.is_set())
+            self.win._on_export_finished(False, "Export cancelled.", "HTML", "/tmp/x.html", None, cancel_ev)
+            self.assertEqual(self.win.status_label.get_text(), i18n._("status_export_cancelled"))
+        finally:
+            self.win.doc = orig_doc
+            self.win.current_file_path = orig_path
+            rich_doc.close()
 
 
 if __name__ == "__main__":
@@ -1967,6 +2144,136 @@ class TestAnyConvertIntegration(unittest.TestCase):
         )
         self.assertFalse(s)
         self.assertIsNotNone(err)
+
+    def test_14_parse_export_page_range_edge_cases(self):
+        """Test 1-based page range parsing, deduplication, and invalid bounds."""
+        self.assertEqual(pdf_handler.parse_export_page_range(None, 5), (None, None))
+        self.assertEqual(pdf_handler.parse_export_page_range("", 5), (None, None))
+        self.assertEqual(pdf_handler.parse_export_page_range("   ", 5), (None, None))
+        self.assertEqual(pdf_handler.parse_export_page_range("all", 5), (None, None))
+        self.assertEqual(pdf_handler.parse_export_page_range("1-3, 5, 2", 5), ([0, 1, 2, 4], None))
+        for bad in ("0", "6", "4-2", "1-", "-3", "1,,2", "abc"):
+            indices, err = pdf_handler.parse_export_page_range(bad, 5)
+            self.assertIsNone(indices, bad)
+            self.assertIsNotNone(err, bad)
+
+    def test_15_all_fifteen_formats_page_range_images_tables_and_cancel(self):
+        """End-to-end verification across all 15 anyconvert formats, options, and cooperative cancel."""
+        import threading
+        from PIL import Image
+        import io
+
+        img_buf = io.BytesIO()
+        Image.new("RGB", (32, 32), color=(200, 60, 40)).save(img_buf, format="PNG")
+        img_bytes = img_buf.getvalue()
+
+        rich_doc = fitz.open()
+        for pno in range(2):
+            p = rich_doc.new_page(width=420, height=340)
+            p.insert_text((40, 45), f"RichPage{pno + 1} Title", fontsize=14)
+            p.insert_text((40, 75), f"Paragraph body on page {pno + 1}.", fontsize=10)
+            p.insert_image(fitz.Rect(280, 30, 340, 90), stream=img_bytes)
+            for y in (110, 140, 170):
+                p.draw_line((40, y), (240, y))
+            for x in (40, 140, 240):
+                p.draw_line((x, 110), (x, 170))
+            p.insert_text((50, 130), "HeaderA", fontsize=10)
+            p.insert_text((150, 130), "HeaderB", fontsize=10)
+            p.insert_text((50, 160), f"Row{pno + 1}A", fontsize=10)
+            p.insert_text((150, 160), f"Row{pno + 1}B", fontsize=10)
+
+        try:
+            # 1. All 15 canonical formats succeed with proper canonical extensions
+            for fmt, ext in pdf_handler.ANYCONVERT_FORMAT_EXTENSIONS.items():
+                out_base = self.temp_path / f"all15_{fmt}"
+                ok, err = pdf_handler.export_document(
+                    doc=rich_doc,
+                    output_path=str(out_base),
+                    target_format=fmt,
+                    mode="flow",
+                )
+                expected_path = self.temp_path / f"all15_{fmt}.{ext}"
+                self.assertTrue(ok, f"Format {fmt} failed: {err}")
+                self.assertTrue(expected_path.is_file(), f"Missing output {expected_path}")
+                self.assertGreater(expected_path.stat().st_size, 0)
+
+            # 2. Subset page_range='1' excludes page 2 content
+            out_p1 = self.temp_path / "subset_p1.txt"
+            ok, err = pdf_handler.export_document(
+                doc=rich_doc,
+                output_path=str(out_p1),
+                target_format="txt",
+                page_range="1",
+            )
+            self.assertTrue(ok, err)
+            p1_text = out_p1.read_text(encoding="utf-8")
+            self.assertIn("RichPage1", p1_text)
+            self.assertNotIn("RichPage2", p1_text)
+
+            # 3. Image extraction for Markdown, Typst, and LaTeX creates sidecar images
+            for fmt, ext in (("md", "md"), ("typst", "typ"), ("latex", "tex")):
+                subdir = self.temp_path / f"img_ext_{fmt}"
+                subdir.mkdir()
+                out_file = subdir / f"doc.{ext}"
+                ok, err = pdf_handler.export_document(
+                    doc=rich_doc,
+                    output_path=str(out_file),
+                    target_format=fmt,
+                    mode="flow",
+                    extract_images=True,
+                )
+                self.assertTrue(ok, f"extract_images failed for {fmt}: {err}")
+                img_dir = subdir / "images"
+                self.assertTrue(img_dir.is_dir(), f"Missing images/ directory for {fmt}")
+                self.assertGreater(len(list(img_dir.iterdir())), 0, f"No extracted images for {fmt}")
+
+            # 4. Table-free PDF fails cleanly for csv and export_tables_only=True
+            plain_doc = fitz.open()
+            plain_page = plain_doc.new_page(width=300, height=200)
+            plain_page.insert_text((30, 50), "No tables here.", fontsize=12)
+            try:
+                ok_csv, err_csv = pdf_handler.export_document(
+                    doc=plain_doc,
+                    output_path=str(self.temp_path / "notable.csv"),
+                    target_format="csv",
+                )
+                self.assertFalse(ok_csv)
+                self.assertIn("table", (err_csv or "").lower())
+
+                ok_xlsx, err_xlsx = pdf_handler.export_document(
+                    doc=plain_doc,
+                    output_path=str(self.temp_path / "notable.xlsx"),
+                    target_format="xlsx",
+                    export_tables_only=True,
+                )
+                self.assertFalse(ok_xlsx)
+                self.assertIn("table", (err_xlsx or "").lower())
+            finally:
+                plain_doc.close()
+
+            # 5. Pre-set cancel_event stops export cleanly with progress callbacks intact
+            cancelled_ev = threading.Event()
+            cancelled_ev.set()
+            ok_cancel, err_cancel = pdf_handler.export_document(
+                doc=rich_doc,
+                output_path=str(self.temp_path / "cancelled.html"),
+                target_format="html",
+                cancel_event=cancelled_ev,
+            )
+            self.assertFalse(ok_cancel)
+            self.assertEqual(err_cancel, "Export cancelled.")
+
+            progress_steps = []
+            ok_prog, err_prog = pdf_handler.export_document(
+                doc=rich_doc,
+                output_path=str(self.temp_path / "progress.json"),
+                target_format="json",
+                progress_callback=lambda frac, stage: progress_steps.append((frac, stage)),
+            )
+            self.assertTrue(ok_prog, err_prog)
+            self.assertEqual(progress_steps[-1][0], 1.0)
+        finally:
+            rich_doc.close()
 
 
 if __name__ == "__main__":

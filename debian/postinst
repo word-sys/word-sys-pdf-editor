@@ -28,7 +28,7 @@ from gi.repository import Gtk, Adw
 PY
 
         echo "word-sys-pdf-editor: Installing PyMuPDF, numpy, anyconvert, OCR, and security dependencies..."
-        "$python" -Im pip install --quiet --prefer-binary "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" "Pillow>=9.0.0" certifi
+        "$python" -Im pip install --quiet --prefer-binary "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" "Pillow>=9.0.0" certifi
         "$python" -Im pip check
 
         echo "word-sys-pdf-editor: Setup complete."

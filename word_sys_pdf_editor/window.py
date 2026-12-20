@@ -3185,6 +3185,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.save_spinner = Gtk.Spinner()
         self.save_spinner.set_visible(False)
         status_bar_box.append(self.save_spinner)
+        self._export_cancel_event = None
+        self.export_progress_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.export_progress_box.set_valign(Gtk.Align.CENTER)
+        self.export_progress_box.set_visible(False)
+        self.export_progress_bar = Gtk.ProgressBar()
+        self.export_progress_bar.set_size_request(120, -1)
+        self.export_progress_bar.set_valign(Gtk.Align.CENTER)
+        self.export_progress_box.append(self.export_progress_bar)
+        self.export_cancel_btn = Gtk.Button(label=_("export_cancel_btn"))
+        self.export_cancel_btn.add_css_class("flat")
+        self.export_cancel_btn.set_valign(Gtk.Align.CENTER)
+        self.export_cancel_btn.connect("clicked", self.cancel_active_export)
+        self.export_progress_box.append(self.export_cancel_btn)
+        status_bar_box.append(self.export_progress_box)
         self.main_box.append(status_bar_box)
 
     def _create_sidebar(self):
@@ -5400,7 +5414,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_export_as.connect('activate', self.on_export_as)
         self.add_action(action_export_as)
 
-        for fmt in ("docx", "pptx", "odt", "odp", "txt"):
+        for fmt in (
+            "docx", "pptx", "odt", "odp", "rtf", "txt",
+            "html", "md", "epub", "svg",
+            "typst", "latex", "json",
+            "csv", "xlsx",
+        ):
             act = Gio.SimpleAction.new(f"export_{fmt}", None)
             act.connect("activate", getattr(self, f"on_export_{fmt}"))
             self.add_action(act)
@@ -5712,7 +5731,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("save").set_enabled(has_doc and self.document_modified)
         if self.lookup_action("save_as"):
             self.lookup_action("save_as").set_enabled(has_doc)
-        for act_name in ("export_as", "export_docx", "export_pptx", "export_odt", "export_odp", "export_txt"):
+        for act_name in (
+            "export_as",
+            "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
+            "export_html", "export_md", "export_epub", "export_svg",
+            "export_typst", "export_latex", "export_json",
+            "export_csv", "export_xlsx",
+        ):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(has_doc)
@@ -6379,7 +6404,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("save").set_enabled(False)
         if self.lookup_action("save_as"):
             self.lookup_action("save_as").set_enabled(False)
-        for act_name in ("export_as", "export_docx", "export_pptx", "export_odt", "export_odp", "export_txt"):
+        for act_name in (
+            "export_as",
+            "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
+            "export_html", "export_md", "export_epub", "export_svg",
+            "export_typst", "export_latex", "export_json",
+            "export_csv", "export_xlsx",
+        ):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(False)
@@ -16644,6 +16675,52 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Direct export to TXT: prompt destination directly."""
         self._prompt_export_destination("TXT", mode="canvas")
 
+    def on_export_rtf(self, action=None, param=None):
+        """Direct export to RTF: prompt destination directly."""
+        self._prompt_export_destination("RTF", mode="flow")
+
+    def on_export_html(self, action=None, param=None):
+        """Direct export to HTML5: prompt destination directly."""
+        self._prompt_export_destination("HTML", mode="canvas")
+
+    def on_export_md(self, action=None, param=None):
+        """Direct export to Markdown (GFM): prompt destination directly."""
+        self._prompt_export_destination("MD", mode="flow")
+
+    def on_export_epub(self, action=None, param=None):
+        """Direct export to EPUB 3: prompt destination directly."""
+        self._prompt_export_destination("EPUB", mode="flow")
+
+    def on_export_svg(self, action=None, param=None):
+        """Direct export to SVG: prompt destination directly."""
+        self._prompt_export_destination("SVG", mode="canvas")
+
+    def on_export_typst(self, action=None, param=None):
+        """Direct export to Typst (.typ): prompt destination directly."""
+        self._prompt_export_destination("TYPST", mode="flow")
+
+    def on_export_latex(self, action=None, param=None):
+        """Direct export to LaTeX (.tex): prompt destination directly."""
+        self._prompt_export_destination("LATEX", mode="flow")
+
+    def on_export_json(self, action=None, param=None):
+        """Direct export to structured JSON AST: prompt destination directly."""
+        self._prompt_export_destination("JSON", mode="flow")
+
+    def on_export_csv(self, action=None, param=None):
+        """Direct export to CSV: prompt destination directly."""
+        self._prompt_export_destination("CSV", mode="flow")
+
+    def on_export_xlsx(self, action=None, param=None):
+        """Direct export to Excel XLSX: prompt destination directly."""
+        self._prompt_export_destination("XLSX", mode="flow")
+
+    def cancel_active_export(self, _button=None):
+        """Request cooperative cancellation of an active background export."""
+        ev = getattr(self, "_export_cancel_event", None)
+        if ev is not None:
+            ev.set()
+
     def show_export_dialog(self, initial_format="DOCX"):
         """Show modern Libadwaita ExportDialog for document export settings."""
         if not self.doc:
@@ -16653,41 +16730,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             parent_window=self,
             initial_format=initial_format,
             initial_mode="canvas",
-            on_confirm_callback=self._on_export_dialog_confirmed
+            on_confirm_callback=self._on_export_dialog_confirmed,
+            page_count=pdf_handler.get_page_count(self.doc),
         )
         dialog.present()
 
-    def _on_export_dialog_confirmed(self, format_name, mode):
-        """Handle confirmed format and mode selection from ExportDialog."""
-        self._prompt_export_destination(format_name, mode=mode)
+    def _on_export_dialog_confirmed(self, format_name, mode, export_options=None):
+        """Handle confirmed format, mode, and optional export settings from ExportDialog."""
+        self._prompt_export_destination(format_name, mode=mode, export_options=export_options)
 
-    def _prompt_export_destination(self, format_name, mode="canvas"):
+    def _prompt_export_destination(self, format_name, mode="canvas", export_options=None):
         """Prompt file save dialog for chosen format and mode, then execute export."""
         if not self.doc:
             return
+        from .export_dialog import FORMAT_ITEMS, FORMAT_SPECS, get_format_spec
 
         base_name = Path(self.current_file_path).stem if self.current_file_path else "document"
         fmt_upper = str(format_name).upper().strip()
-        fmt_lower = fmt_upper.lower()
-
-        export_filters = {
-            "DOCX": (_("filter_word"), "*.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-            "PPTX": (_("filter_pptx"), "*.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
-            "ODT": (_("filter_odt"), "*.odt", "application/vnd.oasis.opendocument.text"),
-            "ODP": (_("filter_odp"), "*.odp", "application/vnd.oasis.opendocument.presentation"),
-            "TXT": (_("filter_txt"), "*.txt", "text/plain"),
-        }
+        spec = get_format_spec(fmt_upper)
+        ext = spec["extension"] if spec else fmt_upper.lower()
 
         filter_list = []
         default_ff = None
-        for name, (pattern_name, pattern, mime) in export_filters.items():
+        for fmt_key, _label_key in FORMAT_ITEMS:
+            item_spec = FORMAT_SPECS[fmt_key]
+            item_ext = item_spec["extension"]
             ff = Gtk.FileFilter()
-            ff.set_name(f"{name} - {pattern_name}")
-            ff.add_pattern(pattern)
+            ff.set_name(f"{fmt_key} - {_(item_spec['filter_key'])}")
+            ff.add_pattern(f"*.{item_ext}")
+            mime = item_spec.get("mime_type")
             if mime:
                 ff.add_mime_type(mime)
             filter_list.append(ff)
-            if name == fmt_upper:
+            if fmt_key == fmt_upper or (spec and item_spec is spec):
                 default_ff = ff
 
         def on_export_finish(file, selected_filter=None):
@@ -16696,19 +16771,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             path = file.get_path()
             if not path:
                 return
-            self._execute_export(fmt_upper, path, mode=mode)
+            self._execute_export(fmt_upper, path, mode=mode, export_options=export_options)
 
         show_save_file_dialog(
             self,
             _("export_as_title"),
-            initial_name=f"{base_name}.{fmt_lower}",
+            initial_name=f"{base_name}.{ext}",
             filters=filter_list,
             default_filter=default_ff,
             callback=on_export_finish
         )
 
-    def _execute_export(self, format_name, output_path, mode="canvas", on_finish=None):
-        """Execute export asynchronously in a background worker thread."""
+    def _execute_export(self, format_name, output_path, mode="canvas", on_finish=None, export_options=None):
+        """Execute export asynchronously in a background worker thread with progress and cancel support."""
         if not self.doc:
             if on_finish and callable(on_finish):
                 on_finish(False, _("err_no_doc_msg"))
@@ -16716,11 +16791,27 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         fmt_upper = str(format_name).upper().strip()
         fmt_lower = fmt_upper.lower()
+        norm_fmt = pdf_handler.normalize_export_format(fmt_lower)
+        opts = dict(export_options) if isinstance(export_options, dict) else {}
 
-        if not output_path.lower().endswith(f".{fmt_lower}"):
-            output_path = f"{output_path}.{fmt_lower}"
+        if norm_fmt is not None:
+            ext = pdf_handler.ANYCONVERT_FORMAT_EXTENSIONS[norm_fmt]
+        else:
+            ext = fmt_lower
+
+        if not output_path.lower().endswith(f".{ext}"):
+            output_path = f"{output_path}.{ext}"
 
         self.status_label.set_text(_("status_exporting", fmt_upper))
+
+        cancel_ev = threading.Event()
+        self._export_cancel_event = cancel_ev
+        progress_box = getattr(self, "export_progress_box", None)
+        progress_bar = getattr(self, "export_progress_bar", None)
+        if progress_bar is not None:
+            progress_bar.set_fraction(0.05)
+        if progress_box is not None:
+            progress_box.set_visible(True)
 
         try:
             pdf_bytes = self.doc.tobytes(garbage=4, clean=True, deflate=True)
@@ -16732,34 +16823,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         doc_payload = pdf_bytes if pdf_bytes is not None else self.doc
         src_path = self.current_file_path
+        page_range = opts.get("page_range")
+        extract_images = bool(opts.get("extract_images", False))
+        export_tables_only = bool(opts.get("export_tables_only", False))
+
+        def _on_progress(fraction, _stage):
+            def _update_bar():
+                if getattr(self, "_export_cancel_event", None) is cancel_ev and progress_bar is not None:
+                    progress_bar.set_fraction(max(0.0, min(1.0, float(fraction))))
+                return False
+            GLib.idle_add(_update_bar)
 
         def worker():
             success = False
             error_msg = _("err_unknown_export_format")
             try:
-                if fmt_lower == "docx":
-                    success, error_msg = pdf_handler.export_pdf_as_docx(
-                        doc_payload, src_path, output_path, mode=mode
-                    )
-                elif fmt_lower == "odt":
-                    success, error_msg = pdf_handler.export_pdf_as_odt(
-                        doc_payload, src_path, output_path, mode=mode
-                    )
-                elif fmt_lower == "pptx":
-                    success, error_msg = pdf_handler.export_pdf_as_pptx(
-                        doc_payload, src_path, output_path, mode=mode
-                    )
-                elif fmt_lower == "odp":
-                    success, error_msg = pdf_handler.export_pdf_as_odp(
-                        doc_payload, src_path, output_path, mode=mode
-                    )
-                elif fmt_lower == "txt":
-                    success, error_msg = pdf_handler.export_pdf_as_text(
-                        doc_payload, output_path, mode=mode
-                    )
-                elif fmt_lower == "pdf":
+                if fmt_lower == "pdf":
                     success, error_msg = pdf_handler.save_document(
                         self.doc, output_path, incremental=False
+                    )
+                elif norm_fmt is not None:
+                    success, error_msg = pdf_handler.export_document(
+                        doc=doc_payload,
+                        source_pdf_path=src_path,
+                        output_path=output_path,
+                        target_format=norm_fmt,
+                        mode=mode,
+                        page_range=page_range,
+                        extract_images=extract_images,
+                        export_tables_only=export_tables_only,
+                        cancel_event=cancel_ev,
+                        progress_callback=_on_progress,
                     )
                 else:
                     success, error_msg = False, _("err_unknown_export_format")
@@ -16767,18 +16861,47 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 success = False
                 error_msg = str(e)
 
-            GLib.idle_add(self._on_export_finished, success, error_msg, fmt_upper, output_path, on_finish)
+            GLib.idle_add(
+                self._on_export_finished,
+                success,
+                error_msg,
+                fmt_upper,
+                output_path,
+                on_finish,
+                cancel_ev,
+            )
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
 
-    def _on_export_finished(self, success, error_msg, format_name, output_path, on_finish=None):
-        """Handle export completion on the main GTK thread."""
+    def _on_export_finished(
+        self,
+        success,
+        error_msg,
+        format_name,
+        output_path,
+        on_finish=None,
+        cancel_event=None,
+    ):
+        """Handle export completion or cancellation on the main GTK thread."""
+        active_ev = getattr(self, "_export_cancel_event", None)
+        if cancel_event is None or active_ev is cancel_event:
+            self._export_cancel_event = None
+            progress_box = getattr(self, "export_progress_box", None)
+            if progress_box is not None:
+                progress_box.set_visible(False)
+
+        was_cancelled = (not success) and (
+            error_msg == "Export cancelled."
+            or (cancel_event is not None and cancel_event.is_set())
+        )
         try:
             if success:
                 self.status_label.set_text(_("status_exported", format_name, os.path.basename(output_path)))
                 if format_name.lower() == "pdf":
                     self._update_ui_state()
+            elif was_cancelled:
+                self.status_label.set_text(_("status_export_cancelled"))
             else:
                 self.status_label.set_text(_("status_export_failed"))
                 show_error_dialog(self, _("err_export_failed_msg", error_msg or _("status_export_failed")))
@@ -21941,13 +22064,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if visible_items.get("export_submenu", True):
                 export_menu = Gio.Menu()
                 export_menu.append(_("menu_export_as"), "win.export_as")
-                export_formats_section = Gio.Menu()
-                export_formats_section.append(_("export_format_docx"), "win.export_docx")
-                export_formats_section.append(_("export_format_pptx"), "win.export_pptx")
-                export_formats_section.append(_("export_format_odt"), "win.export_odt")
-                export_formats_section.append(_("export_format_odp"), "win.export_odp")
-                export_formats_section.append(_("export_format_txt"), "win.export_txt")
-                export_menu.append_section(None, export_formats_section)
+                export_office_section = Gio.Menu()
+                export_office_section.append(_("export_format_docx"), "win.export_docx")
+                export_office_section.append(_("export_format_pptx"), "win.export_pptx")
+                export_office_section.append(_("export_format_odt"), "win.export_odt")
+                export_office_section.append(_("export_format_odp"), "win.export_odp")
+                export_office_section.append(_("export_format_txt"), "win.export_txt")
+                export_menu.append_section(None, export_office_section)
+                export_web_data_section = Gio.Menu()
+                export_web_data_section.append(_("export_format_html"), "win.export_html")
+                export_web_data_section.append(_("export_format_md"), "win.export_md")
+                export_web_data_section.append(_("export_format_epub"), "win.export_epub")
+                export_web_data_section.append(_("export_format_csv"), "win.export_csv")
+                export_web_data_section.append(_("export_format_xlsx"), "win.export_xlsx")
+                export_menu.append_section(None, export_web_data_section)
                 menu.append_submenu(_("menu_export"), export_menu)
                 visible_keys.append("export_submenu")
 

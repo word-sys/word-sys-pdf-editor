@@ -80,8 +80,8 @@
             "sources": [
                 {
                     "type": "file",
-                    "url": "https://files.pythonhosted.org/packages/e9/66/3f4144738c336e165a8c8c1c9a06aa53ab66f1ad358697eb63ac12e18ef6/anyconvert-0.1.13-py3-none-any.whl",
-                    "sha256": "52f0cd970122d43e759cf34b2fe8ed9039f7b59266f076e0acb1fff3a1921e22"
+                    "url": "https://files.pythonhosted.org/packages/d7/ef/4dba3407a7183c823fd89d3751564063b7593fe1dcbe961af938db9a0970/anyconvert-0.1.16-py3-none-any.whl",
+                    "sha256": "79fb0096acd254be1e3ee306aef82746cf657f73531aa5186b8bff45289ea8a4"
                 }
             ]
         },

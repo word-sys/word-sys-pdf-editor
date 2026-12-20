@@ -4511,6 +4511,107 @@ def save_document(doc, save_path, incremental=False):
         
         return False, _("err_pdf_save", e)
     
+ANYCONVERT_FORMAT_EXTENSIONS: Dict[str, str] = {
+    "docx": "docx",
+    "pptx": "pptx",
+    "odt": "odt",
+    "odp": "odp",
+    "rtf": "rtf",
+    "txt": "txt",
+    "html": "html",
+    "md": "md",
+    "epub": "epub",
+    "svg": "svg",
+    "typst": "typ",
+    "latex": "tex",
+    "json": "json",
+    "csv": "csv",
+    "xlsx": "xlsx",
+}
+
+ANYCONVERT_FORMAT_ALIASES: Dict[str, str] = {
+    "markdown": "md",
+    "typ": "typst",
+    "tex": "latex",
+    "htm": "html",
+}
+
+SUPPORTED_ANYCONVERT_FORMATS = tuple(ANYCONVERT_FORMAT_EXTENSIONS.keys())
+IMAGE_EXTRACT_FORMATS = frozenset({"md", "typst", "latex"})
+
+
+def normalize_export_format(target_format: str) -> Optional[str]:
+    """Normalize a user-supplied export format name or alias to its canonical anyconvert key."""
+    if not target_format:
+        return None
+    raw = str(target_format).lower().strip().lstrip(".")
+    canonical = ANYCONVERT_FORMAT_ALIASES.get(raw, raw)
+    if canonical in ANYCONVERT_FORMAT_EXTENSIONS:
+        return canonical
+    return None
+
+
+def parse_export_page_range(
+    range_str: Optional[str],
+    total_pages: int,
+) -> Tuple[Optional[List[int]], Optional[str]]:
+    """Parse a 1-based page range string (e.g. '1-3, 5') into deduplicated 0-based page indices.
+
+    Returns (None, None) when range_str is empty/whitespace/None/'all'.
+    Returns (None, error_message) on invalid syntax or out-of-range page numbers.
+    """
+    if range_str is None:
+        return None, None
+    cleaned = str(range_str).strip()
+    if not cleaned or cleaned.lower() == "all":
+        return None, None
+    if total_pages <= 0:
+        return None, "Document has no pages to export."
+
+    indices: List[int] = []
+    seen = set()
+    parts = [part.strip() for part in cleaned.split(",")]
+    for part in parts:
+        if not part:
+            return None, "Invalid page range. Use numbers and ranges like 1-3, 5."
+        if "-" in part:
+            bounds = part.split("-")
+            if len(bounds) != 2 or not bounds[0].strip().isdigit() or not bounds[1].strip().isdigit():
+                return None, "Invalid page range. Use numbers and ranges like 1-3, 5."
+            start = int(bounds[0].strip())
+            end = int(bounds[1].strip())
+            if start < 1 or end < 1 or start > end or end > total_pages:
+                return None, f"Page range '{part}' is out of bounds (1-{total_pages})."
+            for page_num in range(start, end + 1):
+                zero_idx = page_num - 1
+                if zero_idx not in seen:
+                    seen.add(zero_idx)
+                    indices.append(zero_idx)
+        else:
+            if not part.isdigit():
+                return None, "Invalid page range. Use numbers and ranges like 1-3, 5."
+            page_num = int(part)
+            if page_num < 1 or page_num > total_pages:
+                return None, f"Page {page_num} is out of bounds (1-{total_pages})."
+            zero_idx = page_num - 1
+            if zero_idx not in seen:
+                seen.add(zero_idx)
+                indices.append(zero_idx)
+
+    if not indices:
+        return None, "Invalid page range. Use numbers and ranges like 1-3, 5."
+    return indices, None
+
+
+def _emit_export_progress(progress_callback, fraction: float, stage: str) -> None:
+    """Safely emit export progress callback notifications."""
+    if progress_callback and callable(progress_callback):
+        try:
+            progress_callback(float(fraction), stage)
+        except Exception:
+            pass
+
+
 def export_document(
     doc=None,
     source_pdf_path=None,
@@ -4518,30 +4619,52 @@ def export_document(
     target_format="docx",
     mode="canvas",
     password="",
+    page_range=None,
+    extract_images=False,
+    export_tables_only=False,
+    cancel_event=None,
+    progress_callback=None,
 ):
-    """Export a PDF document into a target format (DOCX, PPTX, ODT, ODP, TXT) using anyconvert.
+    """Export a PDF document into any of the 15 supported anyconvert formats.
+
+    Supported formats:
+        docx, pptx, odt, odp, rtf, txt, html, md, epub, svg, typst, latex, json, csv, xlsx.
 
     Args:
-        doc: The fitz.Document instance or None.
+        doc: The fitz.Document instance, raw PDF bytes, or None.
         source_pdf_path: File path of the source PDF if available on disk.
         output_path: Destination file path for the converted document.
-        target_format: Target format ('docx', 'pptx', 'odt', 'odp', 'txt').
-        mode: Layout conversion mode ('canvas' for pixel-accurate coordinate positioning or 'flow' for semantic reflow).
+        target_format: Target format name or alias (e.g. 'docx', 'html', 'md', 'typst', 'latex').
+        mode: Layout conversion mode ('canvas' or 'flow').
         password: Optional decryption password for protected PDF documents.
+        page_range: Optional 1-based page range string (e.g. '1-3, 5') or None for all pages.
+        extract_images: When True or a directory path, extract images for md/typst/latex exports.
+        export_tables_only: When True, export only detected tables (raises error if none found).
+        cancel_event: Optional threading.Event to cancel export cooperatively.
+        progress_callback: Optional callable receiving (fraction: float, stage: str).
 
     Returns:
         tuple[bool, Optional[str]]: (success, error_message).
     """
+    import inspect
+
     if not output_path:
         return False, "Destination output path must be specified for export."
 
-    fmt = str(target_format).lower().strip().lstrip(".")
-    if fmt not in ("docx", "pptx", "odt", "odp", "txt"):
-        return False, f"Unsupported export format: '{target_format}'. Supported formats are DOCX, PPTX, ODT, ODP, TXT."
+    fmt = normalize_export_format(target_format)
+    if fmt is None:
+        supported_list = ", ".join(k.upper() for k in SUPPORTED_ANYCONVERT_FORMATS)
+        return False, f"Unsupported export format: '{target_format}'. Supported formats are {supported_list}."
 
+    ext = ANYCONVERT_FORMAT_EXTENSIONS[fmt]
     output_path = str(output_path)
-    if not output_path.lower().endswith(f".{fmt}"):
-        output_path = f"{output_path}.{fmt}"
+    if not output_path.lower().endswith(f".{ext}"):
+        output_path = f"{output_path}.{ext}"
+
+    if cancel_event is not None and cancel_event.is_set():
+        return False, "Export cancelled."
+
+    _emit_export_progress(progress_callback, 0.1, "preparing")
 
     global HAS_ANYCONVERT
     if not HAS_ANYCONVERT:
@@ -4606,55 +4729,132 @@ def export_document(
     else:
         return False, "No valid document or file path provided for export."
 
+    if cancel_event is not None and cancel_event.is_set():
+        return False, "Export cancelled."
+
+    # Slice document when a non-empty page_range is specified
+    if page_range is not None and str(page_range).strip() and str(page_range).strip().lower() != "all":
+        src_slice_doc = None
+        sub_doc = None
+        try:
+            if isinstance(pdf_input, (bytes, bytearray)):
+                src_slice_doc = fitz.open(stream=pdf_input, filetype="pdf")
+            else:
+                src_slice_doc = fitz.open(pdf_input)
+            if src_slice_doc.is_encrypted:
+                if not password or src_slice_doc.authenticate(password) <= 0:
+                    return False, "The PDF document is password-protected. Please provide the decryption password."
+            page_indices, range_err = parse_export_page_range(page_range, len(src_slice_doc))
+            if range_err:
+                return False, range_err
+            if page_indices is not None:
+                sub_doc = fitz.open()
+                for page_idx in page_indices:
+                    sub_doc.insert_pdf(src_slice_doc, from_page=page_idx, to_page=page_idx)
+                pdf_input = sub_doc.tobytes(garbage=3, deflate=True)
+        except Exception as e:
+            return False, f"Failed to extract page range for export: {e}"
+        finally:
+            for d in (sub_doc, src_slice_doc):
+                if d is not None and not getattr(d, "is_closed", False):
+                    try:
+                        d.close()
+                    except Exception:
+                        pass
+
+    if cancel_event is not None and cancel_event.is_set():
+        return False, "Export cancelled."
+
+    _emit_export_progress(progress_callback, 0.35, "converting")
+
+    final_output_path = Path(output_path)
     try:
-        final_output_path = Path(output_path)
         final_output_path.parent.mkdir(parents=True, exist_ok=True)
         if final_output_path.exists():
             final_output_path.unlink()
 
-        anyconvert.convert(
-            input_path=pdf_input,
-            output_format=fmt,
-            output_path=output_path,
-            mode=conv_mode,
-            password=password,
-        )
+        convert_kwargs = {
+            "input_path": pdf_input,
+            "output_format": fmt,
+            "output_path": output_path,
+            "mode": conv_mode,
+            "password": password,
+        }
 
-        if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            return True, None
+        try:
+            sig_params = inspect.signature(anyconvert.convert).parameters
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            )
+        except Exception:
+            sig_params = {}
+            accepts_var_kw = False
+
+        if extract_images and (fmt in IMAGE_EXTRACT_FORMATS or isinstance(extract_images, (str, Path))):
+            if accepts_var_kw or "extract_images" in sig_params:
+                convert_kwargs["extract_images"] = extract_images
+        if export_tables_only:
+            if accepts_var_kw or "export_tables_only" in sig_params:
+                convert_kwargs["export_tables_only"] = True
+
+        anyconvert.convert(**convert_kwargs)
+
+        if cancel_event is not None and cancel_event.is_set():
+            if final_output_path.exists():
+                try:
+                    final_output_path.unlink()
+                except OSError:
+                    pass
+            return False, "Export cancelled."
+
+        _emit_export_progress(progress_callback, 0.9, "verifying")
+
+        if os.path.exists(output_path):
+            file_size = os.path.getsize(output_path)
+            if file_size > 0:
+                _emit_export_progress(progress_callback, 1.0, "done")
+                return True, None
+            if fmt == "csv":
+                try:
+                    final_output_path.unlink()
+                except OSError:
+                    pass
+                return False, "No tables were detected in the PDF for CSV export."
         return False, f"Export completed but output file '{output_path}' was not created or is empty."
 
     except anyconvert.exceptions.PDFPasswordRequiredError:
         return False, "The PDF document is password-protected. Please provide the decryption password."
     except anyconvert.exceptions.UnsupportedFormatError as e:
         return False, f"Unsupported export format: {e}"
+    except anyconvert.exceptions.SerializationError as e:
+        return False, str(e)
     except anyconvert.exceptions.AnyConvertError as e:
         return False, f"anyconvert conversion failed: {e}"
     except Exception as e:
         return False, f"Error during {fmt.upper()} export: {e}"
 
 
-def export_pdf_as_docx(doc, source_pdf_path, output_docx_path, mode="canvas", password=""):
+def export_pdf_as_docx(doc, source_pdf_path, output_docx_path, mode="canvas", password="", **kwargs):
     """Export PDF as DOCX using anyconvert."""
-    return export_document(doc, source_pdf_path, output_docx_path, "docx", mode=mode, password=password)
+    return export_document(doc, source_pdf_path, output_docx_path, "docx", mode=mode, password=password, **kwargs)
 
 
-def export_pdf_as_odt(doc, source_pdf_path, output_odt_path, mode="canvas", password=""):
+def export_pdf_as_odt(doc, source_pdf_path, output_odt_path, mode="canvas", password="", **kwargs):
     """Export PDF as ODT using anyconvert."""
-    return export_document(doc, source_pdf_path, output_odt_path, "odt", mode=mode, password=password)
+    return export_document(doc, source_pdf_path, output_odt_path, "odt", mode=mode, password=password, **kwargs)
 
 
-def export_pdf_as_pptx(doc, source_pdf_path, output_pptx_path, mode="canvas", password=""):
+def export_pdf_as_pptx(doc, source_pdf_path, output_pptx_path, mode="canvas", password="", **kwargs):
     """Export PDF as PPTX using anyconvert."""
-    return export_document(doc, source_pdf_path, output_pptx_path, "pptx", mode=mode, password=password)
+    return export_document(doc, source_pdf_path, output_pptx_path, "pptx", mode=mode, password=password, **kwargs)
 
 
-def export_pdf_as_odp(doc, source_pdf_path, output_odp_path, mode="canvas", password=""):
+def export_pdf_as_odp(doc, source_pdf_path, output_odp_path, mode="canvas", password="", **kwargs):
     """Export PDF as ODP using anyconvert."""
-    return export_document(doc, source_pdf_path, output_odp_path, "odp", mode=mode, password=password)
+    return export_document(doc, source_pdf_path, output_odp_path, "odp", mode=mode, password=password, **kwargs)
 
 
-def export_pdf_as_text(doc, output_txt_path, source_pdf_path=None, mode="canvas", password=""):
+def export_pdf_as_text(doc, output_txt_path, source_pdf_path=None, mode="canvas", password="", **kwargs):
     """Export PDF as Plain Text (TXT) using anyconvert."""
     return export_document(
         doc=doc,
@@ -4663,7 +4863,58 @@ def export_pdf_as_text(doc, output_txt_path, source_pdf_path=None, mode="canvas"
         target_format="txt",
         mode=mode,
         password=password,
+        **kwargs,
     )
+
+
+def export_pdf_as_rtf(doc, source_pdf_path, output_rtf_path, mode="flow", password="", **kwargs):
+    """Export PDF as Rich Text Format (RTF) using anyconvert."""
+    return export_document(doc, source_pdf_path, output_rtf_path, "rtf", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_html(doc, source_pdf_path, output_html_path, mode="canvas", password="", **kwargs):
+    """Export PDF as HTML5 using anyconvert."""
+    return export_document(doc, source_pdf_path, output_html_path, "html", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_markdown(doc, source_pdf_path, output_md_path, mode="flow", password="", **kwargs):
+    """Export PDF as Markdown (GFM) using anyconvert."""
+    return export_document(doc, source_pdf_path, output_md_path, "md", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_epub(doc, source_pdf_path, output_epub_path, mode="flow", password="", **kwargs):
+    """Export PDF as EPUB 3 E-Book using anyconvert."""
+    return export_document(doc, source_pdf_path, output_epub_path, "epub", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_svg(doc, source_pdf_path, output_svg_path, mode="canvas", password="", **kwargs):
+    """Export PDF as SVG using anyconvert."""
+    return export_document(doc, source_pdf_path, output_svg_path, "svg", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_typst(doc, source_pdf_path, output_typ_path, mode="flow", password="", **kwargs):
+    """Export PDF as Typst (.typ) using anyconvert."""
+    return export_document(doc, source_pdf_path, output_typ_path, "typst", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_latex(doc, source_pdf_path, output_tex_path, mode="flow", password="", **kwargs):
+    """Export PDF as LaTeX (.tex) using anyconvert."""
+    return export_document(doc, source_pdf_path, output_tex_path, "latex", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_json(doc, source_pdf_path, output_json_path, mode="flow", password="", **kwargs):
+    """Export PDF as structured JSON AST using anyconvert."""
+    return export_document(doc, source_pdf_path, output_json_path, "json", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_csv(doc, source_pdf_path, output_csv_path, mode="flow", password="", **kwargs):
+    """Export PDF tables as CSV using anyconvert."""
+    return export_document(doc, source_pdf_path, output_csv_path, "csv", mode=mode, password=password, **kwargs)
+
+
+def export_pdf_as_xlsx(doc, source_pdf_path, output_xlsx_path, mode="flow", password="", **kwargs):
+    """Export PDF tables as Excel XLSX using anyconvert."""
+    return export_document(doc, source_pdf_path, output_xlsx_path, "xlsx", mode=mode, password=password, **kwargs)
 
 def get_image_rgba_bytes(doc, xref):
     """Extract image as RGBA PNG bytes, compositing alpha/smask if present."""
