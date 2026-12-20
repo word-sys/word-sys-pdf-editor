@@ -43,56 +43,51 @@ License: **GPL-3.0-or-later**
 
 ## Key Features
 
+### Text Editing, Layout & Design
 *   **Seamless Rich Text Box Editing & Reflow**: Transparent in-place editor with 8 corner/edge resize handles, live container-width reflow, partial-selection styling (per-word fonts, sizes, colors, bold, italic, underline, strikethrough, hyperlinks, superscript, subscript, character spacing, horizontal scaling), **More Format** popover (bulleted/numbered lists, justify alignment, line & paragraph spacing), and native multi-run PyMuPDF PDF baking
-*   **Large-File Performance & Memory Optimization Engine**: View-Mode zero-extraction fast path for smooth scrolling on 30 MB–247 MB scanned/OCR PDFs, lock-free worker handles, multi-core rasterizer pool, lazy image loading, bounded LRU caches, vectorized LUT color filters/print conversion, and non-blocking heavy dialogs
-*   **Collapsible Left Sidebar (`F9` / `Ctrl+\`)**: Unified switcher combining Page Thumbnails, Interactive Bookmarks / TOC Editor (Add, Rename, Indent/Outdent, Reorder, Delete, Auto-Generate TOC from headings), and clickable **Found Texts** Search Results with context snippets
-*   **In-Page Links & Navigation History**: Interactive `LINK_GOTO`, `LINK_NAMED`, URI hyperlinks, smart visual in-page TOC link detection + **Link In-Page TOC** embedding, and `Alt+Left` / `Alt+Right` navigation history
-*   **Detachable Compact Floating Palettes**: Detach the Tools Grid, Formatting/Property Top Bar, Left Navigation Sidebar, and Right Annotations Sidebar into floating panels with **Dock All** support
-*   **Power Reading Modes & Dual-Pane Split View (`F8`)**: Reading Comfort color filters (Smart Dark-Invert, Sepia, High-Contrast), Two-Page Book Facing Spread layout, and Independent Dual-Pane Split View
-*   **Visual Page Crop, Properties, Command Palette & Layers**: Visual Page Crop / Margin Trim tool, Document Properties & Size Breakdown / Embedded Attachments / Raw Xref Inspector (`Ctrl+I`), Fuzzy Command Palette (`Ctrl+K`) + Regex Search (`.*`), and PDF Layers (OCG) toggle panel
-*   **Pro PDF Engineering Toolkit**: Split PDF / Page Extractor / N-Up & Booklet Imposition, Batch Watermarks / Headers / Footers / Page & Bates Numbering, and Side-by-Side PDF Compare (Visual & Text Diff + Report Export)
-*   **10-Language Localization & AppImage Auto-Update Support**: Complete UI and OCR model support across English, Turkish, French, German, Spanish, Italian, Russian, Japanese, Chinese, and Korean, plus `gh-releases-zsync` AppImage update metadata and `.zsync` artifacts for AppManager / AppImageUpdate
+*   **Object & Content Editing**: Select, edit, delete, or add text blocks, perform granular word selection with precise highlighting, and reposition or restyle objects freely on the page
+*   **Font Engine**: Font family and width matching backed by Linux Fontconfig (`fc-match`)
+*   **Images & Vector Graphics**: Insert images with alpha transparency preservation, add shapes (Rectangles, Ellipses, Checkmarks, Crosses), and draw freehand Pen & Highlighter strokes with Bézier smoothing and vector scaling
+*   **Clone & Patch Tool (`C`)**: Clean background sampling with instant type-over text entry (`Enter` / `T`)
+*   **Symbols & Special Characters**: Built-in insertion for special characters, symbols, and emojis
 
-*   Dedicated Libadwaita Preferences Window (`Ctrl+,`) with customizable Sidebar Toolbar ordering/visibility, workflow presets, Hamburger Menu layouts, and consistent auto-switch to Select (`Shift` override)
-*   Cross-Tab Page Drag-and-Drop (with 350 ms hover tab switching), persistent Page Clipboard (`Ctrl+Shift+C` / `V` / `D`), and Multi-Page Range Transfer across open tabs with full Undo/Redo
-*   ISO 32000 Rich Text support in fillable AcroForm fields (`/RV`, `/DS`, synthesized `/AP /N`) with a floating Bold/Italic/Underline/Strikethrough/Size/Color mini-toolbar (`Ctrl+B` / `I` / `U`) and Form Builder toggle
-*   Bidirectional SyncTeX LaTeX integration (`--synctex-forward` single-instance IPC + highlight pulse, `Ctrl+Click` & context menu backward search with external editor presets, and 400 ms debounced live PDF auto-reload)
-*   Continuous vertical page scrolling with viewport-culled rendering, directional prefetching, and fractional scaling (HiDPI / 4K / Retina)
-*   Interactive AcroForms Engine: fill text fields, checkboxes, radio groups, and dropdowns directly in View Mode, plus vector flattening
-*   Interactive Form Builder Tool (`B`) to create, align, style, and configure new AcroForm fields
-*   PAdES Baseline digital signatures using PKCS#12 software certificates and PKCS#11 hardware security tokens / smartcards (HSMs)
-*   RFC 3161 cryptographic timestamping integration with custom TSA authentication
-*   Non-blocking signature verification on document open with status banner and X.509 certificate inspector
-*   Permanent cryptographic redaction (`Shift+R`) with automated PII search (SSN, credit cards, emails, phones, regex) and deep document sanitization
-*   Multi-threaded streaming Optical Character Recognition (OCR) engine with live progress, pause/resume, and 7 neural language models
-*   OCR Region Tool (`O`) for instant area text extraction and confidence layer inspector (`Ctrl+Alt+O`)
-*   Sticky notes with customizable colors, author metadata, threaded replies, and annotations sidebar
-*   Vector approval stamps (Approved, Confidential, Draft, dynamic user/date stamps)
-*   Precision measurement tools: Distance Ruler (`U`) with scale calibrations and Polygon Area measurement (`A`)
-*   PDF compression with Target Size solver and side-by-side visual quality comparison
-*   AES-256 document password encryption and local secure password vault
-*   Clone & Patch Tool (`C`) with clean background sampling and instant type-over text entry (`Enter` / `T`)
-*   Interactive Quick Start Guide & Manual with 4 tabs, tool hotkeys, and instant live search filtering (`F1` / `Ctrl+F`)
-*   Create PDF files with customizable page dimensions and unit auto-conversion (mm, cm, in, pt, px)
-*   Open and view PDF files
-*   Merge PDFs with visual drag-and-drop page ordering
-*   Select existing text blocks within a page
-*   Edit or delete selected text
-*   Add new text blocks to a page
-*   Add images to a page with alpha transparency preservation
-*   Font width/family support with Linux Fontconfig (`fc-match`) engine
-*   Move/reposition objects within the PDF
-*   Change font type, size, color, and decoration
-*   Granular Word Selection and precise highlighting
-*   Add shapes to PDFs (Rectangles, Ellipses, Checkmarks, Crosses)
-*   Draw freehand Pen and Highlighter strokes with Bézier smoothing and vector scaling
-*   Special Characters, Symbols & Emojis
-*   Save edited PDFs and Quick Save (`Ctrl + S`)
-*   Export PDFs to DOCX, PPTX, ODT, ODP, and TXT formats using the native anyconvert engine
-*   Safe Save and Restricted Mode (Safe Mode)
-*   Full multi-level Undo/Redo tracking (`Ctrl + Z` / `Ctrl + Y`)
-*   Precision pointer-centered focal zoom (`Ctrl + Scroll` and `Ctrl + + / - / 0`)
-*   Add/remove pages and rotate pages in PDFs
+### Reading, Navigation & Workspace
+*   **Document Viewing & Zoom**: Open, view, save, and Quick Save (`Ctrl+S`) PDFs with continuous vertical scrolling, viewport-culled rendering, directional prefetching, and precision pointer-centered focal zoom (`Ctrl+Scroll` and `Ctrl+ + / - / 0`)
+*   **Power Reading & Split View (`F8`)**: Smart Dark-Invert, Sepia, and High-Contrast comfort filters, Two-Page Book Facing Spread layout, and Independent Dual-Pane Split View
+*   **Collapsible Left Sidebar (`F9` / `Ctrl+\`)**: Unified switcher combining Page Thumbnails, Interactive Bookmarks / TOC Editor (Add, Rename, Indent/Outdent, Reorder, Delete, Auto-Generate from headings), and clickable **Found Texts** Search Results with context snippets
+*   **Search, Links & Command Palette**: Live Regex Search (`.*`), Fuzzy Command Palette (`Ctrl+K`), interactive `LINK_GOTO`, `LINK_NAMED`, and URI hyperlinks, smart visual in-page TOC link detection + **Link In-Page TOC** embedding, and `Alt+Left` / `Alt+Right` navigation history
+*   **Multi-Tab & Floating Palettes**: Multi-document tabs and detachable compact floating panels (Tools Grid, Formatting/Property Top Bar, Left Navigation Sidebar, Right Annotations Sidebar) with **Dock All**
+
+### Pages & Document Engineering
+*   **Create & Organize Pages**: Create custom PDFs with unit auto-conversion (`mm`, `cm`, `in`, `pt`, `px`), add, remove, rotate, and visually crop or margin-trim pages
+*   **Merge & Cross-Tab Transfer**: Merge PDFs with drag-and-drop ordering, cross-tab page drag-and-drop (with 350 ms hover tab switching), persistent Page Clipboard (`Ctrl+Shift+C` / `V` / `D`), and Multi-Page Range Transfer with full Undo/Redo
+*   **Split, Impose & Stamp Batches**: Split PDF, Page Extractor, Page Resize / N-Up / Booklet imposition, and Batch Watermarks, Headers, Footers, Page Numbers, and Bates Numbering
+*   **Side-by-Side PDF Compare**: Visual and text diffing with structured report export
+
+### Forms, Signatures & Security
+*   **Interactive AcroForms & Rich Text**: Fill text fields, checkboxes, radio groups, and dropdowns directly in View Mode, with ISO 32000 Rich Text (`/RV`, `/DS`, synthesized `/AP /N`), a floating formatting mini-toolbar (`Ctrl+B` / `I` / `U`), and vector flattening
+*   **Interactive Form Builder (`B`)**: Create, align, style, and configure new AcroForm fields
+*   **PAdES Digital Signatures & Timestamping**: PAdES Baseline signing via PKCS#12 software certificates and PKCS#11 hardware tokens / smartcards (HSMs), RFC 3161 cryptographic timestamping with custom TSA auth, and non-blocking verification on open with status banner and X.509 certificate inspector
+*   **Redaction, Sanitization & Encryption**: Permanent cryptographic redaction (`Shift+R`) with automated PII search (SSN, credit cards, emails, phones, regex), deep document sanitization, AES-256 password encryption with local secure vault, and Safe Save / Restricted Mode (Safe Mode)
+
+### OCR, Annotations & Measurement
+*   **Streaming OCR Engine**: Multi-threaded OCR with live progress, pause/resume, and 7 neural language models
+*   **OCR Region Tool (`O`)**: Instant area text extraction and confidence layer inspector (`Ctrl+Alt+O`)
+*   **Sticky Notes & Stamps**: Customizable notes with author metadata, threaded replies, annotations sidebar, and vector approval stamps (Approved, Confidential, Draft, and dynamic user/date stamps)
+*   **Precision Measurement**: Distance Ruler (`U`) with scale calibrations and Polygon Area measurement (`A`)
+
+### Inspection, Export & Developer Workflows
+*   **Document Inspector (`Ctrl+I`) & Layers**: Document Properties, Size Breakdown, Fonts & Embedded Attachments Inspector, Raw Xref Inspector, and PDF Layers (OCG) toggle panel
+*   **Compression & Quality Check**: PDF compression with Target Size solver and side-by-side visual comparison
+*   **Native Export (`anyconvert`)**: Export PDFs to DOCX, PPTX, ODT, ODP, and TXT without LibreOffice
+*   **Bidirectional SyncTeX**: `--synctex-forward` single-instance IPC with highlight pulse, `Ctrl+Click` and context-menu backward search with external editor presets, and 400 ms debounced live PDF auto-reload
+*   **Multi-Level Undo/Redo**: Comprehensive Undo/Redo history (`Ctrl+Z` / `Ctrl+Y`)
+
+### Performance, Localization & Platform
+*   **Large-File Performance & Memory Engine**: View-Mode zero-extraction fast path for 30 MB–247 MB scanned/OCR PDFs, lock-free worker handles, multi-core rasterizer pool, lazy image loading, bounded LRU caches, vectorized LUT color filters/print conversion, and non-blocking heavy dialogs
+*   **10-Language Localization**: Complete UI and README parity across English, Turkish, French, German, Spanish, Italian, Russian, Japanese, Chinese, and Korean
+*   **Preferences & Guidance**: Dedicated Libadwaita Preferences Window (`Ctrl+,`) with customizable Sidebar Toolbar ordering/visibility, workflow presets, Hamburger Menu layouts, consistent top header tabs across locales, auto-switch to Select (`Shift` override), and interactive 4-tab Quick Start Guide (`F1` / `Ctrl+F`)
+*   **Desktop Integration & Eco Mode**: Eco / Low-Hardware Performance Mode, fractional HiDPI / 4K / Retina scaling, AppImage `gh-releases-zsync` auto-update metadata with `.zsync` artifacts, and embedded `.DirIcon` for file-manager thumbnails
 
 ### Native Document Export (anyconvert)
 

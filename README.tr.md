@@ -43,56 +43,51 @@ Lisans: **GPL-3.0-or-later**
 
 ## Temel Özellikler
 
-*   **Kesintisiz Yerinde Zengin Metin Kutusu Düzenleme ve Yeniden Akış (Reflow)**: 8 köşe/kenar boyutlandırma tutamacıyla şeffaf yerinde düzenleyici, canlı kapsayıcı genişliğine göre metin yeniden akışı, kısmi seçim biçimlendirmesi (kelime bazında yazı tipi, boyut, renk, kalın, italik, altı çizili, üstü çizili, köprü, üst simge, alt simge, karakter aralığı, yatay ölçeklendirme), **Daha Fazla Biçim** açılır penceresi (madde işaretli/numaralı listeler, iki yana yaslama, satır ve paragraf aralığı) ve yerel çok parçalı PyMuPDF PDF gömme
-*   **Büyük Dosya Performansı ve Bellek Optimizasyon Motoru**: 30 MB–247 MB boyutundaki taranmış/OCR'lı PDF'lerde akıcı kaydırma için Görüntüleme Modunda sıfır çıkarma hızlı yolu, kilitsiz çalışan (worker) tutamaçları, çok çekirdekli rasterleştirici havuzu, tembel (lazy) görsel yükleme, sınırlı LRU önbellekleri, vektörleştirilmiş LUT renk filtreleri/yazdırma dönüşümü ve engellemesiz ağır iletişim pencereleri
-*   **Daraltılabilir Sol Kenar Çubuğu (`F9` / `Ctrl+\`)**: Sayfa Küçük Resimlerini, Etkileşimli Yer İmleri / İçindekiler (TOC) Düzenleyicisini (Ekle, Yeniden Adlandır, Girinti Artır/Azalt, Sırala, Sil, Başlıklardan Otomatik İçindekiler Oluştur) ve bağlam parçacıkları içeren tıklanabilir **Bulunan Metinler** Arama Sonuçlarını tek bir geçişte birleştiren panel
-*   **Sayfa İçi Bağlantılar ve Gezinme Geçmişi**: Etkileşimli `LINK_GOTO`, `LINK_NAMED`, URI köprüleri, akıllı görsel sayfa içi İçindekiler bağlantısı algılama + **Sayfa İçi İçindekiler Bağla** gömme ve `Alt+Sol` / `Alt+Sağ` gezinme geçmişi
-*   **Ayrılabilir Kompakt Yüzen Paletler**: Araçlar Izgarasını, Biçimlendirme/Özellik Üst Çubuğunu, Sol Gezinme Kenar Çubuğunu ve Sağ Açıklamalar Kenar Çubuğunu **Tümünü Yerleştir** destekli yüzen panellere ayırabilme
-*   **Gelişmiş Okuma Modları ve Çift Bölmeli Bölünmüş Görünüm (`F8`)**: Okuma Konforu renk filtreleri (Akıllı Koyu Ters Çevirme, Sepya, Yüksek Kontrast), İki Sayfa Karşılıklı Kitap Düzeni ve Bağımsız Çift Bölmeli Bölünmüş Görünüm
-*   **Görsel Sayfa Kırpma, Özellikler, Komut Paleti ve Katmanlar**: Görsel Sayfa Kırpma / Kenar Boşluğu Kırpma aracı, Belge Özellikleri ve Boyut Dağılımı / Gömülü Ekler / Ham Xref İnceleyicisi (`Ctrl+I`), Bulanık Komut Paleti (`Ctrl+K`) + Düzenli İfade (Regex) Arama (`.*`) ve PDF Katmanları (OCG) açma/kapama paneli
-*   **Profesyonel PDF Mühendislik Araç Seti**: PDF Bölme / Sayfa Ayıklama / N-Up ve Kitapçık Baskı Yerleşimi (Imposition), Toplu Filigran / Üstbilgi / Altbilgi / Sayfa ve Bates Numaralandırma ve Yan Yana PDF Karşılaştırma (Görsel ve Metin Farkı + Rapor Dışa Aktarma)
-*   **10 Dilde Yerelleştirme ve AppImage Otomatik Güncelleme Desteği**: İngilizce, Türkçe, Fransızca, Almanca, İspanyolca, İtalyanca, Rusça, Japonca, Çince ve Korece dillerinde tam arayüz ve OCR modeli desteği, ayrıca AppManager / AppImageUpdate için `gh-releases-zsync` AppImage güncelleme meta verileri ve `.zsync` dosyaları
+### Metin Düzenleme, Yerleşim ve Tasarım
+*   **Kesintisiz Zengin Metin Kutusu Düzenleme ve Yeniden Akış (Reflow)**: 8 köşe/kenar boyutlandırma tutamacıyla şeffaf yerinde düzenleyici, canlı kapsayıcı genişliğine göre metin yeniden akışı, kısmi seçim biçimlendirmesi (kelime bazında yazı tipi, boyut, renk, kalın, italik, altı çizili, üstü çizili, köprü, üst simge, alt simge, karakter aralığı, yatay ölçeklendirme), **Daha Fazla Biçim** açılır penceresi (madde işaretli/numaralı listeler, iki yana yaslama, satır ve paragraf aralığı) ve yerel çok parçalı PyMuPDF PDF gömme
+*   **Nesne ve İçerik Düzenleme**: Mevcut metin bloklarını seçme, düzenleme, silme veya yeni metin blokları ekleme, hassas vurgulama ile kelime düzeyinde seçim yapma ve sayfadaki nesneleri serbestçe yeniden konumlandırma veya yeniden biçimlendirme
+*   **Yazı Tipi Motoru**: Linux Fontconfig (`fc-match`) destekli yazı tipi ailesi ve genişlik eşleştirme
+*   **Görseller ve Vektör Grafikler**: Alfa şeffaflığını koruyarak resim ekleme, şekiller ekleme (Dikdörtgenler, Elipsler, Onay İşaretleri, Çarpılar) ve Bézier eğri yumuşatma ile vektör ölçeklendirme destekli serbest çizim Kalem ve Vurgulayıcı çizgileri
+*   **Klonlama ve Yama Aracı (`C`)**: Temiz arka plan örnekleme ve anında üzerine yazma (`Enter` / `T`)
+*   **Semboller ve Özel Karakterler**: Özel karakterler, semboller ve emojiler için yerleşik ekleme desteği
 
-*   Özelleştirilebilir kenar araç çubuğu sırası/görünürlüğü, iş akışı ön ayarları, Ana Menü düzenleri ve `Shift` geçersiz kılmalı tutarlı Seç aracına otomatik geçiş içeren Libadwaita Tercihler Penceresi (`Ctrl+,`)
-*   Sekmeler arası sayfa sürükle-bırak (350 ms sekme üzerine gelme geçişiyle), kalıcı Sayfa Panosu (`Ctrl+Shift+C` / `V` / `D`) ve tam Geri Al/Yinele destekli çoklu sayfa aralığı aktarımı
-*   Yüzen Kalın/İtalik/Altı Çizili/Üstü Çizili/Boyut/Renk mini araç çubuğu (`Ctrl+B` / `I` / `U`) ve Form Oluşturucu anahtarı ile doldurulabilir AcroForm alanlarında ISO 32000 Zengin Metin (`/RV`, `/DS`, `/AP /N`) desteği
-*   Çift yönlü SyncTeX LaTeX entegrasyonu (`--synctex-forward` tek örnek IPC + vurgu animasyonu, harici düzenleyici ön ayarlı `Ctrl+Tıklama` ve sağ tık geri arama, 400 ms gecikmeli canlı PDF otomatik yenileme)
-*   Görünüm alanı kırpması (viewport culling), yönlü önbellekleme ve kesirli ölçeklendirme (HiDPI / 4K / Retina) ile kesintisiz dikey sayfa kaydırma
-*   Etkileşimli AcroForm Motoru: Görüntüleme modunda metin alanlarını, onay kutularını, radyo gruplarını ve açılır menüleri doğrudan doldurma ve vektör düzleştirme (flattening)
-*   Yeni AcroForm alanları oluşturmak, hizalamak ve biçimlendirmek için etkileşimli Form Oluşturucu Aracı (`B`)
-*   PKCS#12 yazılım sertifikaları ve PKCS#11 donanım güvenlik anahtarları / akıllı kartlar (HSM) ile PAdES Baseline dijital imzalama
-*   Özel TSA kimlik doğrulaması destekli RFC 3161 kriptografik zaman damgası entegrasyonu
-*   Belge açılışında durum çubuğu ve X.509 sertifika inceleyicisi ile engellemesiz dijital imza doğrulama
-*   Otomatik hassas veri (PII: TCKN/SSN, kredi kartı, e-posta, telefon, özel regex) arama ve derin belge arındırma ile kalıcı kriptografik karartma (`Shift+R`)
-*   Canlı ilerleme, duraklatma/sürdürme ve 7 sinirsel dil modeli ile çok iş parçacıklı akışkan Optik Karakter Tanıma (OCR) motoru
-*   Anında metin çıkarma için OCR Bölge Aracı (`O`) ve güven düzeyi metin katmanı inceleyicisi (`Ctrl+Alt+O`)
-*   Özelleştirilebilir renkler, yazar bilgileri, yanıt dizileri ve açıklamalar kenar çubuğu ile yapışkan notlar
-*   Vektör onay damgaları (Onaylandı, Gizli, Taslak, dinamik kullanıcı/tarih damgaları)
-*   Hassas ölçüm araçları: Ölçek kalibrasyonlu Mesafe Cetveli (`U`) ve Çokgen Alanı ölçümü (`A`)
-*   Hedef Boyut Çözücüsü ve yan yana görsel kalite önizlemesi ile akıllı PDF sıkıştırma
-*   AES-256 belge parola şifreleme ve yerel güvenli parola kasası
-*   Temiz arka plan örnekleme ve anında üzerine yazma (`Enter` / `T`) özellikli Klonlama ve Yama Aracı (`C`)
-*   4 sekmeli, araç kısayolları ve anlık canlı arama filtrelemeli Etkileşimli Hızlı Başlangıç Kılavuzu (`F1` / `Ctrl+F`)
-*   Özelleştirilebilir sayfa boyutları ve otomatik birim dönüştürme (mm, cm, in, pt, px) ile sıfırdan PDF oluşturma
-*   PDF dosyalarını açma ve görüntüleme
-*   PDF dosyalarını görsel sürükle-bırak sayfa sıralaması ile birleştirme
-*   Sayfadaki mevcut metin bloklarını seçme
-*   Seçilen metni düzenleme veya silme
-*   Sayfaya yeni metin blokları ekleme
-*   Alfa şeffaflığı korunarak resim ekleme
-*   Linux Fontconfig (`fc-match`) motoru ile sistem yazı tipi ve kalınlık desteği
-*   PDF içindeki nesneleri taşıma ve yeniden konumlandırma
-*   Yazı tipi ailesini, boyutunu, rengini ve biçimlendirmesini değiştirme
-*   Hassas kelime seçimi ve metin vurgulama
-*   Şekiller ekleme (Dikdörtgen, Elips, Onay İşareti, Çarpı)
-*   Bézier eğri yumuşatma ve vektör ölçeklendirme ile serbest çizim Kalem ve Vurgulayıcı
-*   Özel karakterler ve simgeler
-*   Düzenlenen PDF dosyalarını kaydetme ve Hızlı Kaydetme (`Ctrl + S`)
-*   PDF belgelerini DOCX, PPTX, ODT, ODP ve TXT formatlarına yerel anyconvert motoru ile aktarma
-*   Güvenli Kaydetme (Safe Save) ve Kısıtlı Mod (Güvenli Mod)
-*   Tam çok düzeyli Geri Al / Yinele geçmişi (`Ctrl + Z` / `Ctrl + Y`)
-*   İmleç odaklı hassas yakınlaştırma (`Ctrl + Fare Tekerleği` ve `Ctrl + + / - / 0`)
-*   PDF belgelerine sayfa ekleme, çıkarma ve 90 derece döndürme
+### Okuma, Gezinme ve Çalışma Alanı
+*   **Belge Görüntüleme ve Yakınlaştırma**: Kesintisiz dikey kaydırma, görünüm alanı kırpması (viewport culling), yönlü önbellekleme ve imleç odaklı hassas yakınlaştırma (`Ctrl+Fare Tekerleği` ve `Ctrl+ + / - / 0`) ile PDF açma, görüntüleme, kaydetme ve Hızlı Kaydetme (`Ctrl+S`)
+*   **Gelişmiş Okuma ve Bölünmüş Görünüm (`F8`)**: Akıllı Koyu Ters Çevirme, Sepya ve Yüksek Kontrast okuma konforu filtreleri, İki Sayfa Karşılıklı Kitap Düzeni ve Bağımsız Çift Bölmeli Bölünmüş Görünüm
+*   **Daraltılabilir Sol Kenar Çubuğu (`F9` / `Ctrl+\`)**: Sayfa Küçük Resimlerini, Etkileşimli Yer İmleri / İçindekiler (TOC) Düzenleyicisini (Ekle, Yeniden Adlandır, Girinti Artır/Azalt, Sırala, Sil, Başlıklardan Otomatik Oluştur) ve bağlam parçacıkları içeren tıklanabilir **Bulunan Metinler** Arama Sonuçlarını birleştiren tekil geçiş paneli
+*   **Arama, Bağlantılar ve Komut Paleti**: Canlı Düzenli İfade (Regex) Arama (`.*`), Bulanık Komut Paleti (`Ctrl+K`), etkileşimli `LINK_GOTO`, `LINK_NAMED` ve URI köprüleri, akıllı görsel sayfa içi İçindekiler bağlantısı algılama + **Sayfa İçi İçindekiler Bağla** gömme ve `Alt+Sol` / `Alt+Sağ` gezinme geçmişi
+*   **Çoklu Sekme ve Yüzen Paletler**: Çoklu belge sekmeleri ve **Tümünü Yerleştir** destekli ayrılabilir kompakt yüzen paneller (Araçlar Izgarası, Biçimlendirme/Özellik Üst Çubuğu, Sol Gezinme Kenar Çubuğu, Sağ Açıklamalar Kenar Çubuğu)
+
+### Sayfalar ve Belge Mühendisliği
+*   **Sayfa Oluşturma ve Düzenleme**: Otomatik birim dönüştürme (`mm`, `cm`, `in`, `pt`, `px`) ile özel PDF oluşturma, sayfa ekleme, çıkarma, döndürme ve görsel sayfa kırpma veya kenar boşluğu kırpma
+*   **Birleştirme ve Sekmeler Arası Aktarım**: Sürükle-bırak sıralamalı PDF birleştirme, sekmeler arası sayfa sürükle-bırak (350 ms sekme üzerine gelme geçişiyle), kalıcı Sayfa Panosu (`Ctrl+Shift+C` / `V` / `D`) ve tam Geri Al/Yinele destekli Çoklu Sayfa Aralığı Aktarımı
+*   **Bölme, Baskı Yerleşimi ve Toplu Damgalama**: PDF Bölme, Sayfa Ayıklayıcı, Sayfa Yeniden Boyutlandırma / N-Up / Kitapçık baskı yerleşimi (imposition) ve Toplu Filigran, Üstbilgi, Altbilgi, Sayfa Numaraları ve Bates Numaralandırma
+*   **Yan Yana PDF Karşılaştırma**: Yapılandırılmış rapor dışa aktarma özellikli görsel ve metin farkı karşılaştırması
+
+### Formlar, İmzalar ve Güvenlik
+*   **Etkileşimli AcroForm'lar ve Zengin Metin**: Görüntüleme modunda metin alanlarını, onay kutularını, radyo gruplarını ve açılır menüleri doğrudan doldurma; ISO 32000 Zengin Metin (`/RV`, `/DS`, sentezlenmiş `/AP /N`), yüzen biçimlendirme mini araç çubuğu (`Ctrl+B` / `I` / `U`) ve vektör düzleştirme (flattening)
+*   **Etkileşimli Form Oluşturucu (`B`)**: Yeni AcroForm alanlarını oluşturma, hizalama, biçimlendirme ve yapılandırma
+*   **PAdES Dijital İmzalar ve Zaman Damgası**: PKCS#12 yazılım sertifikaları ve PKCS#11 donanım anahtarları / akıllı kartlar (HSM) ile PAdES Baseline imzalama, özel TSA kimlik doğrulaması destekli RFC 3161 kriptografik zaman damgası ve belge açılışında durum çubuğu ile X.509 sertifika inceleyicisi sunan engellemesiz doğrulama
+*   **Karartma, Arındırma ve Şifreleme**: Otomatik hassas veri (PII: TCKN/SSN, kredi kartı, e-posta, telefon, regex) arama destekli kalıcı kriptografik karartma (`Shift+R`), derin belge arındırma, yerel güvenli parola kasalı AES-256 parola şifreleme ve Güvenli Kaydetme / Kısıtlı Mod (Güvenli Mod)
+
+### OCR, Açıklamalar ve Ölçüm
+*   **Akışkan OCR Motoru**: Canlı ilerleme, duraklatma/sürdürme ve 7 sinirsel dil modeli ile çok iş parçacıklı OCR
+*   **OCR Bölge Aracı (`O`)**: Anında alan metni çıkarma ve güven düzeyi katmanı inceleyicisi (`Ctrl+Alt+O`)
+*   **Yapışkan Notlar ve Damgalar**: Yazar meta verileri, yanıt dizileri ve açıklamalar kenar çubuğu içeren özelleştirilebilir notlar ile vektör onay damgaları (Onaylandı, Gizli, Taslak ve dinamik kullanıcı/tarih damgaları)
+*   **Hassas Ölçüm**: Ölçek kalibrasyonlu Mesafe Cetveli (`U`) ve Çokgen Alanı ölçümü (`A`)
+
+### İnceleme, Dışa Aktarma ve Geliştirici İş Akışları
+*   **Belge İnceleyici (`Ctrl+I`) ve Katmanlar**: Belge Özellikleri, Boyut Dağılımı, Yazı Tipleri ve Gömülü Ekler İnceleyicisi, Ham Xref İnceleyicisi ve PDF Katmanları (OCG) açma/kapama paneli
+*   **Sıkıştırma ve Kalite Kontrolü**: Hedef Boyut Çözücüsü ve yan yana görsel karşılaştırma ile PDF sıkıştırma
+*   **Yerel Dışa Aktarma (`anyconvert`)**: LibreOffice olmadan PDF'leri DOCX, PPTX, ODT, ODP ve TXT biçimlerine dışa aktarma
+*   **Çift Yönlü SyncTeX**: Vurgu nabız animasyonlu `--synctex-forward` tek örnek IPC, harici düzenleyici ön ayarlı `Ctrl+Tıklama` ve sağ tık geri arama ile 400 ms gecikmeli canlı PDF otomatik yenileme
+*   **Çok Düzeyli Geri Al/Yinele**: Kapsamlı Geri Al/Yinele geçmişi (`Ctrl+Z` / `Ctrl+Y`)
+
+### Performans, Yerelleştirme ve Platform
+*   **Büyük Dosya Performansı ve Bellek Motoru**: 30 MB–247 MB taranmış/OCR'lı PDF'ler için Görüntüleme Modunda sıfır çıkarma hızlı yolu, kilitsiz çalışan (worker) tutamaçları, çok çekirdekli rasterleştirici havuzu, tembel (lazy) görsel yükleme, sınırlı LRU önbellekleri, vektörleştirilmiş LUT renk filtreleri/yazdırma dönüşümü ve engellemesiz ağır iletişim pencereleri
+*   **10 Dilde Yerelleştirme**: İngilizce, Türkçe, Fransızca, Almanca, İspanyolca, İtalyanca, Rusça, Japonca, Çince ve Korece genelinde eksiksiz arayüz ve README eşdeğerliği
+*   **Tercihler ve Rehberlik**: Özelleştirilebilir Kenar Çubuğu Araç Çubuğu sıralaması/görünürlüğü, iş akışı ön ayarları, Ana Menü düzenleri, yerel ayarlar arasında tutarlı üst başlık sekmeleri, `Shift` geçersiz kılmalı Seç aracına otomatik geçiş içeren özel Libadwaita Tercihler Penceresi (`Ctrl+,`) ve 4 sekmeli etkileşimli Hızlı Başlangıç Kılavuzu (`F1` / `Ctrl+F`)
+*   **Masaüstü Entegrasyonu ve Eko Mod**: Eko / Düşük Donanım Performans Modu, kesirli HiDPI / 4K / Retina ölçeklendirme, `.zsync` dosyalarıyla AppImage `gh-releases-zsync` otomatik güncelleme meta verileri ve dosya yöneticisi küçük resimleri için gömülü `.DirIcon`
 
 ### Yerel Belge Dışa Aktarma (anyconvert)
 

@@ -43,61 +43,51 @@ Lizenz: **GPL-3.0-or-later**
 
 ## Hauptfunktionen
 
-*   **Nahtlose Rich-Text-Bearbeitung & Textumbruch direkt im Dokument**: Transparenter Direkt-Editor mit 8 Eck-/Kanten-Ziehpunkten, dynamischem Umbruch an die Rahmenbreite, Teilauswahl-Formatierung (wortweise Schriftart, Größe, Farbe, Fett, Kursiv, Unterstrichen, Durchgestrichen, Hyperlinks, Hoch-/Tiefgestellt, Zeichenabstand, horizontale Skalierung), **Weitere Formate**-Popover (Aufzählungen/nummerierte Listen, Blocksatz, Zeilen- & Absatzabstand) und nativem Multi-Run-PyMuPDF-PDF-Baking
-*   **Performance- & Speicheroptimierungs-Engine für große Dateien**: Extraktionsfreier Schnellpfad im Ansichtsmodus für flüssiges Scrollen bei gescannten/OCR-PDFs von 30 MB–247 MB, lockfreie Worker-Handles, Multi-Core-Rasterizer-Pool, verzögertes Laden von Bildern (Lazy Loading), begrenzte LRU-Caches, vektorisierte LUT-Farbfilter/Druckkonvertierung und nicht-blockierende komplexe Dialoge
-*   **Einklappbare linke Seitenleiste (`F9` / `Strg+\`)**: Einheitlicher Umschalter für Seitenvorschaubilder, interaktiven Lesezeichen- / Inhaltsverzeichnis-Editor (Hinzufügen, Umbenennen, Einrücken/Ausrücken, Neuordnen, Löschen, automatische Inhaltsverzeichnis-Erstellung aus Überschriften) und anklickbare **Gefundene Texte**-Suchergebnisse mit Kontextausschnitten
-*   **Interne Seitenlinks & Navigationsverlauf**: Interaktive `LINK_GOTO`-, `LINK_NAMED`- und URI-Hyperlinks, intelligente visuelle Erkennung von Inhaltsverzeichnis-Links + Einbettung über **Inhaltsverzeichnis verlinken** sowie `Alt+Links` / `Alt+Rechts` Navigationsverlauf
-*   **Abkoppelbare kompakte schwebende Paletten**: Werkzeugraster, Formatierungs-/Eigenschaftsleiste, linke Navigations-Seitenleiste und rechte Anmerkungs-Seitenleiste als schwebende Fenster lösen mit **Alle andocken**-Unterstützung
-*   **Leistungsstarke Lesemodi & Geteilte Zwei-Fenster-Ansicht (`F8`)**: Lesekomfort-Farbfilter (Intelligente Dunkel-Invertierung, Sepia, Hoher Kontrast), zweiseitige Buchansicht (Facing Spread) und unabhängige geteilte Zwei-Fenster-Ansicht
-*   **Visueller Seitenzuschnitt, Eigenschaften, Befehlspalette & Ebenen**: Visuelles Werkzeug zum Zuschneiden von Seiten / Rändern, Dokumenteigenschaften & Größenanalyse / Eingebettete Anhänge / Raw-Xref-Inspektor (`Strg+I`), Fuzzy-Befehlspalette (`Strg+K`) + Regex-Suche (`.*`) sowie Umschaltpanel für PDF-Ebenen (OCG)
-*   **Professionelles PDF-Engineering-Toolkit**: PDF teilen / Seiten extrahieren / N-Up- & Broschüren-Ausschießen (Imposition), Stapel-Wasserzeichen / Kopf- & Fußzeilen / Seiten- & Bates-Nummerierung sowie PDF-Vergleich nebeneinander (Visueller & Text-Diff + Berichtsexport)
-*   **Lokalisierung in 10 Sprachen & AppImage-Auto-Update**: Vollständige UI- und OCR-Modellunterstützung für Englisch, Türkisch, Französisch, Deutsch, Spanisch, Italienisch, Russisch, Japanisch, Chinesisch und Koreanisch sowie `gh-releases-zsync`-AppImage-Updatemetadaten und `.zsync`-Artefakte für AppManager / AppImageUpdate
+### Textbearbeitung, Layout & Design
+*   **Nahtlose Rich-Text-Bearbeitung & Textumbruch**: Transparenter Direkt-Editor mit 8 Eck-/Kanten-Ziehpunkten, dynamischem Umbruch an die Rahmenbreite, Teilauswahl-Formatierung (wortweise Schriftart, Größe, Farbe, Fett, Kursiv, Unterstrichen, Durchgestrichen, Hyperlinks, Hoch-/Tiefgestellt, Zeichenabstand, horizontale Skalierung), **Weitere Formate**-Popover (Aufzählungen/nummerierte Listen, Blocksatz, Zeilen- & Absatzabstand) und nativem Multi-Run-PyMuPDF-PDF-Baking
+*   **Objekt- & Inhaltsbearbeitung**: Bestehende Textblöcke auswählen, bearbeiten, löschen oder hinzufügen, granulare Wortauswahl mit präziser Textmarkierung durchführen und Objekte frei auf der Seite verschieben oder umgestalten
+*   **Schriftarten-Engine**: Schriftfamilien- und Schriftbreitenabgleich über Linux Fontconfig (`fc-match`)
+*   **Bilder & Vektorgrafiken**: Bilder mit Alpha-Transparenzerhaltung einfügen, Formen hinzufügen (Rechtecke, Ellipsen, Häkchen, Kreuze) sowie Freihand-Stift und Textmarker mit Bézier-Glättung und Vektorskalierung zeichnen
+*   **Klon- & Ausbessern-Werkzeug (`C`)**: Saubere Hintergrund-Abtastung mit Sofort-Überschreiben (`Enter` / `T`)
+*   **Symbole & Sonderzeichen**: Integrierte Einfügefunktion für Sonderzeichen, Symbole und Emojis
 
-*   Dediziertes Libadwaita-Einstellungsfenster (`Strg+,`) mit anpassbarer Werkzeugleiste, Workflow-Profilen, Hauptmenü-Voreinstellungen und automatischem Wechsel zum Auswahlwerkzeug (`Umschalt`-Umkehrung)
-*   Tabübergreifendes Seiten-Drag-and-Drop (mit 350 ms Tab-Hover-Wechsel), dauerhafte Seiten-Zwischenablage (`Strg+Umschalt+C` / `V` / `D`) und Seitenbereichs-Transfer mit vollständigem Rückgängig/Wiederholen
-*   ISO-32000-Rich-Text-Unterstützung in ausfüllbaren AcroForm-Feldern (`/RV`, `/DS`, synthetisierte `/AP /N`-Streams) mit schwebender Fett/Kursiv/Unterstrichen/Größe/Farbe-Mini-Symbolleiste (`Strg+B` / `I` / `U`) und Formular-Editor-Schalter
-*   Bidirektionale SyncTeX-LaTeX-Integration (`--synctex-forward` Einzelinstanz-IPC + Highlight-Puls, `Strg+Klick`- & Kontextmenü-Rückwärtssuche mit externen Editor-Voreinstellungen sowie 400-ms-Live-Auto-Reload)
-*   Fortlaufendes vertikales Seitenscrollen mit Viewport-Culling, direktionalem Prefetching und fraktionaler Skalierung (HiDPI / 4K / Retina)
-*   Interaktive AcroForms-Engine: Ausfüllen von Textfeldern, Kontrollkästchen, Optionsfeldern und Dropdowns im Ansichtsmodus sowie Vektor-Flattening
-*   Interaktives Formular-Erstellungswerkzeug (`B`) zum Erstellen, Ausrichten und Konfigurieren neuer AcroForm-Felder
-*   PAdES-Baseline-Digitalsignaturen mit PKCS#12-Zertifikaten und PKCS#11-Hardware-Sicherheits-Tokens / Smartcards (HSMs)
-*   RFC 3161 kryptografischer Zeitstempeldienst mit konfigurierbarer TSA-Authentifizierung
-*   Nicht-blockierende Signaturprüfung beim Öffnen mit interaktivem Statusbalken und X.509-Zertifikatsinspektor
-*   Dauerhafte kryptografische Schwärzung (`Shift+R`) mit automatischer PII-Erkennung (Kreditkarten, E-Mails, Telefone, Regex) und Tiefenbereinigung
-*   Multithreaded Streaming-OCR-Texterkennung mit Live-Fortschrittsanzeige und 7 neuronalen Sprachmodellen
-*   OCR-Bereichswerkzeug (`O`) zur sofortigen Textextraktion und Textebenen-Zuverlässigkeitsinspektor (`Ctrl+Alt+O`)
-*   Haftnotizen mit Farben, Autoren-Metadaten, Antwort-Threads und Anmerkungs-Seitenleiste
-*   Vektor-Genehmigungsstempel (Genehmigt, Vertraulich, Entwurf, dynamische Benutzer-/Datumsstempel)
-*   Präzisions-Messwerkzeuge: Lineal zur Abstandsmessung (`U`) mit Skalierung und Polygon-Flächenmessung (`A`)
-*   PDF-Komprimierung mit Zielgrößen-Optimierer und direktem visuellen Qualitätsvergleich
-*   AES-256-Dokumentenverschlüsselung und lokaler sicherer Passwort-Tresor
-*   Klon- & Ausbessern-Werkzeug (`C`) mit Hintergrund-Abtastung und Sofort-Überschreiben (`Enter` / `T`)
-*   Interaktive Kurzanleitung & Handbuch mit 4 Tabs, Tastaturkürzeln und Live-Suchfilter (`F1` / `Ctrl+F`)
-*   PDF-Dateien mit anpassbaren Seitenabmessungen und automatischer Einheitenumrechnung erstellen (mm, cm, in, pt, px)
-*   PDF-Dateien öffnen und anzeigen
-*   PDF-Dateien zusammenführen mit visueller Seitenanordnung per Drag-and-Drop
-*   Bestehende Textblöcke auf einer Seite auswählen
-*   Ausgewählten Text bearbeiten oder löschen
-*   Neue Textblöcke zu Seiten hinzufügen
-*   Bilder mit Alpha-Transparenzerhaltung einfügen
-*   Unterstützung von Schriftfamilien und Schriftbreiten über die Linux Fontconfig (`fc-match`)-Engine
-*   Objekte innerhalb des Dokuments verschieben und neu positionieren
-*   Schriftart, -größe, -farbe und Textauszeichnungen anpassen
-*   Granulare Wortauswahl und präzise Textmarkierung
-*   Vektorformen hinzufügen (Rechtecke, Ellipsen, Häkchen, Kreuze)
-*   Freihand-Stift und Textmarker mit Bézier-Glättung und Vektorskalierung
-*   Sonderzeichen und Symbole
-*   Bearbeitete PDF-Dateien speichern und Schnellspeichern (`Strg + S`)
-*   PDF-Export in DOCX-, PPTX-, ODT-, ODP- und TXT-Formate mit der nativen anyconvert-Engine
-*   Sicheres Speichern (Safe Save) und Eingeschränkter Modus (Sicherer Modus)
-*   Vollständiger mehrstufiger Rückgängig-/Wiederholen-Verlauf (`Strg + Z` / `Strg + Y`)
-*   Präzises zeigerzentriertes fokales Zoomen (`Strg + Mausrad` und `Strg + + / - / 0`)
-*   Seiten in PDFs hinzufügen, entfernen und um 90 Grad drehen
-*   Sicheres Speichern (Safe Save)
-*   Eingeschränkter Modus (Safe Mode)
-*   Vollständige mehrstufige Rückgängig-/Wiederholen-Historie (`Strg + Z` / `Strg + Y`)
-*   Präziser zeigerzentrierter Fokus-Zoom (`Strg + Mausrad` und `Strg + + / - / 0`)
-*   Seiten in PDF-Dokumenten hinzufügen oder löschen
+### Lesen, Navigation & Arbeitsbereich
+*   **Dokumentenansicht & Zoom**: PDFs öffnen, anzeigen, speichern und schnellspeichern (`Strg+S`) mit fortlaufendem vertikalen Scrollen, Viewport-Culling, direktionalem Prefetching und präzisem zeigerzentrierten Fokus-Zoom (`Strg+Mausrad` und `Strg+ + / - / 0`)
+*   **Leistungsstarkes Lesen & Geteilte Ansicht (`F8`)**: Komfortfilter Intelligente Dunkel-Invertierung, Sepia und Hoher Kontrast, zweiseitige Buchansicht (Facing Spread) und unabhängige geteilte Zwei-Fenster-Ansicht
+*   **Einklappbare linke Seitenleiste (`F9` / `Strg+\`)**: Einheitlicher Umschalter für Seitenvorschaubilder, interaktiven Lesezeichen- / Inhaltsverzeichnis-Editor (Hinzufügen, Umbenennen, Einrücken/Ausrücken, Neuordnen, Löschen, automatische Erstellung aus Überschriften) und anklickbare **Gefundene Texte**-Suchergebnisse mit Kontextausschnitten
+*   **Suche, Links & Befehlspalette**: Live-Regex-Suche (`.*`), Fuzzy-Befehlspalette (`Strg+K`), interaktive `LINK_GOTO`-, `LINK_NAMED`- und URI-Hyperlinks, intelligente visuelle Erkennung von Inhaltsverzeichnis-Links + Einbettung über **Inhaltsverzeichnis verlinken** sowie `Alt+Links` / `Alt+Rechts` Navigationsverlauf
+*   **Multi-Tab & Schwebende Paletten**: Multi-Dokument-Tabs und abkoppelbare kompakte schwebende Paletten (Werkzeugraster, Formatierungs-/Eigenschaftsleiste, linke Navigations-Seitenleiste, rechte Anmerkungs-Seitenleiste) mit **Alle andocken**
+
+### Seiten & Dokumenten-Engineering
+*   **Seiten erstellen & organisieren**: Eigene PDFs mit automatischer Einheitenumrechnung (`mm`, `cm`, `in`, `pt`, `px`) erstellen, Seiten hinzufügen, entfernen, drehen sowie visuell zuschneiden oder Ränder beschneiden
+*   **Zusammenführen & Tab-übergreifender Transfer**: PDFs mit Drag-and-Drop-Reihenfolge zusammenführen, tabübergreifendes Seiten-Drag-and-Drop (mit 350 ms Tab-Hover-Wechsel), dauerhafte Seiten-Zwischenablage (`Strg+Umschalt+C` / `V` / `D`) und Mehrseiten-Bereichstransfer mit vollständigem Rückgängig/Wiederholen
+*   **Teilen, Ausschießen & Stapel-Stempel**: PDF teilen, Seiten extrahieren, Seitengröße ändern / N-Up- / Broschüren-Ausschießen (Imposition) sowie Stapel-Wasserzeichen, Kopf-/Fußzeilen, Seitenzahlen und Bates-Nummerierung
+*   **PDF-Vergleich nebeneinander**: Visueller und Text-Diff mit strukturiertem Berichtsexport
+
+### Formulare, Signaturen & Sicherheit
+*   **Interaktive AcroForms & Rich Text**: Textfelder, Kontrollkästchen, Optionsfelder und Dropdowns direkt im Ansichtsmodus ausfüllen, mit ISO-32000-Rich-Text (`/RV`, `/DS`, synthetisierte `/AP /N`), schwebender Formatierungs-Mini-Symbolleiste (`Strg+B` / `I` / `U`) und Vektor-Flattening
+*   **Interaktiver Formular-Builder (`B`)**: Neue AcroForm-Felder erstellen, ausrichten, gestalten und konfigurieren
+*   **PAdES-Digitalsignaturen & Zeitstempel**: PAdES-Baseline-Signierung über PKCS#12-Softwarezertifikate und PKCS#11-Hardware-Tokens / Smartcards (HSMs), kryptografischer RFC 3161-Zeitstempel mit konfigurierbarer TSA-Authentifizierung sowie nicht-blockierende Prüfung beim Öffnen mit Statusbalken und X.509-Zertifikatsinspektor
+*   **Schwärzung, Bereinigung & Verschlüsselung**: Dauerhafte kryptografische Schwärzung (`Umschalt+R`) mit automatischer PII-Suche (SSN, Kreditkarten, E-Mails, Telefone, Regex), tiefe Dokumentbereinigung, AES-256-Passwortverschlüsselung mit lokalem sicherem Tresor sowie Sicheres Speichern (Safe Save) / Eingeschränkter Modus (Safe Mode)
+
+### OCR, Anmerkungen & Messung
+*   **Streaming-OCR-Engine**: Multithreaded OCR mit Live-Fortschrittsanzeige, Pause/Fortsetzen und 7 neuronalen Sprachmodellen
+*   **OCR-Bereichswerkzeug (`O`)**: Sofortige Textextraktion aus Bereichen und Textebenen-Zuverlässigkeitsinspektor (`Strg+Alt+O`)
+*   **Haftnotizen & Stempel**: Anpassbare Notizen mit Autoren-Metadaten, Antwort-Threads, Anmerkungs-Seitenleiste und Vektor-Genehmigungsstempeln (Genehmigt, Vertraulich, Entwurf sowie dynamische Benutzer-/Datumsstempel)
+*   **Präzisionsmessung**: Abstandsmessungs-Lineal (`U`) mit Skalenkalibrierung und Polygon-Flächenmessung (`A`)
+
+### Inspektion, Export & Entwickler-Workflows
+*   **Dokumentinspektor (`Strg+I`) & Ebenen**: Dokumenteigenschaften, Größenanalyse, Schriftarten- & Eingebettete-Anhänge-Inspektor, Raw-Xref-Inspektor und Umschaltpanel für PDF-Ebenen (OCG)
+*   **Komprimierung & Qualitätsprüfung**: PDF-Komprimierung mit Zielgrößen-Optimierer und visuellem Vergleich nebeneinander
+*   **Nativer Export (`anyconvert`)**: PDFs ohne LibreOffice in DOCX, PPTX, ODT, ODP und TXT exportieren
+*   **Bidirektionales SyncTeX**: `--synctex-forward` Einzelinstanz-IPC mit Highlight-Puls, `Strg+Klick`- und Kontextmenü-Rückwärtssuche mit externen Editor-Voreinstellungen sowie 400 ms entprelltes Live-Auto-Reload
+*   **Mehrstufiges Rückgängig/Wiederholen**: Umfassender Rückgängig-/Wiederholen-Verlauf (`Strg+Z` / `Strg+Y`)
+
+### Leistung, Lokalisierung & Plattform
+*   **Performance- & Speicher-Engine für große Dateien**: Extraktionsfreier Schnellpfad im Ansichtsmodus für gescannte/OCR-PDFs von 30 MB–247 MB, lockfreie Worker-Handles, Multi-Core-Rasterizer-Pool, verzögertes Laden von Bildern (Lazy Loading), begrenzte LRU-Caches, vektorisierte LUT-Farbfilter/Druckkonvertierung und nicht-blockierende komplexe Dialoge
+*   **Lokalisierung in 10 Sprachen**: Vollständige UI- und README-Parität für Englisch, Türkisch, Französisch, Deutsch, Spanisch, Italienisch, Russisch, Japanisch, Chinesisch und Koreanisch
+*   **Einstellungen & Anleitung**: Dediziertes Libadwaita-Einstellungsfenster (`Strg+,`) mit anpassbarer Reihenfolge/Sichtbarkeit der Seitenleisten-Werkzeugleiste, Workflow-Voreinstellungen, Hamburger-Menü-Layouts, konsistenten oberen Kopfzeilen-Tabs über alle Sprachen hinweg, automatischem Wechsel zu Auswahl (`Umschalt`-Umkehrung) und interaktiver 4-Tab-Kurzanleitung (`F1` / `Strg+F`)
+*   **Desktop-Integration & Eco-Modus**: Eco- / Low-Hardware-Leistungsmodus, fraktionale HiDPI- / 4K- / Retina-Skalierung, AppImage-`gh-releases-zsync`-Auto-Update-Metadaten mit `.zsync`-Artefakten und eingebettetem `.DirIcon` für Dateimanager-Vorschaubilder
 
 ### Nativer Dokumentenexport (anyconvert)
 

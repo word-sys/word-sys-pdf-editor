@@ -43,61 +43,51 @@ Licencia: **GPL-3.0-or-later**
 
 ## Características principales
 
+### Edición de texto, diseño y maquetación
 *   **Edición fluida in situ de cuadros de texto enriquecido y reflujo**: Editor transparente in situ con 8 tiradores de redimensionamiento en esquinas y bordes, reflujo en tiempo real según el ancho del contenedor, estilo de selección parcial (fuentes, tamaños, colores, negrita, cursiva, subrayado, tachado, hipervínculos, superíndice, subíndice, espaciado entre caracteres y escala horizontal por palabra), menú emergente **Más formato** (listas con viñetas o numeradas, alineación justificada, interlineado y espaciado entre párrafos) y grabado nativo multi-tramo en PDF con PyMuPDF
-*   **Motor de rendimiento y optimización de memoria para archivos grandes**: Ruta rápida sin extracción en modo visualización para un desplazamiento fluido en archivos PDF escaneados o con OCR de 30 MB a 247 MB, manejadores de trabajo sin bloqueos, grupo de rasterizadores multinúcleo, carga diferida de imágenes, cachés LRU acotadas, filtros de color y conversión de impresión LUT vectorizados, y diálogos pesados no bloqueantes
-*   **Barra lateral izquierda plegable (`F9` / `Ctrl+\`)**: Selector unificado que combina miniaturas de páginas, editor interactivo de marcadores / tabla de contenido (Añadir, Renombrar, Aumentar/Disminuir sangría, Reordenar, Eliminar y Generación automática de tabla de contenido a partir de encabezados) y resultados de búsqueda **Textos encontrados** clicables con fragmentos de contexto
-*   **Enlaces internos en página e historial de navegación**: Enlaces interactivos `LINK_GOTO`, `LINK_NAMED`, hipervínculos URI, detección visual inteligente de enlaces de tabla de contenido en página + incrustación **Vincular tabla de contenido interna** e historial de navegación (`Alt+Izquierda` / `Alt+Derecha`)
-*   **Paletas flotantes compactas desacoplables**: Desacople la cuadrícula de herramientas, la barra superior de formato/propiedades, la barra lateral izquierda de navegación y la barra lateral derecha de anotaciones en paneles flotantes con opción **Acoplar todo**
-*   **Modos avanzados de lectura y vista dividida en doble panel (`F8`)**: Filtros de color para comodidad de lectura (Modo oscuro inteligente invertido, Sepia, Alto contraste), diseño de libro a dos páginas enfrentadas y vista dividida independiente en doble panel
-*   **Recorte visual de páginas, propiedades, paleta de comandos y capas**: Herramienta visual de recorte de página / ajuste de márgenes, Propiedades del documento y desglose de tamaño / Archivos adjuntos incrustados / Inspector Xref sin procesar (`Ctrl+I`), Paleta de comandos difusa (`Ctrl+K`) + búsqueda con expresiones regulares (`.*`) y panel de control de capas PDF (OCG)
-*   **Kit de herramientas profesional de ingeniería PDF**: Dividir PDF / Extractor de páginas / Imposición N-Up y folletos, Marcas de agua / Encabezados / Pies de página / Numeración de páginas y Bates por lotes, y Comparación de PDF lado a lado (diferencias visuales y de texto + exportación de informes)
-*   **Localización en 10 idiomas y actualización automática de AppImage**: Interfaz completa y compatibilidad de modelos OCR en inglés, turco, francés, alemán, español, italiano, ruso, japonés, chino y coreano, además de metadatos de actualización `gh-releases-zsync` y archivos `.zsync` para AppManager / AppImageUpdate
+*   **Edición de objetos y contenido**: Seleccionar, editar, eliminar o añadir bloques de texto, realizar selección granular de palabras con resaltado preciso y reposicionar o cambiar el estilo de objetos libremente en la página
+*   **Motor tipográfico**: Coincidencia de familias y grosores tipográficos respaldada por Linux Fontconfig (`fc-match`)
+*   **Imágenes y gráficos vectoriales**: Insertar imágenes preservando la transparencia alfa, añadir formas (Rectángulos, Elipses, Marcas de verificación, Cruces) y dibujar trazos a mano alzada con lápiz y resaltador con suavizado de Bézier y escalado vectorial
+*   **Herramienta de clonación y parcheado (`C`)**: Muestreo limpio de fondo con entrada instantánea de texto de sustitución (`Enter` / `T`)
+*   **Símbolos y caracteres especiales**: Inserción integrada de caracteres especiales, símbolos y emojis
 
-*   Ventana de Preferencias Libadwaita dedicada (`Ctrl+,`) con barra de herramientas personalizable, perfiles de trabajo, diseños del menú principal y cambio automático a Selección (anulación con `Mayús`)
-*   Arrastrar y soltar páginas entre pestañas (cambio al pasar el cursor 350 ms), portapapeles de páginas persistente (`Ctrl+Mayús+C` / `V` / `D`) y transferencia de rangos de páginas con Deshacer/Rehacer completo
-*   Soporte ISO 32000 de texto enriquecido en campos AcroForm (`/RV`, `/DS`, `/AP /N`) con minibarra flotante Negrita/Cursiva/Subrayado/Tachado/Tamaño/Color (`Ctrl+B` / `I` / `U`) y conmutador en el Creador de formularios
-*   Integración SyncTeX LaTeX bidireccional (`--synctex-forward` IPC de instancia única + pulso de resaltado, búsqueda inversa con `Ctrl+Clic` y menú contextual con editores externos, y recarga automática en vivo de 400 ms)
-*   Desplazamiento vertical continuo de páginas con renderizado optimizado (viewport culling), precarga direccional y escalado fraccionario (HiDPI / 4K / Retina)
-*   Motor interactivo de AcroForms: rellenado directo de campos de texto, casillas de verificación, botones de radio y listas desplegables en modo visualización, y acoplado vectorial
-*   Herramienta interactiva de creación de formularios (`B`) para diseñar, alinear y configurar nuevos campos AcroForm
-*   Firmas digitales PAdES Baseline mediante certificados de software PKCS#12 y tokens de seguridad de hardware PKCS#11 / tarjetas inteligentes (HSM)
-*   Integración de sellado de tiempo criptográfico RFC 3161 con autenticación TSA personalizada
-*   Verificación no bloqueante de firmas al abrir con barra interactiva de estado e inspector de certificados X.509
-*   Redacción criptográfica permanente (`Shift+R`) con detección automática de datos confidenciales (tarjetas, correos, teléfonos, regex) y desinfección profunda
-*   Motor de reconocimiento óptico de caracteres (OCR) multifilamento en segundo plano con progreso en vivo y 7 modelos neuronales
-*   Herramienta de región OCR (`O`) para extracción instantánea de texto e inspector de nivel de confianza (`Ctrl+Alt+O`)
-*   Notas adhesivas con colores personalizables, metadatos de autor, hilos de respuesta y barra lateral de anotaciones
-*   Sellos vectoriales de aprobación (Aprobado, Confidencial, Borrador, sellos dinámicos de usuario/fecha)
-*   Herramientas de medición de precisión: Regla de distancia (`U`) con escalas calibradas y medición de área poligonal (`A`)
-*   Compresión inteligente de PDF con optimizador de tamaño objetivo y comparativa visual lado a lado
-*   Cifrado de documentos mediante contraseña AES-256 y baúl seguro local de contraseñas
-*   Herramienta de clonación y parcheado (`C`) con muestreo limpio de fondo e inserción de texto directo (`Enter` / `T`)
-*   Guía interactiva de inicio rápido con 4 pestañas, atajos de herramientas y filtrado de búsqueda en directo (`F1` / `Ctrl+F`)
-*   Crear archivos PDF con dimensiones de página personalizadas y conversión automática de unidades (mm, cm, in, pt, px)
-*   Abrir y visualizar documentos PDF
-*   Combinar y unir archivos PDF con ordenación visual mediante arrastrar y soltar
-*   Seleccionar bloques de texto existentes en una página
-*   Editar o eliminar texto seleccionado
-*   Añadir nuevos bloques de texto en cualquier página
-*   Insertar imágenes preservando la transparencia alfa
-*   Soporte de familias y grosores tipográficos mediante el motor Linux Fontconfig (`fc-match`)
-*   Mover y reposicionar objetos en el documento
-*   Modificar tipografía, tamaño, color y decoración de texto
-*   Selección granular de palabras y resaltado preciso
-*   Añadir formas vectoriales (Rectángulos, Elipses, Marcas de verificación, Cruces)
-*   Trazado libre de lápiz y resaltador con suavizado de Bézier y escalado vectorial
-*   Caracteres especiales y símbolos
-*   Guardar documentos PDF modificados y Guardado rápido (`Ctrl + S`)
-*   Exportar PDF a DOCX, PPTX, ODT, ODP y TXT con el motor nativo anyconvert
-*   Guardado seguro (Safe Save) y Modo Restringido (Modo Seguro)
-*   Historial completo de Deshacer / Rehacer multinivel (`Ctrl + Z` / `Ctrl + Y`)
-*   Zoom focal de precisión centrado en el cursor (`Ctrl + Rueda del ratón` y `Ctrl + + / - / 0`)
-*   Añadir/eliminar páginas y rotar páginas 90 grados en archivos PDF
-*   Guardado seguro (Safe Save)
-*   Modo restringido (Safe Mode)
-*   Historial multinivel completo de Deshacer/Rehacer (`Ctrl + Z` / `Ctrl + Y`)
-*   Zoom focal centrado en el puntero (`Ctrl + Rueda` y `Ctrl + + / - / 0`)
-*   Añadir y eliminar páginas en archivos PDF
+### Lectura, navegación y espacio de trabajo
+*   **Visualización de documentos y zoom**: Abrir, visualizar, guardar y Guardado rápido (`Ctrl+S`) de archivos PDF con desplazamiento vertical continuo, renderizado optimizado por área visible (viewport culling), precarga direccional y zoom focal de precisión centrado en el puntero (`Ctrl+Scroll` y `Ctrl+ + / - / 0`)
+*   **Lectura avanzada y vista dividida (`F8`)**: Filtros de comodidad visual (Modo oscuro inteligente invertido, Sepia y Alto contraste), diseño de libro a dos páginas enfrentadas y vista dividida independiente en doble panel
+*   **Barra lateral izquierda plegable (`F9` / `Ctrl+\`)**: Selector unificado que combina miniaturas de páginas, editor interactivo de marcadores / tabla de contenido (Añadir, Renombrar, Aumentar/Disminuir sangría, Reordenar, Eliminar y Generación automática a partir de encabezados) y resultados de búsqueda **Textos encontrados** clicables con fragmentos de contexto
+*   **Búsqueda, enlaces y paleta de comandos**: Búsqueda en tiempo real con expresiones regulares (`.*`), Paleta de comandos difusa (`Ctrl+K`), enlaces interactivos `LINK_GOTO`, `LINK_NAMED` e hipervínculos URI, detección visual inteligente de enlaces de tabla de contenido en página + incrustación **Vincular tabla de contenido interna**, e historial de navegación `Alt+Left` / `Alt+Right`
+*   **Multipestaña y paletas flotantes**: Pestañas para múltiples documentos y paneles flotantes compactos desacoplables (cuadrícula de herramientas, barra superior de formato/propiedades, barra lateral izquierda de navegación y barra lateral derecha de anotaciones) con **Acoplar todo**
+
+### Páginas e ingeniería documental
+*   **Crear y organizar páginas**: Crear archivos PDF personalizados con conversión automática de unidades (`mm`, `cm`, `in`, `pt`, `px`), añadir, eliminar, rotar y recortar visualmente páginas o ajustar márgenes
+*   **Combinación y transferencia entre pestañas**: Combinar archivos PDF con ordenación mediante arrastrar y soltar, arrastrar y soltar páginas entre pestañas (con cambio de pestaña al pasar el cursor tras 350 ms), portapapeles de páginas persistente (`Ctrl+Shift+C` / `V` / `D`) y transferencia de rangos de páginas con Deshacer/Rehacer completo
+*   **División, imposición y sellado por lotes**: Dividir PDF, extractor de páginas, redimensionado de páginas / imposición N-Up y folletos, y marcas de agua, encabezados, pies de página, numeración de páginas y numeración Bates por lotes
+*   **Comparación de PDF lado a lado**: Diferencias visuales y de texto con exportación de informes estructurados
+
+### Formularios, firmas y seguridad
+*   **AcroForms interactivos y texto enriquecido**: Rellenar campos de texto, casillas de verificación, grupos de radio y listas desplegables directamente en modo visualización, con texto enriquecido ISO 32000 (`/RV`, `/DS`, `/AP /N` sintetizado), minibarra flotante de formato (`Ctrl+B` / `I` / `U`) y acoplado vectorial
+*   **Creador interactivo de formularios (`B`)**: Crear, alinear, dar estilo y configurar nuevos campos AcroForm
+*   **Firmas digitales PAdES y sellado de tiempo**: Firma PAdES Baseline mediante certificados de software PKCS#12 y tokens de hardware PKCS#11 / tarjetas inteligentes (HSM), sellado de tiempo criptográfico RFC 3161 con autenticación TSA personalizada y verificación no bloqueante al abrir con barra de estado e inspector de certificados X.509
+*   **Redacción, desinfección y cifrado**: Redacción criptográfica permanente (`Shift+R`) con búsqueda automática de datos personales (SSN, tarjetas de crédito, correos electrónicos, teléfonos, expresiones regulares), desinfección profunda de documentos, cifrado con contraseña AES-256 con baúl seguro local, y Guardado seguro (Safe Save) / Modo restringido (Modo seguro)
+
+### OCR, anotaciones y medición
+*   **Motor OCR en flujo continuo**: OCR multifilamento con progreso en vivo, pausa/reanudación y 7 modelos neuronales de idioma
+*   **Herramienta de región OCR (`O`)**: Extracción instantánea de texto de área e inspector de capa de confianza (`Ctrl+Alt+O`)
+*   **Notas adhesivas y sellos**: Notas personalizables con metadatos de autor, hilos de respuesta, barra lateral de anotaciones y sellos vectoriales de aprobación (Aprobado, Confidencial, Borrador y sellos dinámicos de usuario/fecha)
+*   **Medición de precisión**: Regla de distancia (`U`) con calibración de escalas y medición de área poligonal (`A`)
+
+### Inspección, exportación y flujos de desarrollo
+*   **Inspector de documentos (`Ctrl+I`) y capas**: Propiedades del documento, desglose de tamaño, inspector de fuentes y archivos adjuntos incrustados, inspector Xref sin procesar y panel de control de capas PDF (OCG)
+*   **Compresión y control de calidad**: Compresión de PDF con optimizador de tamaño objetivo y comparativa visual lado a lado
+*   **Exportación nativa (`anyconvert`)**: Exportar archivos PDF a DOCX, PPTX, ODT, ODP y TXT sin LibreOffice
+*   **SyncTeX bidireccional**: IPC de instancia única `--synctex-forward` con pulso de resaltado, búsqueda inversa mediante `Ctrl+Click` y menú contextual con preajustes de editores externos, y recarga automática en vivo de PDF con rebote de 400 ms
+*   **Deshacer/Rehacer multinivel**: Historial completo de Deshacer/Rehacer (`Ctrl+Z` / `Ctrl+Y`)
+
+### Rendimiento, localización y plataforma
+*   **Motor de rendimiento y memoria para archivos grandes**: Ruta rápida sin extracción en modo visualización para archivos PDF escaneados o con OCR de 30 MB a 247 MB, manejadores de trabajo sin bloqueos, grupo de rasterizadores multinúcleo, carga diferida de imágenes, cachés LRU acotadas, filtros de color y conversión de impresión LUT vectorizados, y diálogos pesados no bloqueantes
+*   **Localización en 10 idiomas**: Paridad completa de interfaz y README en inglés, turco, francés, alemán, español, italiano, ruso, japonés, chino y coreano
+*   **Preferencias y guía**: Ventana dedicada de Preferencias Libadwaita (`Ctrl+,`) con ordenación y visibilidad personalizables de la barra de herramientas lateral, preajustes de flujo de trabajo, diseños del menú hamburguesa, pestañas superiores de encabezado consistentes entre idiomas, cambio automático a Selección (anulación con `Shift`) y guía interactiva de inicio rápido de 4 pestañas (`F1` / `Ctrl+F`)
+*   **Integración con el escritorio y modo Eco**: Modo Eco / rendimiento para hardware limitado, escalado fraccionario HiDPI / 4K / Retina, metadatos de actualización automática AppImage `gh-releases-zsync` con artefactos `.zsync`, y `.DirIcon` incrustado para miniaturas del gestor de archivos
 
 ### Exportación nativa de documentos (anyconvert)
 
