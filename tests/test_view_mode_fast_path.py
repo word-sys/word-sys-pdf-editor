@@ -781,6 +781,48 @@ class TestAppImageUpdateMetadata(unittest.TestCase):
         ):
             self.assertIn(required, wf_text)
 
+    def test_build_script_stages_appdir_root_png_and_diricon(self):
+        import struct
+
+        desktop_src = (self._repo_root() / "word-sys-pdf-editor.desktop").read_text(encoding="utf-8")
+        self.assertIn("Icon=f-pv1", desktop_src.splitlines())
+
+        icon_path = self._repo_root() / "word_sys_pdf_editor" / "img" / "f-pv1.png"
+        self.assertTrue(icon_path.is_file(), f"Missing PNG icon: {icon_path}")
+        header = icon_path.read_bytes()[:24]
+        self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(header[12:16], b"IHDR")
+        width, height = struct.unpack(">II", header[16:24])
+        self.assertEqual((width, height), (256, 256))
+
+        script = self._read_build_script()
+        copy_icon = "cp word_sys_pdf_editor/img/f-pv1.png AppDir/f-pv1.png"
+        copy_diricon = "cp word_sys_pdf_editor/img/f-pv1.png AppDir/.DirIcon"
+        chmod_cmd = "chmod 644 AppDir/f-pv1.png AppDir/.DirIcon"
+        package_cmd = "build_tmp/linuxdeploy --appdir AppDir --output appimage"
+
+        for token in (copy_icon, copy_diricon, chmod_cmd, package_cmd):
+            self.assertIn(token, script)
+
+        self.assertLess(script.index(copy_icon), script.index(package_cmd))
+        self.assertLess(script.index(copy_diricon), script.index(package_cmd))
+        self.assertLess(script.index(chmod_cmd), script.index(package_cmd))
+
+    def test_github_workflow_verifies_embedded_diricon_in_appimage(self):
+        wf_path = self._repo_root() / ".github" / "workflows" / "build.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+
+        for required in (
+            "squashfs-tools",
+            "test -f AppDir/.DirIcon && test ! -L AppDir/.DirIcon",
+            "test -f AppDir/f-pv1.png && test ! -L AppDir/f-pv1.png",
+            'b"hsqs"',
+            'unsquashfs -o "$OFFSET" -f -d "$TMP_DIR" "$APPIMAGE" .DirIcon f-pv1.png',
+            ".DirIcon",
+            "f-pv1.png",
+        ):
+            self.assertIn(required, wf_text)
+
 
 if __name__ == "__main__":
     unittest.main()

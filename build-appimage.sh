@@ -181,6 +181,11 @@ if [ -d "/usr/share/glib-2.0/schemas" ] && [ ! -f "AppDir/usr/share/glib-2.0/sch
     fi
 fi
 
+echo "--- Staging AppDir root PNG icon and .DirIcon ---"
+cp word_sys_pdf_editor/img/f-pv1.png AppDir/f-pv1.png
+cp word_sys_pdf_editor/img/f-pv1.png AppDir/.DirIcon
+chmod 644 AppDir/f-pv1.png AppDir/.DirIcon
+
 echo "--- Generating AppImage ---"
 APPIMAGE_FILENAME="word-sys-pdf-editor-${ARCH_NAME}.AppImage"
 ZSYNC_FILENAME="${APPIMAGE_FILENAME}.zsync"

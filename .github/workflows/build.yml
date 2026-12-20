@@ -51,6 +51,7 @@ jobs:
             debhelper \
             desktop-file-utils \
             rsync \
+            squashfs-tools \
             zip \
             zsync \
             p7zip-full
@@ -86,6 +87,59 @@ jobs:
           test "$(grep -c "^X-AppImage-Arch=${{ matrix.arch }}\$" "$DESKTOP_FILE")" -eq 1
           test "$(grep -c '^X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor$' "$DESKTOP_FILE")" -eq 1
           test "$(grep -c '^X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor$' "$DESKTOP_FILE")" -eq 1
+
+          test -f AppDir/.DirIcon && test ! -L AppDir/.DirIcon
+          test -f AppDir/f-pv1.png && test ! -L AppDir/f-pv1.png
+
+          OFFSET="$(python3 - "$APPIMAGE" << 'PY'
+          import struct, sys
+          path = sys.argv[1]
+          with open(path, "rb") as fh:
+              h = fh.read(64)
+              if len(h) < 16 or h[:4] != b"\x7fELF":
+                  raise SystemExit("Not an ELF file")
+              if h[4] == 1:
+                  hdr_len, shoff_at, shoff_fmt, shent_at = 52, 32, "I", 46
+              elif h[4] == 2:
+                  hdr_len, shoff_at, shoff_fmt, shent_at = 64, 40, "Q", 58
+              else:
+                  raise SystemExit(f"Unsupported ELF class: {h[4]}")
+              if len(h) < hdr_len:
+                  raise SystemExit("Truncated ELF header")
+              endian = ">" if h[5] == 2 else "<"
+              shoff = struct.unpack_from(endian + shoff_fmt, h, shoff_at)[0]
+              shentsize, shnum = struct.unpack_from(endian + "HH", h, shent_at)
+              offset = shoff + shnum * shentsize
+              fh.seek(offset)
+              magic = fh.read(4)
+              if magic != b"hsqs":
+                  raise SystemExit(f"Expected SquashFS magic 'hsqs' at {offset}, got {magic!r}")
+              print(offset)
+          PY
+          )"
+          echo "SquashFS payload offset: $OFFSET"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          unsquashfs -o "$OFFSET" -f -d "$TMP_DIR" "$APPIMAGE" .DirIcon f-pv1.png
+          python3 - "$TMP_DIR" << 'PY'
+          import os, struct, sys
+          root = sys.argv[1]
+          for name in (".DirIcon", "f-pv1.png"):
+              p = os.path.join(root, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  raise SystemExit(f"{name} is missing, symlinked, or not a regular file")
+              with open(p, "rb") as fh:
+                  header = fh.read(24)
+              if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+                  raise SystemExit(f"{name} is not a valid PNG file")
+              w, h = struct.unpack(">II", header[16:24])
+              if (w, h) != (256, 256):
+                  raise SystemExit(f"{name} has unexpected dimensions {w}x{h}")
+              print(f"Verified embedded {name}: PNG {w}x{h}")
+          PY
+          rm -rf "$TMP_DIR"
+          trap - EXIT
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
