@@ -5423,6 +5423,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_ocr.connect('activate', self.on_ocr_document)
         self.add_action(action_ocr)
 
+        action_export_ocr_pdf = Gio.SimpleAction.new('export_ocr_pdf', None)
+        action_export_ocr_pdf.connect('activate', self.on_export_ocr_pdf)
+        self.add_action(action_export_ocr_pdf)
+
         action_manage_stamps = Gio.SimpleAction.new('manage_stamps', None)
         action_manage_stamps.connect('activate', self.on_manage_stamps)
         self.add_action(action_manage_stamps)
@@ -5754,6 +5758,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("save_as").set_enabled(has_doc)
         for act_name in (
             "export_as",
+            "export_ocr_pdf",
             "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
             "export_html", "export_md", "export_epub", "export_svg",
             "export_typst", "export_latex", "export_json",
@@ -6433,6 +6438,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("save_as").set_enabled(False)
         for act_name in (
             "export_as",
+            "export_ocr_pdf",
             "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
             "export_html", "export_md", "export_epub", "export_svg",
             "export_typst", "export_latex", "export_json",
@@ -16679,6 +16685,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._sanitize_dialog = None
         return False
 
+    def on_export_ocr_pdf(self, _action=None, _param=None):
+        """Show the OCR dialog pre-configured to export a new searchable PDF copy."""
+        if not self.doc:
+            return
+        from .ocr_dialog import OCRDialog
+        if getattr(self, "_ocr_dialog", None) is not None:
+            try:
+                if self._ocr_dialog.get_visible():
+                    if hasattr(self._ocr_dialog, "set_output_mode"):
+                        self._ocr_dialog.set_output_mode("export_pdf")
+                    self._ocr_dialog.present()
+                    return
+            except Exception:
+                pass
+            self._ocr_dialog = None
+
+        active_page = self.current_page
+        self._ocr_dialog = OCRDialog(
+            parent_window=self,
+            doc=self.doc,
+            current_page_num=active_page,
+            on_completed_callback=self._on_ocr_completed,
+            initial_output_mode="export_pdf",
+        )
+        self._ocr_dialog.connect("close-request", self._on_ocr_dialog_closed)
+        self._ocr_dialog.connect("destroy", self._on_ocr_dialog_closed)
+        self._ocr_dialog.present()
+
     def on_ocr_document(self, _action=None, _param=None):
         """Show the Optical Character Recognition (OCR) dialog."""
         if not self.doc:
@@ -22364,6 +22398,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if visible_items.get("export_submenu", True):
                 export_menu = Gio.Menu()
                 export_menu.append(_("menu_export_as"), "win.export_as")
+                export_menu.append(_("menu_export_ocr_pdf"), "win.export_ocr_pdf")
                 export_office_section = Gio.Menu()
                 export_office_section.append(_("export_format_docx"), "win.export_docx")
                 export_office_section.append(_("export_format_pptx"), "win.export_pptx")

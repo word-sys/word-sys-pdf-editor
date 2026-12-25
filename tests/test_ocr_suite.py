@@ -2053,3 +2053,235 @@ def test_debian_and_appimage_packaging_ocr_and_runtime_configuration(tmp_path, m
         resolved = find_tesseract_binary()
         assert resolved == str(fake_tess)
 
+
+def _create_two_page_scanned_pdf(pdf_path: Path) -> Path:
+    """Create a 2-page image-only scanned PDF containing clear high-contrast text."""
+    tmp_text_doc = fitz.open()
+    for p_idx, text in enumerate(("HELLO SEARCHABLE ALPHA", "WORLD SEARCHABLE BETA")):
+        tp = tmp_text_doc.new_page(width=500, height=300)
+        tp.insert_text((36, 150), text, fontsize=28, fontname="helv", color=(0, 0, 0))
+    scanned_doc = fitz.open()
+    for p_idx in range(2):
+        pix = tmp_text_doc[p_idx].get_pixmap(dpi=200, alpha=False)
+        page = scanned_doc.new_page(width=500, height=300)
+        page.insert_image(page.rect, stream=pix.tobytes("png"))
+    tmp_text_doc.close()
+    scanned_doc.save(str(pdf_path))
+    scanned_doc.close()
+    return pdf_path
+
+
+def test_export_ocr_to_searchable_pdf_creates_searchable_copy_without_mutating_source(tmp_path):
+    """Exporting OCR to a new searchable PDF preserves visuals/dims, writes sidecar, and leaves source untouched."""
+    import hashlib
+    from word_sys_pdf_editor.ocr_engine import export_ocr_to_searchable_pdf
+
+    src_pdf = _create_two_page_scanned_pdf(tmp_path / "scanned_src.pdf")
+    src_hash_before = hashlib.sha256(src_pdf.read_bytes()).hexdigest()
+    out_pdf = tmp_path / "searchable_copy.pdf"
+    sidecar_txt = tmp_path / "searchable_copy.txt"
+
+    doc = fitz.open(str(src_pdf))
+    try:
+        assert doc[0].get_text().strip() == ""
+        assert doc[1].get_text().strip() == ""
+
+        result = export_ocr_to_searchable_pdf(
+            doc=doc,
+            output_pdf_path=str(out_pdf),
+            target_pages=None,
+            language="eng",
+            dpi=200,
+            auto_deskew=False,
+            auto_rotate=False,
+            sidecar_txt_path=str(sidecar_txt),
+        )
+        assert result["success"] is True, f"OCR export failed: {result}"
+        assert result["cancelled"] is False
+        assert result["pages_processed"] == 2
+        assert result["total_words_embedded"] >= 4
+        assert out_pdf.is_file()
+        assert sidecar_txt.is_file()
+
+        # Source document on disk and in memory remain untouched
+        assert hashlib.sha256(src_pdf.read_bytes()).hexdigest() == src_hash_before
+        assert doc[0].get_text().strip() == ""
+        assert doc[1].get_text().strip() == ""
+
+        with fitz.open(str(out_pdf)) as out_doc:
+            assert len(out_doc) == 2
+            for idx in range(2):
+                assert abs(out_doc[idx].rect.width - 500.0) < 0.5
+                assert abs(out_doc[idx].rect.height - 300.0) < 0.5
+            p0_text = out_doc[0].get_text().upper()
+            p1_text = out_doc[1].get_text().upper()
+            assert "ALPHA" in p0_text
+            assert "BETA" in p1_text
+            assert len(out_doc[0].search_for("ALPHA")) > 0
+            assert len(out_doc[1].search_for("BETA")) > 0
+
+        sc_text = sidecar_txt.read_text(encoding="utf-8")
+        assert "--- Page 1 ---" in sc_text
+        assert "--- Page 2 ---" in sc_text
+        assert "ALPHA" in sc_text.upper()
+        assert "BETA" in sc_text.upper()
+    finally:
+        doc.close()
+
+
+def test_export_ocr_to_searchable_pdf_custom_page_range_preserves_all_pages(tmp_path):
+    """OCRing only a subset of pages still outputs all pages with untouched pages preserved."""
+    from word_sys_pdf_editor.ocr_engine import export_ocr_to_searchable_pdf
+
+    src_pdf = _create_two_page_scanned_pdf(tmp_path / "scanned_subset.pdf")
+    out_pdf = tmp_path / "subset_ocr.pdf"
+
+    result = export_ocr_to_searchable_pdf(
+        source_pdf_path=str(src_pdf),
+        output_pdf_path=str(out_pdf),
+        target_pages=[0],
+        language="eng",
+        dpi=200,
+        auto_deskew=False,
+        auto_rotate=False,
+    )
+    assert result["success"] is True, f"Subset OCR export failed: {result}"
+    assert result["pages_processed"] == 1
+    with fitz.open(str(out_pdf)) as out_doc:
+        assert len(out_doc) == 2
+        assert "ALPHA" in out_doc[0].get_text().upper()
+        assert out_doc[1].get_text().strip() == ""
+
+
+def test_searchable_pdf_export_pipeline_cancel_and_progress(tmp_path):
+    """SearchablePDFExportPipeline emits progress updates, toggles pause, and cancels cleanly without partial output."""
+    from word_sys_pdf_editor.ocr_engine import SearchablePDFExportPipeline
+
+    src_pdf = _create_two_page_scanned_pdf(tmp_path / "scanned_cancel.pdf")
+    out_pdf = tmp_path / "should_not_exist.pdf"
+    progress_events = []
+    finished_events = []
+
+    pipeline = SearchablePDFExportPipeline(
+        source_pdf_path=str(src_pdf),
+        output_pdf_path=str(out_pdf),
+        target_pages=[0, 1],
+        language="eng",
+        dpi=150,
+        auto_deskew=False,
+        auto_rotate=False,
+        on_progress=lambda p: progress_events.append(p),
+        on_finished=lambda s: finished_events.append(s),
+    )
+    assert pipeline.toggle_pause() is True
+    assert pipeline.is_paused is True
+    assert pipeline.toggle_pause() is False
+    assert pipeline.is_paused is False
+
+    pipeline.cancel()
+    pipeline.start(sync=True)
+    assert len(finished_events) == 1
+    assert finished_events[0]["cancelled"] is True
+    assert finished_events[0]["success"] is False
+    assert not out_pdf.exists()
+
+
+def test_ocr_dialog_export_searchable_pdf_mode_custom_range_and_sync_export(tmp_path):
+    """OCRDialog supports export_pdf mode, custom page range validation, sidecar option, and sync export."""
+    from word_sys_pdf_editor.i18n import _
+    from word_sys_pdf_editor.ocr_dialog import OCRDialog
+
+    src_pdf = _create_two_page_scanned_pdf(tmp_path / "dialog_scan.pdf")
+    out_pdf = tmp_path / "dialog_out.pdf"
+    sidecar_txt = tmp_path / "dialog_out.txt"
+    doc = fitz.open(str(src_pdf))
+    status_label = Gtk.Label()
+    parent_stub = Adw.Window()
+    parent_stub.current_file_path = str(src_pdf)
+    parent_stub.status_label = status_label
+    summary_box = []
+
+    try:
+        dlg = OCRDialog(
+            parent_window=parent_stub,
+            doc=doc,
+            current_page_num=0,
+            initial_output_mode="export_pdf",
+        )
+        try:
+            assert dlg.get_output_mode() == "export_pdf"
+            assert dlg.sidecar_txt_row.get_visible() is True
+            assert dlg.start_btn.get_label() == _("ocr_btn_export_pdf")
+
+            # Custom page range validation
+            custom_idx = dlg.scope_options.index("custom")
+            dlg.scope_row.set_selected(custom_idx)
+            assert dlg.custom_range_row.get_visible() is True
+            dlg.custom_range_entry.set_text("99")
+            assert dlg.start_btn.get_sensitive() is False
+            dlg.custom_range_entry.set_text("1")
+            assert dlg.start_btn.get_sensitive() is True
+            pages, err = dlg.resolve_target_pages()
+            assert err is None
+            assert pages == [0]
+
+            # Switching back to in_place hides sidecar row and restores Start OCR label
+            dlg.set_output_mode("in_place")
+            assert dlg.sidecar_txt_row.get_visible() is False
+            assert dlg.start_btn.get_label() == _("ocr_btn_start")
+
+            # Execute sync searchable PDF export
+            dlg.set_output_mode("export_pdf")
+            dlg.start_export_searchable_pdf(
+                output_pdf_path=str(out_pdf),
+                sidecar_txt=True,
+                on_finished=lambda s: summary_box.append(s),
+                sync=True,
+            )
+            assert len(summary_box) == 1
+            assert summary_box[0]["success"] is True
+            assert out_pdf.is_file()
+            assert sidecar_txt.is_file()
+            assert doc[0].get_text().strip() == ""
+        finally:
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+    finally:
+        doc.close()
+
+
+def test_window_export_ocr_pdf_action_and_command_palette():
+    """Verify win.export_ocr_pdf action state in View/Edit modes and Command Palette registration."""
+    from word_sys_pdf_editor.command_palette import build_window_palette_items
+    from word_sys_pdf_editor.window import PdfEditorWindow
+
+    app = Adw.Application(application_id="org.word_sys.test.export_ocr_pdf")
+    win = PdfEditorWindow(application=app)
+    doc = fitz.open()
+    doc.new_page(width=300, height=300)
+    try:
+        act = win.lookup_action("export_ocr_pdf")
+        assert act is not None
+
+        win.doc = None
+        win._update_ui_state()
+        assert act.get_enabled() is False
+
+        win.doc = doc
+        win.view_mode = True
+        win._update_ui_state()
+        assert act.get_enabled() is True
+        items = build_window_palette_items(win)
+        assert any(i.item_id == "action:export_ocr_pdf" for i in items)
+
+        win.view_mode = False
+        win._update_ui_state()
+        assert act.get_enabled() is True
+    finally:
+        win.doc = None
+        doc.close()
+        win.destroy()
+
+

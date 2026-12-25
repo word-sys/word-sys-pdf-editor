@@ -42,12 +42,14 @@ class OCRDialog(Adw.Window):
         current_page_num: int = 0,
         on_completed_callback: Optional[Callable[[list[int], dict], None]] = None,
         async_scan: Optional[bool] = None,
+        initial_output_mode: str = "in_place",
     ):
         super().__init__()
         self.parent_window = parent_window
         self.doc = doc
         self.current_page_num = current_page_num
         self.on_completed_callback = on_completed_callback
+        self._initial_output_mode = "export_pdf" if str(initial_output_mode).strip().lower() == "export_pdf" else "in_place"
 
         self._active_downloads: set[str] = set()
         self._cancel_ocr_flag = False
@@ -178,7 +180,22 @@ class OCRDialog(Adw.Window):
             title=_("ocr_pages_label"),
             model=self.scope_model,
         )
+        self.scope_row.connect("notify::selected", self._on_scope_selection_changed)
         settings_group.add(self.scope_row)
+
+        self.custom_range_row = Adw.ActionRow(
+            title=_safe_markup(_("ocr_custom_range_title")),
+        )
+        self.custom_range_entry = Gtk.Entry()
+        self.custom_range_entry.set_valign(Gtk.Align.CENTER)
+        self.custom_range_entry.set_width_chars(16)
+        self.custom_range_entry.set_placeholder_text(_("ocr_custom_range_placeholder"))
+        self.custom_range_entry.connect("changed", self._on_custom_range_changed)
+        self.custom_range_row.add_suffix(self.custom_range_entry)
+        self.custom_range_row.set_activatable_widget(self.custom_range_entry)
+        self.custom_range_row.set_visible(False)
+        settings_group.add(self.custom_range_row)
+
         self._apply_scan_stats_to_ui()
 
         # Quality / DPI ComboRow
@@ -224,6 +241,35 @@ class OCRDialog(Adw.Window):
         self.rotate_row.add_suffix(self.rotate_switch)
         self.rotate_row.set_activatable_widget(self.rotate_switch)
         settings_group.add(self.rotate_row)
+
+        # Output Destination Group (In-Place Embed vs Export Searchable PDF)
+        self.output_group = Adw.PreferencesGroup()
+        self.output_group.set_title(_safe_markup(_("ocr_output_mode_title")))
+        run_box.append(self.output_group)
+
+        self.output_mode_options: list[str] = ["in_place", "export_pdf"]
+        self.output_mode_model = Gtk.StringList.new([
+            _("ocr_output_in_place"),
+            _("ocr_output_export_pdf"),
+        ])
+        self.output_mode_row = Adw.ComboRow(
+            title=_safe_markup(_("ocr_output_mode_label")),
+            model=self.output_mode_model,
+        )
+        init_out_idx = 1 if self._initial_output_mode == "export_pdf" else 0
+        self.output_mode_row.set_selected(init_out_idx)
+        self.output_mode_row.connect("notify::selected", self._on_output_mode_changed)
+        self.output_group.add(self.output_mode_row)
+
+        self.sidecar_txt_row = Adw.ActionRow(
+            title=_safe_markup(_("ocr_sidecar_txt_title")),
+            subtitle=_safe_markup(_("ocr_sidecar_txt_desc")),
+        )
+        self.sidecar_txt_switch = Gtk.Switch(valign=Gtk.Align.CENTER, active=False)
+        self.sidecar_txt_row.add_suffix(self.sidecar_txt_switch)
+        self.sidecar_txt_row.set_activatable_widget(self.sidecar_txt_switch)
+        self.output_group.add(self.sidecar_txt_row)
+        self._sync_output_mode_ui()
 
         # Progress Section
         self.progress_group = Adw.PreferencesGroup()
@@ -536,8 +582,105 @@ class OCRDialog(Adw.Window):
         self.scope_model.append(_("ocr_pages_all", total_pages))
         self.scope_options.append("all")
 
+        self.scope_model.append(_("ocr_pages_custom"))
+        self.scope_options.append("custom")
+
         target_idx = self.scope_options.index(prev_opt) if prev_opt in self.scope_options else 0
         self.scope_row.set_selected(target_idx)
+        self._on_scope_selection_changed()
+
+    def get_output_mode(self) -> str:
+        """Return active OCR output mode: 'in_place' or 'export_pdf'."""
+        if not hasattr(self, "output_mode_row"):
+            return "in_place"
+        idx = int(self.output_mode_row.get_selected())
+        if 0 <= idx < len(self.output_mode_options):
+            return self.output_mode_options[idx]
+        return "in_place"
+
+    def set_output_mode(self, mode: str) -> None:
+        """Programmatically select OCR output mode ('in_place' or 'export_pdf')."""
+        norm = "export_pdf" if str(mode).strip().lower() == "export_pdf" else "in_place"
+        if hasattr(self, "output_mode_row") and norm in self.output_mode_options:
+            self.output_mode_row.set_selected(self.output_mode_options.index(norm))
+        self._sync_output_mode_ui()
+
+    def _on_output_mode_changed(self, *_args) -> None:
+        self._sync_output_mode_ui()
+
+    def _sync_output_mode_ui(self) -> None:
+        is_export = self.get_output_mode() == "export_pdf"
+        if hasattr(self, "sidecar_txt_row"):
+            self.sidecar_txt_row.set_visible(is_export)
+        if hasattr(self, "start_btn"):
+            self.start_btn.set_label(_("ocr_btn_export_pdf") if is_export else _("ocr_btn_start"))
+        self._update_start_button_sensitivity()
+
+    def _on_scope_selection_changed(self, *_args) -> None:
+        if not hasattr(self, "custom_range_row") or not self.scope_options:
+            return
+        idx = int(self.scope_row.get_selected())
+        is_custom = (0 <= idx < len(self.scope_options) and self.scope_options[idx] == "custom")
+        self.custom_range_row.set_visible(is_custom)
+        self._on_custom_range_changed()
+
+    def _on_custom_range_changed(self, *_args) -> None:
+        if not hasattr(self, "custom_range_entry"):
+            return
+        idx = int(self.scope_row.get_selected()) if self.scope_options else 0
+        is_custom = (0 <= idx < len(self.scope_options) and self.scope_options[idx] == "custom")
+        if not is_custom:
+            self.custom_range_entry.remove_css_class("error")
+            self._update_start_button_sensitivity()
+            return
+        raw = self.custom_range_entry.get_text().strip()
+        total = len(self.doc) if (self.doc is not None and not getattr(self.doc, "is_closed", False)) else 0
+        if not raw:
+            self.custom_range_entry.add_css_class("error")
+        else:
+            _indices, err = pdf_handler.parse_export_page_range(raw, total)
+            if err:
+                self.custom_range_entry.add_css_class("error")
+            else:
+                self.custom_range_entry.remove_css_class("error")
+        self._update_start_button_sensitivity()
+
+    def _update_start_button_sensitivity(self) -> None:
+        if not hasattr(self, "start_btn") or self._is_ocr_running:
+            return
+        has_lang = bool(getattr(self, "installed_lang_codes", None))
+        range_ok = True
+        if self.scope_options:
+            idx = int(self.scope_row.get_selected())
+            if 0 <= idx < len(self.scope_options) and self.scope_options[idx] == "custom":
+                raw = self.custom_range_entry.get_text().strip() if hasattr(self, "custom_range_entry") else ""
+                total = len(self.doc) if (self.doc is not None and not getattr(self.doc, "is_closed", False)) else 0
+                if not raw:
+                    range_ok = False
+                else:
+                    _indices, err = pdf_handler.parse_export_page_range(raw, total)
+                    range_ok = (err is None)
+        self.start_btn.set_sensitive(has_lang and range_ok)
+
+    def resolve_target_pages(self) -> tuple[Optional[list[int]], Optional[str]]:
+        """Resolve selected scope into a 0-based page index list or (None, error_message)."""
+        scope_idx = int(self.scope_row.get_selected())
+        scope_type = self.scope_options[scope_idx] if 0 <= scope_idx < len(self.scope_options) else "current"
+        if scope_type == "current":
+            return [self.current_page_num], None
+        if scope_type == "scanned_only":
+            pages = list(self.scan_stats.get("scanned_pages", []))
+            return (pages if pages else [self.current_page_num]), None
+        if scope_type == "custom":
+            raw = self.custom_range_entry.get_text().strip() if hasattr(self, "custom_range_entry") else ""
+            total = len(self.doc) if (self.doc is not None and not getattr(self.doc, "is_closed", False)) else 0
+            if not raw:
+                return None, _("export_page_range_invalid")
+            indices, err = pdf_handler.parse_export_page_range(raw, total)
+            if err or not indices:
+                return None, err or _("export_page_range_invalid")
+            return indices, None
+        return list(range(len(self.doc))), None
 
     def _start_async_scan(self) -> None:
         self._scan_gen += 1
@@ -632,21 +775,43 @@ class OCRDialog(Adw.Window):
         else:
             lang_code = primary_code
 
-        scope_idx = self.scope_row.get_selected()
-        scope_type = self.scope_options[scope_idx]
+        target_pages, range_err = self.resolve_target_pages()
+        if range_err or not target_pages:
+            if hasattr(self, "custom_range_entry"):
+                self.custom_range_entry.add_css_class("error")
+            return
 
-        dpi_idx = self.dpi_row.get_selected()
-        dpi = self.dpi_values[dpi_idx]
+        if self.get_output_mode() == "export_pdf":
+            from .ui_components import show_save_file_dialog
 
-        # Determine target pages
-        if scope_type == "current":
-            target_pages = [self.current_page_num]
-        elif scope_type == "scanned_only":
-            target_pages = list(self.scan_stats["scanned_pages"])
-            if not target_pages:
-                target_pages = [self.current_page_num]
-        else:
-            target_pages = list(range(len(self.doc)))
+            src_path = getattr(self.parent_window, "current_file_path", None) if self.parent_window else None
+            base_stem = Path(src_path).stem if src_path else "document"
+            filter_pdf = Gtk.FileFilter(name=_("filter_pdf"))
+            filter_pdf.add_pattern("*.pdf")
+            filter_pdf.add_mime_type("application/pdf")
+
+            def _on_export_dest(file, _selected_filter=None):
+                if not file:
+                    return
+                out_path = file.get_path()
+                if not out_path:
+                    return
+                if not out_path.lower().endswith(".pdf"):
+                    out_path = f"{out_path}.pdf"
+                self.start_export_searchable_pdf(
+                    output_pdf_path=out_path,
+                    sidecar_txt=bool(self.sidecar_txt_switch.get_active()),
+                )
+
+            show_save_file_dialog(
+                self,
+                _("ocr_export_save_title"),
+                initial_name=f"{base_stem}_ocr.pdf",
+                filters=[filter_pdf],
+                default_filter=filter_pdf,
+                callback=_on_export_dest,
+            )
+            return
 
         # Update UI state for processing
         self._is_ocr_running = True
@@ -661,6 +826,10 @@ class OCRDialog(Adw.Window):
         self.lang_row.set_sensitive(False)
         self.secondary_lang_row.set_sensitive(False)
         self.scope_row.set_sensitive(False)
+        if hasattr(self, "custom_range_row"):
+            self.custom_range_row.set_sensitive(False)
+        if hasattr(self, "output_group"):
+            self.output_group.set_sensitive(False)
         self.dpi_row.set_sensitive(False)
         self.invert_row.set_sensitive(False)
         self.invert_switch.set_sensitive(False)
@@ -670,6 +839,8 @@ class OCRDialog(Adw.Window):
         self.rotate_switch.set_sensitive(False)
         self.progress_group.set_visible(True)
 
+        dpi_idx = self.dpi_row.get_selected()
+        dpi = self.dpi_values[dpi_idx]
         auto_deskew = self.deskew_switch.get_active()
         auto_rotate = self.rotate_switch.get_active()
         auto_invert = self.invert_switch.get_active()
@@ -781,6 +952,10 @@ class OCRDialog(Adw.Window):
         self.lang_row.set_sensitive(True)
         self.secondary_lang_row.set_sensitive(len(self.installed_lang_codes) >= 2)
         self.scope_row.set_sensitive(True)
+        if hasattr(self, "custom_range_row"):
+            self.custom_range_row.set_sensitive(True)
+        if hasattr(self, "output_group"):
+            self.output_group.set_sensitive(True)
         self.dpi_row.set_sensitive(True)
         self.invert_row.set_sensitive(True)
         self.invert_switch.set_sensitive(True)
@@ -798,6 +973,168 @@ class OCRDialog(Adw.Window):
                 self.parent_window.hide_ocr_banner(cancelled=True)
             self.close()
             return
+
+        self.progress_bar.set_fraction(1.0)
+        self.progress_status_label.set_text(
+            _("ocr_msg_completed", len(results))
+        )
+        if hasattr(self.parent_window, "hide_ocr_banner"):
+            self.parent_window.hide_ocr_banner(cancelled=False, completed_count=len(results))
+
+        if self.on_completed_callback:
+            try:
+                import inspect
+                sig = inspect.signature(self.on_completed_callback)
+                if len(sig.parameters) >= 3:
+                    self.on_completed_callback(target_pages, results, lang_code)
+                else:
+                    self.on_completed_callback(target_pages, results)
+            except Exception as e:
+                print(f"Error in OCR completion callback: {e}")
+
+        self.close()
+
+    def _get_selected_language_pair(self) -> Optional[str]:
+        if not self.installed_lang_codes:
+            return None
+        selected_idx = int(self.lang_row.get_selected())
+        if selected_idx < 0 or selected_idx >= len(self.installed_lang_codes):
+            return None
+        primary_code = self.installed_lang_codes[selected_idx]
+        sec_idx = int(self.secondary_lang_row.get_selected())
+        if sec_idx > 0 and (sec_idx - 1) < len(self.installed_lang_codes):
+            sec_code = self.installed_lang_codes[sec_idx - 1]
+            if sec_code != primary_code:
+                return f"{primary_code}+{sec_code}"
+        return primary_code
+
+    def _set_processing_controls_sensitive(self, sensitive: bool) -> None:
+        self.start_btn.set_sensitive(sensitive)
+        self.lang_row.set_sensitive(sensitive)
+        self.secondary_lang_row.set_sensitive(sensitive and len(self.installed_lang_codes) >= 2)
+        self.scope_row.set_sensitive(sensitive)
+        if hasattr(self, "custom_range_row"):
+            self.custom_range_row.set_sensitive(sensitive)
+        if hasattr(self, "output_group"):
+            self.output_group.set_sensitive(sensitive)
+        self.dpi_row.set_sensitive(sensitive)
+        self.invert_row.set_sensitive(sensitive)
+        self.invert_switch.set_sensitive(sensitive)
+        self.deskew_row.set_sensitive(sensitive)
+        self.rotate_row.set_sensitive(sensitive)
+        self.deskew_switch.set_sensitive(sensitive)
+        self.rotate_switch.set_sensitive(sensitive)
+
+    def start_export_searchable_pdf(
+        self,
+        output_pdf_path: str,
+        sidecar_txt: bool = False,
+        on_finished: Optional[Callable[[dict], None]] = None,
+        sync: bool = False,
+    ):
+        """Export a new searchable PDF with invisible OCR text layer without mutating the open document."""
+        from .ocr_engine import SearchablePDFExportPipeline
+
+        lang_code = self._get_selected_language_pair()
+        if not lang_code:
+            return None
+        target_pages, range_err = self.resolve_target_pages()
+        if range_err or not target_pages:
+            return None
+
+        dpi = self.dpi_values[int(self.dpi_row.get_selected())]
+        sidecar_path = str(Path(output_pdf_path).with_suffix(".txt")) if sidecar_txt else None
+
+        self._is_ocr_running = True
+        self._cancel_ocr_flag = False
+        self._set_processing_controls_sensitive(False)
+        self.pause_btn.set_label(_("ocr_btn_pause"))
+        self.pause_btn.set_sensitive(True)
+        self.pause_btn.set_visible(True)
+        self.cancel_btn.set_sensitive(True)
+        self.progress_bar.set_fraction(0.0)
+        self.progress_group.set_visible(True)
+
+        def _on_progress(prog: dict):
+            curr = prog.get("current_index", 1)
+            total = prog.get("total_pages", 1)
+            frac = prog.get("fraction", 0.0)
+            eta_text = prog.get("eta_text", "")
+            msg = _("ocr_export_progress_msg", curr, total)
+            if eta_text:
+                msg = f"{msg} ({_('ocr_eta_label', eta_text)})"
+            self.progress_bar.set_fraction(frac)
+            self.progress_status_label.set_text(msg)
+
+        def _on_done(summary: dict):
+            self._on_export_searchable_pdf_finished(summary, on_finished=on_finished)
+
+        self._ocr_pipeline = SearchablePDFExportPipeline(
+            doc=self.doc,
+            source_pdf_path=getattr(self.parent_window, "current_file_path", None) if self.parent_window else None,
+            output_pdf_path=output_pdf_path,
+            target_pages=target_pages,
+            language=lang_code,
+            dpi=dpi,
+            auto_deskew=self.deskew_switch.get_active(),
+            auto_rotate=self.rotate_switch.get_active(),
+            auto_invert=self.invert_switch.get_active(),
+            enhance_contrast=True,
+            sidecar_txt_path=sidecar_path,
+            on_progress=_on_progress,
+            on_finished=_on_done,
+            dispatch_callback=None if sync else GLib.idle_add,
+        )
+        self._ocr_pipeline.start(sync=sync)
+        return self._ocr_pipeline
+
+    def _on_export_searchable_pdf_finished(
+        self,
+        summary: dict,
+        on_finished: Optional[Callable[[dict], None]] = None,
+    ) -> None:
+        self._is_ocr_running = False
+        self._ocr_pipeline = None
+        self.pause_btn.set_visible(False)
+        self.pause_btn.set_sensitive(True)
+        self.cancel_btn.set_sensitive(True)
+        self._set_processing_controls_sensitive(True)
+
+        status_lbl = getattr(self.parent_window, "status_label", None) if self.parent_window else None
+        if summary.get("cancelled"):
+            if status_lbl is not None:
+                status_lbl.set_text(_("ocr_export_cancelled_status"))
+            if callable(on_finished):
+                on_finished(summary)
+            if not self._destroyed:
+                self.close()
+            return
+
+        if summary.get("success"):
+            out_name = Path(summary.get("output_path", "")).name
+            if status_lbl is not None:
+                status_lbl.set_text(
+                    _(
+                        "ocr_export_completed_status",
+                        out_name,
+                        summary.get("pages_processed", 0),
+                        summary.get("total_words_embedded", 0),
+                    )
+                )
+            if callable(on_finished):
+                on_finished(summary)
+            if not self._destroyed:
+                self.close()
+            return
+
+        err_msg = summary.get("error") or _("status_export_failed")
+        if status_lbl is not None:
+            status_lbl.set_text(_("ocr_export_failed_msg", err_msg))
+        if callable(on_finished):
+            on_finished(summary)
+        if not self._destroyed:
+            from .ui_components import show_error_dialog
+            show_error_dialog(self, _("ocr_export_failed_msg", err_msg))
 
         self.progress_bar.set_fraction(1.0)
         self.progress_status_label.set_text(

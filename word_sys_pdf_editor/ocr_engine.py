@@ -1285,3 +1285,482 @@ class StreamingOCRPipeline:
             }
             self._emit(self.on_finished, summary)
 
+
+def _wait_for_resume(
+    resume_event: Optional[threading.Event],
+    cancel_event: Optional[threading.Event],
+) -> bool:
+    """Wait while resume_event is cleared; return True if cancelled while waiting."""
+    if resume_event is None:
+        return bool(cancel_event is not None and cancel_event.is_set())
+    while not resume_event.is_set():
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        resume_event.wait(timeout=0.03)
+    return bool(cancel_event is not None and cancel_event.is_set())
+
+
+def export_ocr_to_searchable_pdf(
+    doc: Optional[fitz.Document] = None,
+    source_pdf_path: Optional[str] = None,
+    output_pdf_path: str = "",
+    target_pages: Optional[list[int]] = None,
+    language: str = "eng",
+    dpi: int = 200,
+    tessdata_dir: Optional[str] = None,
+    auto_deskew: bool = True,
+    auto_rotate: bool = True,
+    auto_invert: bool = True,
+    enhance_contrast: bool = True,
+    sidecar_txt_path: Optional[str] = None,
+    on_progress: Optional[Callable[[dict[str, Any]], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+    resume_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    """Export a brand-new searchable PDF with an invisible OCR text layer without mutating the source."""
+    from . import pdf_handler
+
+    if not output_pdf_path:
+        return {
+            "success": False,
+            "cancelled": False,
+            "output_path": "",
+            "sidecar_path": None,
+            "pages_processed": 0,
+            "total_pages": 0,
+            "total_words_embedded": 0,
+            "error": "Output PDF path must be specified.",
+        }
+
+    out_path_str = str(output_pdf_path)
+    if not out_path_str.lower().endswith(".pdf"):
+        out_path_str = f"{out_path_str}.pdf"
+    out_path = Path(out_path_str)
+
+    if cancel_event is not None and cancel_event.is_set():
+        return {
+            "success": False,
+            "cancelled": True,
+            "output_path": str(out_path),
+            "sidecar_path": None,
+            "pages_processed": 0,
+            "total_pages": 0,
+            "total_words_embedded": 0,
+            "error": None,
+        }
+
+    work_doc: Optional[fitz.Document] = None
+    tmp_pdf: Optional[Path] = None
+    tmp_txt: Optional[Path] = None
+    completed_pages: list[int] = []
+    page_texts: dict[int, str] = {}
+    total_words = 0
+
+    try:
+        # Clone source into a private working document so caller's doc / disk file stay untouched.
+        if doc is not None and not getattr(doc, "is_closed", False):
+            doc_lock = pdf_handler.get_doc_lock(doc)
+            if doc_lock is not None:
+                with doc_lock:
+                    try:
+                        src_bytes = doc.tobytes(garbage=0)
+                    except Exception:
+                        src_bytes = doc.tobytes()
+            else:
+                try:
+                    src_bytes = doc.tobytes(garbage=0)
+                except Exception:
+                    src_bytes = doc.tobytes()
+            work_doc = fitz.open(stream=src_bytes, filetype="pdf")
+            del src_bytes
+        elif source_pdf_path and os.path.isfile(source_pdf_path):
+            work_doc = fitz.open(source_pdf_path)
+        else:
+            return {
+                "success": False,
+                "cancelled": False,
+                "output_path": str(out_path),
+                "sidecar_path": None,
+                "pages_processed": 0,
+                "total_pages": 0,
+                "total_words_embedded": 0,
+                "error": "No valid document or source PDF path provided.",
+            }
+
+        doc_page_count = len(work_doc)
+        if target_pages is None:
+            pages = list(range(doc_page_count))
+        else:
+            seen: set[int] = set()
+            pages = []
+            for p in target_pages:
+                pi = int(p)
+                if 0 <= pi < doc_page_count and pi not in seen:
+                    seen.add(pi)
+                    pages.append(pi)
+
+        total = len(pages)
+        if total == 0:
+            return {
+                "success": False,
+                "cancelled": False,
+                "output_path": str(out_path),
+                "sidecar_path": None,
+                "pages_processed": 0,
+                "total_pages": 0,
+                "total_words_embedded": 0,
+                "error": "No valid pages selected for OCR export.",
+            }
+
+        if tessdata_dir is None:
+            try:
+                tessdata_dir = get_best_tessdata_dir_for_lang(language)
+            except Exception:
+                tessdata_dir = None
+
+        durations: list[float] = []
+        eta_seconds: Optional[float] = None
+
+        for idx, p_num in enumerate(pages):
+            if _wait_for_resume(resume_event, cancel_event):
+                return {
+                    "success": False,
+                    "cancelled": True,
+                    "output_path": str(out_path),
+                    "sidecar_path": None,
+                    "pages_processed": len(completed_pages),
+                    "total_pages": total,
+                    "total_words_embedded": total_words,
+                    "error": None,
+                }
+
+            if callable(on_progress):
+                try:
+                    on_progress(
+                        {
+                            "current_index": idx + 1,
+                            "total_pages": total,
+                            "page_num": p_num,
+                            "fraction": idx / max(total, 1),
+                            "eta_seconds": eta_seconds,
+                            "eta_text": format_ocr_eta(eta_seconds),
+                            "paused": bool(resume_event is not None and not resume_event.is_set()),
+                        }
+                    )
+                except Exception:
+                    pass
+
+            t0 = time.perf_counter()
+            if auto_rotate:
+                try:
+                    orient_pix = work_doc[p_num].get_pixmap(dpi=100, alpha=False)
+                    rot_angle = detect_page_orientation(
+                        None,
+                        dpi=100,
+                        language=language,
+                        tessdata_dir=tessdata_dir,
+                        pix=orient_pix,
+                    )
+                    del orient_pix
+                    if rot_angle in (90, 180, 270):
+                        p_obj = work_doc[p_num]
+                        p_obj.set_rotation((p_obj.rotation + rot_angle) % 360)
+                except Exception as ro_err:
+                    print(f"Warning: auto-rotate failed during OCR export on page {p_num}: {ro_err}")
+
+            if auto_deskew:
+                try:
+                    p_obj = work_doc[p_num]
+                    if is_scanned_page(p_obj).is_scanned:
+                        skew_pix = p_obj.get_pixmap(dpi=100, alpha=False)
+                        skew = detect_page_skew_angle(None, dpi=100, pix=skew_pix)
+                        del skew_pix
+                        if abs(skew) >= 0.35:
+                            deskew_scanned_page(work_doc, p_num, skew, dpi=dpi)
+                except Exception as sk_err:
+                    print(f"Warning: auto-deskew failed during OCR export on page {p_num}: {sk_err}")
+
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "success": False,
+                    "cancelled": True,
+                    "output_path": str(out_path),
+                    "sidecar_path": None,
+                    "pages_processed": len(completed_pages),
+                    "total_pages": total,
+                    "total_words_embedded": total_words,
+                    "error": None,
+                }
+
+            ocr_doc = None
+            try:
+                ocr_doc = perform_ocr_on_page(
+                    work_doc,
+                    page_num=p_num,
+                    language=language,
+                    dpi=dpi,
+                    tessdata_dir=tessdata_dir,
+                    auto_invert=auto_invert,
+                    enhance_contrast=enhance_contrast,
+                )
+                ocr_words = pdf_handler.extract_ocr_words_for_page(work_doc[p_num], ocr_doc)
+            finally:
+                if ocr_doc is not None and hasattr(ocr_doc, "close"):
+                    try:
+                        ocr_doc.close()
+                    except Exception:
+                        pass
+
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "success": False,
+                    "cancelled": True,
+                    "output_path": str(out_path),
+                    "sidecar_path": None,
+                    "pages_processed": len(completed_pages),
+                    "total_pages": total,
+                    "total_words_embedded": total_words,
+                    "error": None,
+                }
+
+            embed_res = pdf_handler.embed_ocr_text_layer_on_page(
+                work_doc,
+                p_num,
+                ocr_words=ocr_words,
+                language=language,
+                dpi=dpi,
+                replace_existing=False,
+                auto_deskew=False,
+                auto_rotate=False,
+                auto_invert=auto_invert,
+                enhance_contrast=enhance_contrast,
+            )
+            if embed_res.get("success"):
+                total_words += int(embed_res.get("words_embedded", 0))
+                page_texts[p_num] = str(embed_res.get("text") or "").strip()
+            else:
+                page_texts[p_num] = " ".join(
+                    str(w.get("text", "")).strip() for w in ocr_words if str(w.get("text", "")).strip()
+                )
+
+            completed_pages.append(p_num)
+
+            if (idx + 1) % 4 == 0:
+                try:
+                    pdf_handler.shrink_mupdf_store(100)
+                except Exception:
+                    pass
+
+            elapsed = max(0.0005, time.perf_counter() - t0)
+            durations.append(elapsed)
+            avg_dur = sum(durations) / len(durations)
+            eta_seconds = avg_dur * max(0, total - (idx + 1))
+
+            if callable(on_progress):
+                try:
+                    on_progress(
+                        {
+                            "current_index": idx + 1,
+                            "total_pages": total,
+                            "page_num": p_num,
+                            "fraction": (idx + 1) / max(total, 1),
+                            "eta_seconds": eta_seconds,
+                            "eta_text": format_ocr_eta(eta_seconds),
+                            "paused": bool(resume_event is not None and not resume_event.is_set()),
+                        }
+                    )
+                except Exception:
+                    pass
+
+        if cancel_event is not None and cancel_event.is_set():
+            return {
+                "success": False,
+                "cancelled": True,
+                "output_path": str(out_path),
+                "sidecar_path": None,
+                "pages_processed": len(completed_pages),
+                "total_pages": total,
+                "total_words_embedded": total_words,
+                "error": None,
+            }
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_pdf = out_path.with_suffix(f"{out_path.suffix}.{os.getpid()}.tmp")
+        work_doc.save(str(tmp_pdf), garbage=3, deflate=True)
+        os.replace(str(tmp_pdf), str(out_path))
+        tmp_pdf = None
+
+        saved_sidecar: Optional[str] = None
+        if sidecar_txt_path:
+            sc_path = Path(str(sidecar_txt_path))
+            sc_path.parent.mkdir(parents=True, exist_ok=True)
+            chunks = [
+                f"--- Page {p_num + 1} ---\n{page_texts.get(p_num, '')}\n"
+                for p_num in pages
+            ]
+            tmp_txt = sc_path.with_suffix(f"{sc_path.suffix}.{os.getpid()}.tmp")
+            tmp_txt.write_text("\n".join(chunks), encoding="utf-8")
+            os.replace(str(tmp_txt), str(sc_path))
+            tmp_txt = None
+            saved_sidecar = str(sc_path)
+
+        return {
+            "success": True,
+            "cancelled": False,
+            "output_path": str(out_path),
+            "sidecar_path": saved_sidecar,
+            "pages_processed": len(completed_pages),
+            "total_pages": total,
+            "total_words_embedded": total_words,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "cancelled": False,
+            "output_path": str(out_path),
+            "sidecar_path": None,
+            "pages_processed": len(completed_pages),
+            "total_pages": len(target_pages) if target_pages is not None else 0,
+            "total_words_embedded": total_words,
+            "error": str(exc),
+        }
+    finally:
+        for leftover in (tmp_pdf, tmp_txt):
+            if leftover is not None and leftover.exists():
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+        if work_doc is not None:
+            try:
+                pdf_handler.release_page_snapshots(work_doc)
+            except Exception:
+                pass
+            if not getattr(work_doc, "is_closed", False):
+                try:
+                    work_doc.close()
+                except Exception:
+                    pass
+        try:
+            pdf_handler.shrink_mupdf_store(100)
+        except Exception:
+            pass
+
+
+class SearchablePDFExportPipeline:
+    """Background worker wrapper around export_ocr_to_searchable_pdf with pause/resume/cancel."""
+
+    def __init__(
+        self,
+        doc: Optional[fitz.Document] = None,
+        source_pdf_path: Optional[str] = None,
+        output_pdf_path: str = "",
+        target_pages: Optional[list[int]] = None,
+        language: str = "eng",
+        dpi: int = 200,
+        tessdata_dir: Optional[str] = None,
+        auto_deskew: bool = True,
+        auto_rotate: bool = True,
+        auto_invert: bool = True,
+        enhance_contrast: bool = True,
+        sidecar_txt_path: Optional[str] = None,
+        on_progress: Optional[Callable[[dict[str, Any]], None]] = None,
+        on_finished: Optional[Callable[[dict[str, Any]], None]] = None,
+        dispatch_callback: Optional[Callable[..., Any]] = None,
+    ):
+        self.doc = doc
+        self.source_pdf_path = source_pdf_path
+        self.output_pdf_path = output_pdf_path
+        self.target_pages = list(target_pages) if target_pages is not None else None
+        self.language = language
+        self.dpi = dpi
+        self.tessdata_dir = tessdata_dir
+        self.auto_deskew = auto_deskew
+        self.auto_rotate = auto_rotate
+        self.auto_invert = auto_invert
+        self.enhance_contrast = enhance_contrast
+        self.sidecar_txt_path = sidecar_txt_path
+        self.on_progress = on_progress
+        self.on_finished = on_finished
+        self.dispatch_callback = dispatch_callback
+
+        self._cancel_event = threading.Event()
+        self._resume_event = threading.Event()
+        self._resume_event.set()
+        self._is_running = False
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def is_paused(self) -> bool:
+        return not self._resume_event.is_set() and not self._cancel_event.is_set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    @property
+    def is_running(self) -> bool:
+        return self._is_running
+
+    def pause(self) -> None:
+        if not self._cancel_event.is_set():
+            self._resume_event.clear()
+
+    def resume(self) -> None:
+        self._resume_event.set()
+
+    def toggle_pause(self) -> bool:
+        if self.is_paused:
+            self.resume()
+            return False
+        self.pause()
+        return True
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+        self._resume_event.set()
+
+    def _emit(self, callback: Optional[Callable[..., Any]], *args: Any) -> None:
+        if not callable(callback):
+            return
+        if callable(self.dispatch_callback):
+            def _wrapped():
+                callback(*args)
+                return False
+            self.dispatch_callback(_wrapped)
+        else:
+            callback(*args)
+
+    def start(self, sync: bool = False) -> "SearchablePDFExportPipeline":
+        self._is_running = True
+        if sync:
+            self._run()
+        else:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        try:
+            summary = export_ocr_to_searchable_pdf(
+                doc=self.doc,
+                source_pdf_path=self.source_pdf_path,
+                output_pdf_path=self.output_pdf_path,
+                target_pages=self.target_pages,
+                language=self.language,
+                dpi=self.dpi,
+                tessdata_dir=self.tessdata_dir,
+                auto_deskew=self.auto_deskew,
+                auto_rotate=self.auto_rotate,
+                auto_invert=self.auto_invert,
+                enhance_contrast=self.enhance_contrast,
+                sidecar_txt_path=self.sidecar_txt_path,
+                on_progress=lambda prog: self._emit(self.on_progress, prog),
+                cancel_event=self._cancel_event,
+                resume_event=self._resume_event,
+            )
+        finally:
+            self._is_running = False
+        self._emit(self.on_finished, summary)
+
