@@ -8783,18 +8783,22 @@ def clone_page_editor_objects(
 
 def apply_cloned_page_objects(
     dst_session: Any,
-    cloned_bundle: Dict[str, Any],
+    cloned_bundle: Optional[Dict[str, Any]],
     dst_page_idx: int,
     shift_downstream: bool = True,
 ) -> Dict[str, Any]:
     """Insert a cloned page object bundle into `dst_session` at `dst_page_idx`, shifting downstream pages."""
-    if dst_session is None or not isinstance(cloned_bundle, dict):
-        return cloned_bundle
+    if dst_session is None:
+        return {}
+    bundle_dict = cloned_bundle if isinstance(cloned_bundle, dict) else {}
+    has_obj_keys = any(
+        k in bundle_dict for k in ("texts", "images", "shapes", "strokes", "form_fields")
+    )
 
     # Make a fresh copy of the bundle with page_number set to dst_page_idx
     old_to_new: Dict[int, Any] = {}
     texts = []
-    for t in cloned_bundle.get("texts", []) or []:
+    for t in bundle_dict.get("texts", []) or []:
         ct = copy.deepcopy(t)
         ct.page_number = int(dst_page_idx)
         ct.selected = False
@@ -8802,7 +8806,7 @@ def apply_cloned_page_objects(
         texts.append(ct)
 
     images = []
-    for img in cloned_bundle.get("images", []) or []:
+    for img in bundle_dict.get("images", []) or []:
         cimg = copy.deepcopy(img)
         cimg.page_number = int(dst_page_idx)
         cimg.selected = False
@@ -8819,21 +8823,21 @@ def apply_cloned_page_objects(
             cimg.linked_text = old_to_new[id(lt)]
 
     shapes = []
-    for sh in cloned_bundle.get("shapes", []) or []:
+    for sh in bundle_dict.get("shapes", []) or []:
         csh = copy.deepcopy(sh)
         csh.page_number = int(dst_page_idx)
         csh.selected = False
         shapes.append(csh)
 
     strokes = []
-    for st in cloned_bundle.get("strokes", []) or []:
+    for st in bundle_dict.get("strokes", []) or []:
         cst = copy.deepcopy(st)
         cst.page_number = int(dst_page_idx)
         cst.selected = False
         strokes.append(cst)
 
     forms = []
-    for ff in cloned_bundle.get("form_fields", []) or []:
+    for ff in bundle_dict.get("form_fields", []) or []:
         cff = copy.deepcopy(ff)
         cff.page_number = int(dst_page_idx)
         cff.selected = False
@@ -8842,26 +8846,26 @@ def apply_cloned_page_objects(
         forms.append(cff)
 
     notes = []
-    for n in cloned_bundle.get("sticky_notes", []) or []:
+    for n in bundle_dict.get("sticky_notes", []) or []:
         cn = copy.deepcopy(n)
         cn.page_number = int(dst_page_idx)
         notes.append(cn)
 
     meas = []
-    for m in cloned_bundle.get("measurements", []) or []:
+    for m in bundle_dict.get("measurements", []) or []:
         cm = copy.deepcopy(m)
         cm.page_number = int(dst_page_idx)
         cm.selected = False
         meas.append(cm)
 
     redacts = []
-    for r in cloned_bundle.get("redaction_marks", []) or []:
+    for r in bundle_dict.get("redaction_marks", []) or []:
         cr = copy.deepcopy(r)
         cr.page_number = int(dst_page_idx)
         cr.selected = False
         redacts.append(cr)
 
-    cal = copy.deepcopy(cloned_bundle.get("scale_calibration"))
+    cal = copy.deepcopy(bundle_dict.get("scale_calibration"))
 
     dst_cache = _get_session_object_cache(dst_session)
     if isinstance(dst_cache, dict):
@@ -8879,13 +8883,14 @@ def apply_cloned_page_objects(
             dst_cache.clear()
             dst_cache.update(new_cache)
 
-        dst_cache[int(dst_page_idx)] = {
-            "texts": texts,
-            "images": images,
-            "shapes": shapes,
-            "strokes": strokes,
-            "form_fields": forms,
-        }
+        if has_obj_keys:
+            dst_cache[int(dst_page_idx)] = {
+                "texts": texts,
+                "images": images,
+                "shapes": shapes,
+                "strokes": strokes,
+                "form_fields": forms,
+            }
 
     for map_attr, new_items in (
         ("sticky_notes", notes),
@@ -9110,6 +9115,187 @@ def get_page_rotation(doc, page_index: int) -> int:
         return getattr(page, 'rotation', 0) or 0
     except Exception:
         return 0
+
+
+def invert_permutation(order: Sequence[int]) -> List[int]:
+    """Return the exact inverse of a 0-based permutation sequence."""
+    n = len(order)
+    inv = [0] * n
+    for new_pos, old_pos in enumerate(order):
+        inv[int(old_pos)] = new_pos
+    return inv
+
+
+def compute_bulk_reorder(
+    page_count: int,
+    selected_indices: Sequence[int],
+    target_index: int,
+) -> List[int]:
+    """Compute a 0..page_count-1 permutation moving `selected_indices` to `target_index` as a block."""
+    n = int(page_count)
+    if n <= 1:
+        return list(range(max(0, n)))
+    sel = sorted({int(i) for i in selected_indices if 0 <= int(i) < n})
+    if not sel or len(sel) >= n:
+        return list(range(n))
+    sel_set = set(sel)
+    target = max(0, min(n - 1, int(target_index)))
+    remaining = [i for i in range(n) if i not in sel_set]
+    # Count how many selected pages precede target to place the block at the expected visual slot
+    before_count = sum(1 for i in sel if i < target)
+    insert_at = max(0, min(len(remaining), target - before_count))
+    if target > max(sel) and target not in sel_set:
+        insert_at = max(0, min(len(remaining), target - len(sel) + 1))
+    return remaining[:insert_at] + sel + remaining[insert_at:]
+
+
+def compute_step_reorder(
+    page_count: int,
+    selected_indices: Sequence[int],
+    delta: int,
+) -> List[int]:
+    """Shift `selected_indices` one slot left (delta < 0) or right (delta > 0), preserving order."""
+    n = int(page_count)
+    if n <= 1 or delta == 0:
+        return list(range(max(0, n)))
+    sel_set = {int(i) for i in selected_indices if 0 <= int(i) < n}
+    if not sel_set or len(sel_set) >= n:
+        return list(range(n))
+    order = list(range(n))
+    if delta < 0:
+        for i in range(1, n):
+            if order[i] in sel_set and order[i - 1] not in sel_set:
+                order[i - 1], order[i] = order[i], order[i - 1]
+    else:
+        for i in range(n - 2, -1, -1):
+            if order[i] in sel_set and order[i + 1] not in sel_set:
+                order[i], order[i + 1] = order[i + 1], order[i]
+    return order
+
+
+def compute_reverse_order(
+    page_count: int,
+    selected_indices: Optional[Sequence[int]] = None,
+) -> List[int]:
+    """Reverse selected pages within their slots (when >=2 selected), else reverse all pages."""
+    n = int(page_count)
+    if n <= 1:
+        return list(range(max(0, n)))
+    if selected_indices:
+        sel = sorted({int(i) for i in selected_indices if 0 <= int(i) < n})
+        if len(sel) >= 2:
+            order = list(range(n))
+            for slot, src in zip(sel, reversed(sel)):
+                order[slot] = src
+            return order
+    return list(range(n - 1, -1, -1))
+
+
+def compute_interleave_order(page_count: int, reverse_even: bool = False) -> List[int]:
+    """Interleave first-half (odd) and second-half (even) pages for single-sided duplex scanning."""
+    n = int(page_count)
+    if n <= 2:
+        return list(range(max(0, n)))
+    mid = (n + 1) // 2
+    odds = list(range(0, mid))
+    evens = list(range(mid, n))
+    if reverse_even:
+        evens.reverse()
+    order: List[int] = []
+    for i in range(max(len(odds), len(evens))):
+        if i < len(odds):
+            order.append(odds[i])
+        if i < len(evens):
+            order.append(evens[i])
+    return order
+
+
+def remap_session_page_collections(session_or_win: Any, old_to_new: Dict[int, int]) -> None:
+    """Remap per-page cached objects, sticky notes, measurements, redactions, and calibrations."""
+    if session_or_win is None or not isinstance(old_to_new, dict):
+        return
+    try:
+        cache = _get_session_object_cache(session_or_win)
+        if isinstance(cache, dict):
+            new_cache: Dict[int, Any] = {}
+            for old_p, bundle in cache.items():
+                if old_p in old_to_new:
+                    new_p = old_to_new[old_p]
+                    if isinstance(bundle, dict):
+                        for col_key in ("texts", "images", "shapes", "strokes", "form_fields"):
+                            for obj in (bundle.get(col_key) or []):
+                                if hasattr(obj, "page_number"):
+                                    obj.page_number = new_p
+                    new_cache[new_p] = bundle
+            cache.clear()
+            cache.update(new_cache)
+    except Exception:
+        pass
+
+    for attr in ("sticky_notes", "measurements", "redaction_marks"):
+        mapping = getattr(session_or_win, attr, None)
+        if isinstance(mapping, dict):
+            new_map: Dict[int, List[Any]] = {}
+            for old_p, items in mapping.items():
+                if old_p in old_to_new:
+                    new_p = old_to_new[old_p]
+                    for item in (items or []):
+                        if hasattr(item, "page_number"):
+                            item.page_number = new_p
+                    new_map[new_p] = list(items or [])
+            mapping.clear()
+            mapping.update(new_map)
+
+    cal_map = getattr(session_or_win, "scale_calibrations", None)
+    if isinstance(cal_map, dict):
+        new_cal = {old_to_new[old_p]: val for old_p, val in cal_map.items() if old_p in old_to_new}
+        cal_map.clear()
+        cal_map.update(new_cal)
+
+
+def reorder_pages_by_permutation(
+    doc,
+    new_order: Sequence[int],
+    session_or_win: Any = None,
+) -> Tuple[bool, str]:
+    """Reorder `doc` pages according to a complete 0..page_count-1 permutation."""
+    if not doc or getattr(doc, "is_closed", False):
+        return False, _("err_no_doc_msg_alt")
+    n = int(doc.page_count)
+    order = [int(i) for i in new_order]
+    if len(order) != n or sorted(order) != list(range(n)):
+        return False, _("err_invalid_page_index")
+    if order == list(range(n)):
+        return True, ""
+    try:
+        doc.select(order)
+        old_to_new = {old_p: new_p for new_p, old_p in enumerate(order)}
+        doc_id = id(doc)
+        global _page_snapshots, _page_original_links
+
+        new_snapshots = {}
+        for (did, pno), content in _page_snapshots.raw_items():
+            if did == doc_id and pno in old_to_new:
+                new_snapshots[(did, old_to_new[pno])] = content
+            elif did != doc_id:
+                new_snapshots[(did, pno)] = content
+        _page_snapshots.clear()
+        _page_snapshots.update(new_snapshots)
+
+        new_links = {}
+        for (did, pno), links in _page_original_links.items():
+            if did == doc_id and pno in old_to_new:
+                new_links[(did, old_to_new[pno])] = links
+            elif did != doc_id:
+                new_links[(did, pno)] = links
+        _page_original_links = new_links
+
+        if session_or_win is not None:
+            remap_session_page_collections(session_or_win, old_to_new)
+        invalidate_page_cache(doc)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
 
 
 MIN_CROP_DIMENSION_PT: float = 36.0

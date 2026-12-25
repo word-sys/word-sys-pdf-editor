@@ -6,7 +6,7 @@ import re
 import math
 import tempfile
 import threading
-from typing import Any, Optional, List, Dict, Tuple, Union
+from typing import Any, Optional, List, Dict, Sequence, Tuple, Union
 try:
     import pymupdf as fitz
 except ImportError:
@@ -2580,7 +2580,7 @@ class InsertCopiedPagesCommand(Command):
 
         if copied_page_bundles is not None:
             self.copied_page_bundles: List[Dict[str, Any]] = [
-                copy.deepcopy(b) for b in copied_page_bundles
+                copy.deepcopy(b) if isinstance(b, dict) else {} for b in copied_page_bundles
             ]
         else:
             self.copied_page_bundles = []
@@ -2704,21 +2704,28 @@ class InsertCopiedPagesCommand(Command):
         first_inserted = self.inserted_indices[0]
         if self._is_session_active():
             self.window.current_page_index = None
-            if hasattr(self.window, "_invalidate_continuous_layout"):
-                self.window._invalidate_continuous_layout()
-            if hasattr(self.window, "_load_page"):
-                self.window._load_page(first_inserted, reload_objects=False)
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=first_inserted,
+                    keep_organizer_selection=list(self.inserted_indices),
+                    session=sess,
+                )
             else:
-                self.window.current_page_index = first_inserted
-                self._sync_session_active_collections(target_holder, first_inserted)
-            if hasattr(self.window, "_load_thumbnails"):
-                self.window._load_thumbnails(target_page=first_inserted)
-            if hasattr(self.window, "_update_ui_state"):
-                self.window._update_ui_state()
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(first_inserted, reload_objects=False)
+                else:
+                    self.window.current_page_index = first_inserted
+                    self._sync_session_active_collections(target_holder, first_inserted)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=first_inserted)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+                if hasattr(self.window, "pdf_view") and self.window.pdf_view:
+                    self.window.pdf_view.queue_draw()
             if hasattr(self.window, "status_label") and self.window.status_label:
                 self.window.status_label.set_text(msg)
-            if hasattr(self.window, "pdf_view") and self.window.pdf_view:
-                self.window.pdf_view.queue_draw()
         elif sess is not None:
             sess.current_page_index = first_inserted
             self._sync_session_active_collections(sess, first_inserted)
@@ -2760,25 +2767,362 @@ class InsertCopiedPagesCommand(Command):
         target_page = max(0, min(self.prev_page_index, len(doc) - 1))
         if self._is_session_active():
             self.window.current_page_index = None
-            if hasattr(self.window, "_invalidate_continuous_layout"):
-                self.window._invalidate_continuous_layout()
-            if hasattr(self.window, "_load_page"):
-                self.window._load_page(target_page, reload_objects=False)
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=target_page,
+                    keep_organizer_selection=[target_page],
+                    session=sess,
+                )
             else:
-                self.window.current_page_index = target_page
-                self._sync_session_active_collections(target_holder, target_page)
-            if hasattr(self.window, "_load_thumbnails"):
-                self.window._load_thumbnails(target_page=target_page)
-            if hasattr(self.window, "_update_ui_state"):
-                self.window._update_ui_state()
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(target_page, reload_objects=False)
+                else:
+                    self.window.current_page_index = target_page
+                    self._sync_session_active_collections(target_holder, target_page)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=target_page)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+                if hasattr(self.window, "pdf_view") and self.window.pdf_view:
+                    self.window.pdf_view.queue_draw()
             if hasattr(self.window, "status_label") and self.window.status_label:
                 self.window.status_label.set_text(_("reverted"))
-            if hasattr(self.window, "pdf_view") and self.window.pdf_view:
-                self.window.pdf_view.queue_draw()
         elif sess is not None:
             sess.current_page_index = target_page
             self._sync_session_active_collections(sess, target_page)
 
+        return True
+
+    def redo(self):
+        return self.execute()
+
+
+class ReorderPagesCommand(Command):
+    """Zero-copy permutation undo/redo command for bulk page reorder, reverse, and interleave."""
+
+    def __init__(self, window, new_order: List[int], session=None, selected_indices: Optional[Sequence[int]] = None):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        self.new_order: List[int] = [int(i) for i in new_order]
+        self.inverse_order: List[int] = pdf_handler.invert_permutation(self.new_order)
+        if selected_indices:
+            orig_sel = sorted({int(i) for i in selected_indices if 0 <= int(i) < len(self.new_order)})
+            self._orig_selected: Optional[List[int]] = orig_sel if orig_sel else None
+            if self._orig_selected:
+                orig_set = set(self._orig_selected)
+                self._new_selected: Optional[List[int]] = [
+                    idx for idx, old_p in enumerate(self.new_order) if old_p in orig_set
+                ]
+            else:
+                self._new_selected = None
+        else:
+            self._orig_selected = None
+            self._new_selected = None
+        sess = self._get_target_session()
+        self.prev_page_index: int = int(
+            getattr(sess, "current_page_index", getattr(self.window, "current_page_index", 0)) or 0
+        )
+        self.pre_document_modified: bool = bool(
+            getattr(sess, "is_modified", getattr(self.window, "document_modified", False))
+        )
+
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        return 2048 + 16 * len(self.new_order)
+
+    def _apply_order(self, order: List[int], mark_modified: bool, keep_selection: Optional[List[int]] = None) -> bool:
+        doc = self._get_doc()
+        if not doc or not order:
+            return False
+        sess = self._get_target_session()
+        target_holder = sess if sess is not None else self.window
+        if self._is_session_active() and hasattr(self.window, "_stash_page_objects"):
+            curr = getattr(self.window, "current_page_index", None)
+            if curr is not None:
+                self.window._stash_page_objects(curr)
+        else:
+            InsertCopiedPagesCommand._stash_session_current_page(target_holder)
+
+        old_cur = int(
+            getattr(target_holder, "current_page_index", getattr(self.window, "current_page_index", 0)) or 0
+        )
+        ok, _msg = pdf_handler.reorder_pages_by_permutation(doc, order, session_or_win=target_holder)
+        if not ok:
+            return False
+
+        old_to_new = {old_p: new_p for new_p, old_p in enumerate(order)}
+        new_cur = old_to_new.get(old_cur, max(0, min(old_cur, len(doc) - 1)))
+
+        if sess is not None:
+            sess.is_modified = mark_modified
+            sess.current_page_index = new_cur
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = mark_modified
+        if self._is_session_active():
+            self.window.document_modified = mark_modified
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=new_cur,
+                    keep_organizer_selection=keep_selection,
+                    session=sess,
+                )
+            else:
+                self.window.current_page_index = new_cur
+                InsertCopiedPagesCommand._sync_session_active_collections(target_holder, new_cur)
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(new_cur, reload_objects=False)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=new_cur)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+        else:
+            InsertCopiedPagesCommand._sync_session_active_collections(target_holder, new_cur)
+        return True
+
+    def execute(self):
+        return self._apply_order(self.new_order, True, keep_selection=self._new_selected)
+
+    def undo(self):
+        return self._apply_order(self.inverse_order, self.pre_document_modified, keep_selection=self._orig_selected)
+
+    def redo(self):
+        return self.execute()
+
+
+class BatchRotatePagesCommand(Command):
+    """Zero-copy undoable command rotating multiple pages by a relative degree delta."""
+
+    def __init__(self, window, page_indices: List[int], angle_delta: int, session=None):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        doc = self._get_doc()
+        max_p = len(doc) if doc is not None else 0
+        self.page_indices: List[int] = sorted(
+            {int(i) for i in page_indices if (max_p == 0 or 0 <= int(i) < max_p)}
+        )
+        self.angle_delta: int = int(angle_delta) % 360
+        sess = self._get_target_session()
+        self.pre_document_modified: bool = bool(
+            getattr(sess, "is_modified", getattr(self.window, "document_modified", False))
+        )
+
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        return 2048
+
+    def _apply_delta(self, delta: int, mark_modified: bool) -> bool:
+        doc = self._get_doc()
+        if not doc or not self.page_indices:
+            return False
+        for p in self.page_indices:
+            if 0 <= p < len(doc):
+                pdf_handler.rotate_page(doc, p, delta)
+        sess = self._get_target_session()
+        if sess is not None:
+            sess.is_modified = mark_modified
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = mark_modified
+        if self._is_session_active():
+            self.window.document_modified = mark_modified
+            cur_p = int(getattr(self.window, "current_page_index", 0) or 0)
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=cur_p,
+                    keep_organizer_selection=self.page_indices,
+                    session=sess,
+                )
+            else:
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(cur_p, reload_objects=False)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=cur_p)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+        return True
+
+    def execute(self):
+        return self._apply_delta(self.angle_delta, True)
+
+    def undo(self):
+        return self._apply_delta((-self.angle_delta) % 360, self.pre_document_modified)
+
+    def redo(self):
+        return self.execute()
+
+
+class DeletePagesCommand(Command):
+    """Undoable batch page deletion snapshotting only the removed pages."""
+
+    def __init__(self, window, page_indices: List[int], session=None):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        target_holder = sess if sess is not None else self.window
+        n = len(doc) if doc is not None else 0
+        unique_sorted = sorted({int(i) for i in page_indices if 0 <= int(i) < n})
+        if not doc or not unique_sorted or len(unique_sorted) >= n:
+            self.deleted_indices: List[int] = []
+            self.deleted_pdf_bytes: Optional[bytes] = None
+            self.deleted_snapshots: List[Optional[bytes]] = []
+            self.deleted_bundles: List[Dict[str, Any]] = []
+        else:
+            self.deleted_indices = unique_sorted
+            self.deleted_snapshots = []
+            self.deleted_bundles = []
+            temp_doc = fitz.open()
+            try:
+                for p in self.deleted_indices:
+                    temp_doc.insert_pdf(doc, from_page=p, to_page=p)
+                    self.deleted_snapshots.append(pdf_handler._page_snapshots.get((id(doc), p)))
+                    self.deleted_bundles.append(
+                        pdf_handler.clone_page_editor_objects(
+                            target_holder,
+                            src_page_idx=p,
+                            dst_page_idx=0,
+                            dst_session=None,
+                            shift_downstream=False,
+                        )
+                    )
+                self.deleted_pdf_bytes = temp_doc.tobytes() if len(temp_doc) > 0 else None
+            finally:
+                temp_doc.close()
+
+        self.prev_page_index: int = int(
+            getattr(sess, "current_page_index", getattr(self.window, "current_page_index", 0)) or 0
+        )
+        self.pre_document_modified: bool = bool(
+            getattr(sess, "is_modified", getattr(self.window, "document_modified", False))
+        )
+
+    def estimated_bytes(self, seen_ids: Optional[set] = None) -> int:
+        total = 4096
+        if isinstance(self.deleted_pdf_bytes, (bytes, bytearray, memoryview)):
+            total += len(self.deleted_pdf_bytes)
+        for snap in (self.deleted_snapshots or []):
+            if isinstance(snap, (bytes, bytearray, memoryview)):
+                total += len(snap)
+        return total
+
+    def execute(self):
+        doc = self._get_doc()
+        if not doc or not self.deleted_indices or len(self.deleted_indices) >= len(doc):
+            return False
+        sess = self._get_target_session()
+        target_holder = sess if sess is not None else self.window
+        if self._is_session_active() and hasattr(self.window, "_stash_page_objects"):
+            curr = getattr(self.window, "current_page_index", None)
+            if curr is not None:
+                self.window._stash_page_objects(curr)
+        else:
+            InsertCopiedPagesCommand._stash_session_current_page(target_holder)
+
+        deleted_set = set(self.deleted_indices)
+        old_to_new: Dict[int, int] = {}
+        new_i = 0
+        for old_i in range(len(doc)):
+            if old_i not in deleted_set:
+                old_to_new[old_i] = new_i
+                new_i += 1
+
+        for p in reversed(self.deleted_indices):
+            if 0 <= p < len(doc) and len(doc) > 1:
+                pdf_handler.delete_page(doc, p)
+        pdf_handler.remap_session_page_collections(target_holder, old_to_new)
+
+        next_page = max(0, min(self.deleted_indices[0], len(doc) - 1))
+        if sess is not None:
+            sess.is_modified = True
+            sess.current_page_index = next_page
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = True
+        if self._is_session_active():
+            self.window.document_modified = True
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=next_page,
+                    keep_organizer_selection=[next_page],
+                    session=sess,
+                )
+            else:
+                self.window.current_page_index = next_page
+                InsertCopiedPagesCommand._sync_session_active_collections(target_holder, next_page)
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(next_page, reload_objects=False)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=next_page)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+        else:
+            InsertCopiedPagesCommand._sync_session_active_collections(target_holder, next_page)
+        return True
+
+    def undo(self):
+        doc = self._get_doc()
+        if not doc or not self.deleted_indices or not self.deleted_pdf_bytes:
+            return False
+        sess = self._get_target_session()
+        target_holder = sess if sess is not None else self.window
+        if self._is_session_active() and hasattr(self.window, "_stash_page_objects"):
+            curr = getattr(self.window, "current_page_index", None)
+            if curr is not None:
+                self.window._stash_page_objects(curr)
+        else:
+            InsertCopiedPagesCommand._stash_session_current_page(target_holder)
+
+        mem_src = fitz.open(stream=self.deleted_pdf_bytes, filetype="pdf")
+        try:
+            doc_id = id(doc)
+            for offset, orig_idx in enumerate(self.deleted_indices):
+                pdf_handler.copy_pages_between_docs(mem_src, [offset], doc, orig_idx)
+                if offset < len(self.deleted_snapshots) and self.deleted_snapshots[offset] is not None:
+                    pdf_handler._page_snapshots[(doc_id, orig_idx)] = self.deleted_snapshots[offset]
+                bundle = self.deleted_bundles[offset] if offset < len(self.deleted_bundles) else {}
+                pdf_handler.apply_cloned_page_objects(
+                    target_holder,
+                    bundle or {},
+                    dst_page_idx=orig_idx,
+                    shift_downstream=True,
+                )
+        finally:
+            mem_src.close()
+
+        target_page = max(0, min(self.prev_page_index, len(doc) - 1))
+        if sess is not None:
+            sess.is_modified = self.pre_document_modified
+            sess.current_page_index = target_page
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = self.pre_document_modified
+        if self._is_session_active():
+            self.window.document_modified = self.pre_document_modified
+            if hasattr(self.window, "_refresh_after_batch_page_change"):
+                self.window._refresh_after_batch_page_change(
+                    target_page=target_page,
+                    keep_organizer_selection=list(self.deleted_indices),
+                    session=sess,
+                )
+            else:
+                self.window.current_page_index = target_page
+                InsertCopiedPagesCommand._sync_session_active_collections(target_holder, target_page)
+                if hasattr(self.window, "_invalidate_continuous_layout"):
+                    self.window._invalidate_continuous_layout()
+                if hasattr(self.window, "_load_page"):
+                    self.window._load_page(target_page, reload_objects=False)
+                if hasattr(self.window, "_load_thumbnails"):
+                    self.window._load_thumbnails(target_page=target_page)
+                if hasattr(self.window, "_update_ui_state"):
+                    self.window._update_ui_state()
+        else:
+            InsertCopiedPagesCommand._sync_session_active_collections(target_holder, target_page)
         return True
 
     def redo(self):

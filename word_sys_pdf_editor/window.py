@@ -8,7 +8,8 @@ from .undo_manager import (
     DeleteFormFieldCommand, MoveResizeFormFieldCommand, EditFormFieldChoicesCommand,
     ReplaceImageCommand, CalibrateScaleCommand, AddMeasurementCommand, DeleteMeasurementCommand,
     AddStickyNoteCommand, DeleteStickyNoteCommand, EditStickyNoteCommand, MoveStickyNoteCommand,
-    ResizeStickyNoteCommand, ReorderObjectCommand, CompositeCommand, EmbedOCRTextCommand, InsertCopiedPagesCommand
+    ResizeStickyNoteCommand, ReorderObjectCommand, CompositeCommand, EmbedOCRTextCommand, InsertCopiedPagesCommand,
+    ReorderPagesCommand, BatchRotatePagesCommand, DeletePagesCommand
 )
 from .i18n import _, get_language, set_language, get_supported_languages, get_setting, set_setting
 
@@ -1289,6 +1290,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.palette_dock_manager.shutdown()
             except Exception:
                 pass
+        if getattr(self, "organizer_view", None) is not None:
+            try:
+                self.organizer_view.clear()
+            except Exception:
+                pass
         try:
             pdf_handler.set_thumbnail_pipeline_paused(False)
         except Exception:
@@ -1843,6 +1849,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.refresh_annotations_list()
         if hasattr(self, '_update_text_format_controls'):
             self._update_text_format_controls(self.selected_text)
+        if hasattr(self, '_sync_page_organizer_for_active_session'):
+            self._sync_page_organizer_for_active_session()
         if hasattr(self, 'pdf_view') and self.pdf_view:
             self.pdf_view.queue_draw()
 
@@ -3205,7 +3213,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_convert_to_pdf=lambda: self.on_convert_ebook_to_pdf(),
         )
         content_box.append(self.ebook_reader_bar)
-        content_box.append(self.split_view_paned)
+        from .organizer_view import PageOrganizerView
+        self._syncing_organizer_toggle = False
+        self.organizer_view = PageOrganizerView(editor_window=self)
+        self.workspace_view_stack = Gtk.Stack(hexpand=True, vexpand=True)
+        self.workspace_view_stack.add_named(self.split_view_paned, "canvas")
+        self.workspace_view_stack.add_named(self.organizer_view, "organizer")
+        self.workspace_view_stack.set_visible_child_name("canvas")
+        content_box.append(self.workspace_view_stack)
 
         self.main_content_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, shrink_end_child=False)
         self.main_content_paned.set_start_child(content_box)
@@ -3477,6 +3492,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.delete_page_button.connect('clicked', self.on_delete_page)
         self.delete_page_button.add_css_class('flat')
         pages_header.append(self.delete_page_button)
+
+        self.organizer_mode_button = Gtk.ToggleButton(icon_name="view-grid-symbolic")
+        self.organizer_mode_button.set_tooltip_text(_("organizer_toggle_tip"))
+        self.organizer_mode_button.add_css_class('flat')
+        self.organizer_mode_button.connect('toggled', self._on_organizer_button_toggled)
+        pages_header.append(self.organizer_mode_button)
 
         self.left_sidebar_pages_panel.append(pages_header)
 
@@ -5659,6 +5680,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self.add_action(action_toggle_split_view)
 
+        action_toggle_organizer = Gio.SimpleAction.new_stateful(
+            'toggle_page_organizer',
+            None,
+            GLib.Variant.new_boolean(False),
+        )
+        action_toggle_organizer.connect(
+            'activate',
+            lambda a, p: self.toggle_page_organizer(not a.get_state().get_boolean()),
+        )
+        self.add_action(action_toggle_organizer)
+
         action_crop_pages = Gio.SimpleAction.new('crop_pages', None)
         action_crop_pages.connect(
             'activate',
@@ -5818,6 +5850,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if extract_tbl_act:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
             extract_tbl_act.set_enabled(bool(has_doc and not is_eb))
+        org_act = self.lookup_action("toggle_page_organizer")
+        if org_act:
+            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+            org_act.set_enabled(bool(has_doc and not is_eb))
+        if getattr(self, "organizer_mode_button", None) is not None:
+            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+            self.organizer_mode_button.set_sensitive(bool(has_doc and not is_eb))
         conv_eb_act = self.lookup_action("convert_ebook_to_pdf")
         if conv_eb_act:
             conv_eb_act.set_enabled(bool(has_doc and getattr(self._active_session, "is_ebook", False)))
@@ -6501,6 +6540,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 act.set_enabled(False)
         self._table_preview_overlay = []
         self._table_preview_focused_id = None
+        if self.lookup_action("toggle_page_organizer"):
+            self.lookup_action("toggle_page_organizer").set_enabled(False)
+        if getattr(self, "workspace_view_stack", None) is not None:
+            self.workspace_view_stack.set_visible_child_name("canvas")
+        if getattr(self, "organizer_view", None) is not None:
+            self.organizer_view.clear()
+        if getattr(self, "organizer_mode_button", None) is not None:
+            self._syncing_organizer_toggle = True
+            try:
+                self.organizer_mode_button.set_active(False)
+                self.organizer_mode_button.set_sensitive(False)
+            finally:
+                self._syncing_organizer_toggle = False
         for act_name in (
             "compress_document",
             "protect_document",
@@ -6705,6 +6757,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if hasattr(self, 'annotations_sidebar') and self.annotations_sidebar.get_visible():
                 self.annotations_sidebar.refresh()
             self._load_thumbnails(sess)
+            if hasattr(self, '_sync_page_organizer_for_active_session'):
+                self._sync_page_organizer_for_active_session()
             if hasattr(self, 'refresh_left_sidebar_panels'):
                 self.refresh_left_sidebar_panels(sess)
             if hasattr(self, '_sync_ebook_reader_bar'):
@@ -16990,8 +17044,366 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self._table_extract_dialog = dlg
         dlg.present()
-        self._ocr_dialog.connect("destroy", self._on_ocr_dialog_closed)
-        self._ocr_dialog.present()
+
+    # ------------------------------------------------------------------
+    # Full-Canvas Page Organizer Mode & Undoable Batch Page Operations
+    # ------------------------------------------------------------------
+    def _on_organizer_button_toggled(self, btn: Gtk.ToggleButton) -> None:
+        if getattr(self, "_syncing_organizer_toggle", False):
+            return
+        self.set_page_organizer_mode(bool(btn.get_active()))
+
+    def is_page_organizer_active(self) -> bool:
+        stack = getattr(self, "workspace_view_stack", None)
+        return bool(stack is not None and stack.get_visible_child_name() == "organizer")
+
+    def toggle_page_organizer(self, enabled: Optional[bool] = None) -> bool:
+        target = (not self.is_page_organizer_active()) if enabled is None else bool(enabled)
+        return self.set_page_organizer_mode(target)
+
+    def set_page_organizer_mode(self, enabled: bool, target_page: Optional[int] = None) -> bool:
+        stack = getattr(self, "workspace_view_stack", None)
+        org = getattr(self, "organizer_view", None)
+        if stack is None or org is None:
+            return False
+        want = bool(enabled)
+        if want and (not self.doc or getattr(self._active_session, "is_ebook", False) is True):
+            want = False
+
+        if want:
+            if getattr(self, "inline_editor_widget", None) is not None:
+                self._apply_and_hide_editor(force_apply=True)
+            cur = int(getattr(self, "current_page_index", 0) or 0)
+            org.refresh_from_document(self.doc, current_page=cur, filepath=getattr(self, "current_file_path", None))
+            stack.set_visible_child_name("organizer")
+        else:
+            org.cancel_pending_thumbnails()
+            stack.set_visible_child_name("canvas")
+            if target_page is not None and self.doc and 0 <= int(target_page) < len(self.doc):
+                self._load_page(int(target_page), reload_objects=False)
+
+        act = self.lookup_action("toggle_page_organizer")
+        if act is not None:
+            act.set_state(GLib.Variant.new_boolean(want))
+        btn = getattr(self, "organizer_mode_button", None)
+        if btn is not None and btn.get_active() != want:
+            self._syncing_organizer_toggle = True
+            try:
+                btn.set_active(want)
+            finally:
+                self._syncing_organizer_toggle = False
+        return want
+
+    def _sync_page_organizer_for_active_session(self) -> None:
+        if not self.is_page_organizer_active():
+            return
+        if (
+            not self.doc
+            or getattr(self.doc, "is_closed", False)
+            or getattr(self._active_session, "is_ebook", False) is True
+        ):
+            self.set_page_organizer_mode(False)
+            return
+        org = getattr(self, "organizer_view", None)
+        if org is not None:
+            org.refresh_from_document(
+                self.doc,
+                current_page=int(getattr(self, "current_page_index", 0) or 0),
+                filepath=getattr(self, "current_file_path", None),
+                invalidate_cache=True,
+            )
+
+    def _refresh_after_batch_page_change(
+        self,
+        target_page: Optional[int] = None,
+        keep_organizer_selection: Optional[list] = None,
+        session=None,
+    ) -> None:
+        if not self.doc:
+            return
+        max_p = max(0, len(self.doc) - 1)
+        tp = max(0, min(max_p, int(self.current_page_index if target_page is None else target_page)))
+        self.current_page_index = tp
+        if hasattr(self, "_invalidate_continuous_layout"):
+            self._invalidate_continuous_layout()
+        if hasattr(self, "_load_page"):
+            self._load_page(tp, reload_objects=False)
+        if hasattr(self, "_load_thumbnails"):
+            self._load_thumbnails(target_page=tp)
+        if hasattr(self, "annotations_sidebar") and self.annotations_sidebar is not None:
+            if self.annotations_sidebar.get_visible():
+                self.annotations_sidebar.refresh()
+        if hasattr(self, "refresh_left_sidebar_panels"):
+            try:
+                self.refresh_left_sidebar_panels(session or self._active_session)
+            except Exception:
+                pass
+        if self.is_page_organizer_active() and getattr(self, "organizer_view", None) is not None:
+            self.organizer_view.refresh_from_document(
+                self.doc,
+                current_page=tp,
+                filepath=getattr(self, "current_file_path", None),
+                keep_selection=keep_organizer_selection,
+            )
+        if hasattr(self, "_update_ui_state"):
+            self._update_ui_state()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+
+    def organizer_reorder_pages(self, selected_indices, target_index: int) -> bool:
+        if not self.doc or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        new_order = pdf_handler.compute_bulk_reorder(n, selected_indices, target_index)
+        if new_order == list(range(n)):
+            return False
+        cmd = ReorderPagesCommand(
+            self,
+            new_order,
+            session=self._active_session,
+            selected_indices=selected_indices,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            sel_set = set(int(i) for i in selected_indices if 0 <= int(i) < n)
+            if getattr(self, "status_label", None):
+                self.status_label.set_text(_("organizer_status_reordered", len(sel_set)))
+        return bool(ok)
+
+    def organizer_move_pages_step(self, selected_indices, delta: int) -> bool:
+        if not self.doc or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        new_order = pdf_handler.compute_step_reorder(n, selected_indices, delta)
+        if new_order == list(range(n)):
+            return False
+        cmd = ReorderPagesCommand(
+            self,
+            new_order,
+            session=self._active_session,
+            selected_indices=selected_indices,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            sel_set = set(int(i) for i in selected_indices if 0 <= int(i) < n)
+            if getattr(self, "status_label", None):
+                self.status_label.set_text(_("organizer_status_reordered", len(sel_set)))
+        return bool(ok)
+
+    def organizer_reverse_pages(self, selected_indices=None) -> bool:
+        if not self.doc or len(self.doc) < 2 or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        new_order = pdf_handler.compute_reverse_order(n, selected_indices)
+        if new_order == list(range(n)):
+            return False
+        cmd = ReorderPagesCommand(
+            self,
+            new_order,
+            session=self._active_session,
+            selected_indices=selected_indices,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            if getattr(self, "status_label", None):
+                self.status_label.set_text(_("organizer_status_reversed"))
+        return bool(ok)
+
+    def organizer_interleave_pages(self, reverse_even: bool = False) -> bool:
+        if not self.doc or len(self.doc) < 3 or getattr(self, "is_saving", False) is True:
+            if getattr(self, "status_label", None) and (not self.doc or len(self.doc) < 2):
+                self.status_label.set_text(_("organizer_err_need_two_pages"))
+            return False
+        new_order = pdf_handler.compute_interleave_order(len(self.doc), reverse_even=reverse_even)
+        if new_order == list(range(len(self.doc))):
+            return False
+        cmd = ReorderPagesCommand(self, new_order, session=self._active_session)
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+            if getattr(self, "status_label", None):
+                self.status_label.set_text(_("organizer_status_interleaved", len(self.doc)))
+        return bool(ok)
+
+    def organizer_interleave_from_pdf(self, other_pdf_path: str, reverse_even: bool = False) -> bool:
+        if (
+            not self.doc
+            or getattr(self, "is_saving", False) is True
+            or not other_pdf_path
+            or not os.path.isfile(other_pdf_path)
+        ):
+            return False
+        odd_count = len(self.doc)
+        try:
+            other_doc = fitz.open(other_pdf_path)
+        except Exception:
+            return False
+        try:
+            if getattr(other_doc, "needs_pass", False):
+                return False
+            even_count = len(other_doc)
+            if even_count <= 0:
+                return False
+            even_bytes = other_doc.tobytes()
+        except Exception:
+            return False
+        finally:
+            other_doc.close()
+
+        ins_cmd = InsertCopiedPagesCommand(
+            self,
+            dst_insert_idx=odd_count,
+            copied_pdf_bytes=even_bytes,
+            copied_page_bundles=[{}] * even_count,
+            dst_session=self._active_session,
+        )
+        total = odd_count + even_count
+        odds = list(range(0, odd_count))
+        evens = list(range(odd_count, total))
+        if reverse_even:
+            evens.reverse()
+        order = []
+        for i in range(max(len(odds), len(evens))):
+            if i < len(odds):
+                order.append(odds[i])
+            if i < len(evens):
+                order.append(evens[i])
+        reord_cmd = ReorderPagesCommand(self, order, session=self._active_session)
+        comp = CompositeCommand(self, [ins_cmd, reord_cmd])
+        comp.execute()
+        self.undo_manager.add_command(comp)
+        if getattr(self, "status_label", None):
+            self.status_label.set_text(_("organizer_status_interleaved", total))
+        return True
+
+    def organizer_rotate_pages(self, page_indices, angle_delta: int) -> bool:
+        if not self.doc or not page_indices or getattr(self, "is_saving", False) is True:
+            return False
+        cmd = BatchRotatePagesCommand(self, list(page_indices), int(angle_delta), session=self._active_session)
+        if not cmd.page_indices:
+            return False
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+        return bool(ok)
+
+    def organizer_duplicate_pages(self, page_indices) -> bool:
+        if not self.doc or not page_indices or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        pages = sorted({int(p) for p in page_indices if 0 <= int(p) < n})
+        if not pages:
+            return False
+        insert_at = pages[-1] + 1
+        cmd = InsertCopiedPagesCommand(
+            self,
+            dst_insert_idx=insert_at,
+            src_doc=self.doc,
+            src_page_indices=pages,
+            src_session=self._active_session,
+            dst_session=self._active_session,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+        return bool(ok)
+
+    def organizer_delete_pages(self, page_indices) -> bool:
+        if not self.doc or not page_indices or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        pages = sorted({int(p) for p in page_indices if 0 <= int(p) < n})
+        if not pages:
+            return False
+        if len(pages) >= n:
+            if getattr(self, "status_label", None):
+                self.status_label.set_text(_("organizer_err_cannot_delete_all"))
+            return False
+        cmd = DeletePagesCommand(self, pages, session=self._active_session)
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+        return bool(ok)
+
+    def organizer_insert_blank_page(self, after_index: Optional[int] = None) -> bool:
+        if not self.doc or getattr(self, "is_saving", False) is True:
+            return False
+        n = len(self.doc)
+        if n <= 0:
+            return False
+        ref_idx = max(0, min(n - 1, int(self.current_page_index if after_index is None else after_index)))
+        ref_rect = self.doc[ref_idx].rect
+        blank_doc = fitz.open()
+        try:
+            blank_doc.new_page(width=ref_rect.width, height=ref_rect.height)
+            blank_bytes = blank_doc.tobytes()
+        finally:
+            blank_doc.close()
+        insert_at = n if after_index is None else max(0, min(n, int(after_index) + 1))
+        cmd = InsertCopiedPagesCommand(
+            self,
+            dst_insert_idx=insert_at,
+            copied_pdf_bytes=blank_bytes,
+            copied_page_bundles=[{}],
+            dst_session=self._active_session,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+        return bool(ok)
+
+    def organizer_insert_from_pdf(self, other_pdf_path: str, after_index: Optional[int] = None) -> bool:
+        if (
+            not self.doc
+            or getattr(self, "is_saving", False) is True
+            or not other_pdf_path
+            or not os.path.isfile(other_pdf_path)
+        ):
+            return False
+        try:
+            other_doc = fitz.open(other_pdf_path)
+        except Exception:
+            return False
+        try:
+            if getattr(other_doc, "needs_pass", False):
+                return False
+            other_count = len(other_doc)
+            if other_count <= 0:
+                return False
+            other_bytes = other_doc.tobytes()
+        except Exception:
+            return False
+        finally:
+            other_doc.close()
+        n = len(self.doc)
+        insert_at = n if after_index is None else max(0, min(n, int(after_index) + 1))
+        cmd = InsertCopiedPagesCommand(
+            self,
+            dst_insert_idx=insert_at,
+            copied_pdf_bytes=other_bytes,
+            copied_page_bundles=[{}] * other_count,
+            dst_session=self._active_session,
+        )
+        ok = cmd.execute()
+        if ok:
+            self.undo_manager.add_command(cmd)
+        return bool(ok)
+
+    def organizer_extract_pages(self, page_indices, output_path: str) -> Tuple[bool, str]:
+        if not self.doc or not page_indices:
+            return False, _("err_no_doc_msg_alt")
+        cur_fp = getattr(self, "current_file_path", None)
+        if cur_fp and output_path:
+            try:
+                if os.path.realpath(str(output_path)) == os.path.realpath(str(cur_fp)):
+                    return False, _("err_pdf_save", "Cannot overwrite the currently open document.")
+            except Exception:
+                pass
+        ok, err = pdf_handler.extract_pages_to_pdf(self.doc, page_indices, output_path)
+        return (True, str(output_path)) if ok else (False, err)
 
     def on_ocr_document(self, _action=None, _param=None):
         """Show the Optical Character Recognition (OCR) dialog."""
@@ -20197,6 +20609,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Handle global keyboard shortcuts (undo/redo, delete, zoom, navigation, escape)."""
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        alt = bool(state & Gdk.ModifierType.ALT_MASK)
 
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
             self.toggle_search_bar()
@@ -20226,6 +20639,61 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if ctrl and keyval == Gdk.KEY_comma:
             self.on_preferences_activated()
             return True
+
+        if self.is_page_organizer_active():
+            if keyval == Gdk.KEY_Escape:
+                self.set_page_organizer_mode(False)
+                return True
+            focus_w_org = self.get_focus()
+            org_input = isinstance(focus_w_org, (Gtk.Editable, Gtk.TextView, Gtk.DropDown))
+            if not org_input:
+                if ctrl and keyval in (Gdk.KEY_a, Gdk.KEY_A):
+                    if getattr(self, "organizer_view", None) is not None:
+                        self.organizer_view.select_all()
+                    return True
+                if keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace):
+                    if getattr(self, "organizer_view", None) is not None:
+                        sel = self.organizer_view.get_selected_page_indices()
+                        if sel:
+                            self.organizer_delete_pages(sel)
+                    return True
+                if alt and keyval in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+                    if getattr(self, "organizer_view", None) is not None:
+                        sel = self.organizer_view.get_selected_page_indices()
+                        if sel:
+                            self.organizer_move_pages_step(sel, -1)
+                    return True
+                if alt and keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                    if getattr(self, "organizer_view", None) is not None:
+                        sel = self.organizer_view.get_selected_page_indices()
+                        if sel:
+                            self.organizer_move_pages_step(sel, 1)
+                    return True
+                if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
+                    if shift:
+                        self.on_redo_clicked(None)
+                    else:
+                        self.on_undo_clicked(None)
+                    return True
+                if ctrl and keyval in (Gdk.KEY_y, Gdk.KEY_Y):
+                    self.on_redo_clicked(None)
+                    return True
+            if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
+                self.on_new_clicked(None)
+                return True
+            if ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
+                self.on_open_clicked(None)
+                return True
+            if ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
+                self.on_close_tab()
+                return True
+            if ctrl and keyval in (Gdk.KEY_Page_Down, Gdk.KEY_Tab):
+                self.on_next_tab()
+                return True
+            if ctrl and keyval in (Gdk.KEY_Page_Up, Gdk.KEY_ISO_Left_Tab):
+                self.on_prev_tab()
+                return True
+            return False
 
         if self.view_mode:
             if keyval == Gdk.KEY_Escape:
@@ -22907,6 +23375,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
             view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
+            view_section.append(_("menu_page_organizer"), "win.toggle_page_organizer")
             view_section.append(_("crop_page_menu"), "win.crop_pages")
             view_section.append(_("split_impose_menu"), "win.split_impose_pdf")
             view_section.append(_("wm_menu_item"), "win.watermark_headers")
@@ -23342,6 +23811,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, "palette_dock_manager", None) is not None:
             try:
                 self.palette_dock_manager.shutdown()
+            except Exception:
+                pass
+        if getattr(self, "organizer_view", None) is not None:
+            try:
+                self.organizer_view.clear()
             except Exception:
                 pass
         for s in list(self.sessions):
