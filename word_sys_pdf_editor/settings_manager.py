@@ -367,6 +367,67 @@ VALID_SPLIT_VIEW_ORIENTATIONS: Tuple[str, ...] = (
     "vertical",
 )
 
+DEFAULT_TOOL_COLORS: Dict[str, str] = {
+    "default_text_color": "#000000",
+    "default_pen_color": "#000000",
+    "default_highlighter_color": "#ffe600",
+    "default_shape_stroke_color": "#000000",
+    "default_shape_fill_color": "#ffffff",
+    "default_checkmark_color": "#1aa640",
+    "default_cross_color": "#d92626",
+    "default_sticky_note_color": "#ffdb3d",
+}
+
+
+def normalize_hex_color(value: Any, fallback: str = "#000000") -> str:
+    """Normalize a hex color string or 3-channel RGB tuple/list to canonical lowercase '#rrggbb'."""
+    fb = fallback.strip().lower() if isinstance(fallback, str) else "#000000"
+    if not (len(fb) == 7 and fb.startswith("#") and all(c in "0123456789abcdef" for c in fb[1:])):
+        fb = "#000000"
+
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw.startswith("#"):
+            raw = raw[1:]
+        if len(raw) == 3 and all(c in "0123456789abcdef" for c in raw):
+            return f"#{raw[0] * 2}{raw[1] * 2}{raw[2] * 2}"
+        if len(raw) == 6 and all(c in "0123456789abcdef" for c in raw):
+            return f"#{raw}"
+        return fb
+
+    if isinstance(value, (tuple, list)) and len(value) >= 3:
+        try:
+            r, g, b = float(value[0]), float(value[1]), float(value[2])
+        except (TypeError, ValueError):
+            return fb
+        if all(isinstance(c, float) for c in value[:3]) and 0.0 <= r <= 1.0 and 0.0 <= g <= 1.0 and 0.0 <= b <= 1.0:
+            ri = max(0, min(255, int(round(r * 255.0))))
+            gi = max(0, min(255, int(round(g * 255.0))))
+            bi = max(0, min(255, int(round(b * 255.0))))
+        else:
+            ri = max(0, min(255, int(round(r))))
+            gi = max(0, min(255, int(round(g))))
+            bi = max(0, min(255, int(round(b))))
+        return f"#{ri:02x}{gi:02x}{bi:02x}"
+
+    return fb
+
+
+def hex_to_rgb_tuple(value: Any, fallback: str = "#000000") -> Tuple[float, float, float]:
+    """Convert a hex color string or RGB tuple into a normalized (r, g, b) float tuple in 0.0..1.0."""
+    hex_str = normalize_hex_color(value, fallback=fallback)
+    r = int(hex_str[1:3], 16) / 255.0
+    g = int(hex_str[3:5], 16) / 255.0
+    b = int(hex_str[5:7], 16) / 255.0
+    return (r, g, b)
+
+
+def rgb_tuple_to_hex(rgb: Any, fallback: str = "#000000") -> str:
+    """Convert a 3-channel RGB tuple/list (0.0..1.0 floats or 0..255 ints) to lowercase '#rrggbb'."""
+    if not isinstance(rgb, (tuple, list)) or len(rgb) < 3:
+        return normalize_hex_color(fallback, fallback="#000000")
+    return normalize_hex_color(rgb, fallback=fallback)
+
 
 def validate_floating_palettes(raw: Any) -> Dict[str, Dict[str, Any]]:
     """Validate and normalize persisted floating palette states and window size hints."""
@@ -418,6 +479,7 @@ def get_default_settings() -> Dict[str, Any]:
         "split_view_orientation": "horizontal",
         "default_font_family": "Liberation Sans",
         "default_font_size": 11.0,
+        **DEFAULT_TOOL_COLORS,
         "hamburger_menu_preset": "standard",
         "hamburger_visible_items": copy.deepcopy(HAMBURGER_MENU_PRESETS["standard"]),
         "toolbar_tools_order": list(DEFAULT_TOOLBAR_TOOLS_ORDER),
@@ -582,6 +644,9 @@ def validate_setting_value(key: str, value: Any) -> Any:
             return max(4.0, min(144.0, fval))
         except (TypeError, ValueError):
             return 11.0
+
+    if key in DEFAULT_TOOL_COLORS:
+        return normalize_hex_color(value, fallback=DEFAULT_TOOL_COLORS[key])
 
     if key == "hamburger_menu_preset":
         if isinstance(value, str) and value in VALID_HAMBURGER_PRESETS:
@@ -833,6 +898,10 @@ class SettingsManager:
     def reset_toolbar_to_default(self, notify: bool = True) -> None:
         """Restore toolbar tool ordering and visibility to factory defaults."""
         self.apply_toolbar_preset("default", notify=notify)
+
+    def reset_default_colors(self, notify: bool = True) -> None:
+        """Restore all default text and annotation tool colors to factory values."""
+        self.update(dict(DEFAULT_TOOL_COLORS), notify=notify)
 
     def reset_to_defaults(self, preserve_language: bool = True, notify: bool = True) -> None:
         """Reset all preferences to canonical defaults."""

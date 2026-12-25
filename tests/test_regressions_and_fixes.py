@@ -2640,6 +2640,55 @@ class TestSettingsManagerSchemaAndPersistence:
         assert mgr2.get("synctex_editor_command") == SYNCTEX_EDITOR_PRESETS["texstudio"]
         assert mgr2.get("auto_switch_to_select") is True
 
+    def test_default_tool_colors_validation_persistence_and_reset(self, tmp_path):
+        from word_sys_pdf_editor.settings_manager import (
+            DEFAULT_TOOL_COLORS,
+            SettingsManager,
+            hex_to_rgb_tuple,
+            normalize_hex_color,
+            rgb_tuple_to_hex,
+        )
+
+        # Normalization helpers
+        assert normalize_hex_color("#003366") == "#003366"
+        assert normalize_hex_color("CC0000") == "#cc0000"
+        assert normalize_hex_color("#f0a") == "#ff00aa"
+        assert normalize_hex_color((1.0, 0.0, 0.5)) == "#ff0080"
+        assert normalize_hex_color((204, 0, 51)) == "#cc0033"
+        assert normalize_hex_color("not-a-color", fallback="#123456") == "#123456"
+        assert normalize_hex_color(None, fallback="#abcdef") == "#abcdef"
+        assert rgb_tuple_to_hex((0.0, 0.2, 0.4)) == "#003366"
+        r, g, b = hex_to_rgb_tuple("#cc0000")
+        assert abs(r - 0.8) < 0.01 and g == 0.0 and b == 0.0
+
+        cfg_path = tmp_path / "colors.json"
+        mgr = SettingsManager(config_file=cfg_path)
+        for key, default_hex in DEFAULT_TOOL_COLORS.items():
+            assert mgr.get(key) == default_hex
+
+        mgr.set("default_text_color", "#003366")
+        mgr.set("default_pen_color", "CC0000")
+        mgr.set("default_highlighter_color", "#0f6")
+        mgr.set("default_shape_stroke_color", (0.2, 0.4, 0.6))
+        mgr.set("default_shape_fill_color", (240, 240, 240))
+        mgr.set("default_checkmark_color", "invalid-color")
+        mgr.set("default_cross_color", "#aa1122")
+        mgr.set("default_sticky_note_color", "#3399ff")
+
+        reloaded = SettingsManager(config_file=cfg_path)
+        assert reloaded.get("default_text_color") == "#003366"
+        assert reloaded.get("default_pen_color") == "#cc0000"
+        assert reloaded.get("default_highlighter_color") == "#00ff66"
+        assert reloaded.get("default_shape_stroke_color") == "#336699"
+        assert reloaded.get("default_shape_fill_color") == "#f0f0f0"
+        assert reloaded.get("default_checkmark_color") == DEFAULT_TOOL_COLORS["default_checkmark_color"]
+        assert reloaded.get("default_cross_color") == "#aa1122"
+        assert reloaded.get("default_sticky_note_color") == "#3399ff"
+
+        reloaded.reset_default_colors()
+        for key, default_hex in DEFAULT_TOOL_COLORS.items():
+            assert reloaded.get(key) == default_hex
+
 
 class TestPreferencesWindowGeneralAndWorkflow:
     """Verify PreferencesWindow General & Workflow pages, controls, and live editor synchronization."""
@@ -2709,6 +2758,63 @@ class TestPreferencesWindowGeneralAndWorkflow:
             prefs._on_close_request(prefs)
             prefs.destroy()
 
+    def test_default_color_controls_persist_sync_and_reset(self, tmp_path):
+        from unittest.mock import MagicMock
+        from gi.repository import Gdk
+        from word_sys_pdf_editor.preferences_dialog import PreferencesWindow
+        from word_sys_pdf_editor.settings_manager import (
+            DEFAULT_TOOL_COLORS,
+            SettingsManager,
+            hex_to_rgb_tuple,
+            rgb_tuple_to_hex,
+        )
+
+        cfg_path = tmp_path / "settings_colors.json"
+        mgr = SettingsManager(config_file=cfg_path)
+        mock_win = MagicMock()
+
+        custom_hex = {
+            "default_text_color": "#003366",
+            "default_pen_color": "#cc0000",
+            "default_highlighter_color": "#00ff66",
+            "default_shape_stroke_color": "#336699",
+            "default_shape_fill_color": "#f0f0f0",
+            "default_checkmark_color": "#008844",
+            "default_cross_color": "#990000",
+            "default_sticky_note_color": "#66aaff",
+        }
+
+        prefs = PreferencesWindow(editor_window=mock_win, settings_manager=mgr)
+        try:
+            assert set(prefs.default_color_buttons.keys()) == set(DEFAULT_TOOL_COLORS.keys())
+            assert set(prefs.default_color_rows.keys()) == set(DEFAULT_TOOL_COLORS.keys())
+
+            for key, hx in custom_hex.items():
+                btn = prefs.default_color_buttons[key]
+                r, g, b = hex_to_rgb_tuple(hx)
+                rgba = Gdk.RGBA()
+                rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
+                btn.set_rgba(rgba)
+                btn.emit("color-set")
+                assert mgr.get(key) == hx
+                mock_win.apply_default_color_setting.assert_any_call(key, hx)
+
+            # External setting change updates button live
+            mgr.set("default_text_color", "#cc0000")
+            cur = prefs.default_text_color_button.get_rgba()
+            assert rgb_tuple_to_hex((cur.red, cur.green, cur.blue)) == "#cc0000"
+
+            # Reset button restores all factory default colors and notifies window
+            prefs.tool_colors_reset_button.emit("clicked")
+            for key, default_hex in DEFAULT_TOOL_COLORS.items():
+                assert mgr.get(key) == default_hex
+                c = prefs.default_color_buttons[key].get_rgba()
+                assert rgb_tuple_to_hex((c.red, c.green, c.blue)) == default_hex
+            mock_win.apply_default_color_settings.assert_called_with(mgr)
+        finally:
+            prefs._on_close_request(prefs)
+            prefs.destroy()
+
     def test_window_registers_preferences_action_and_ctrl_comma_shortcut(self):
         from unittest.mock import patch
         from gi.repository import Adw, Gdk
@@ -2731,6 +2837,144 @@ class TestPreferencesWindowGeneralAndWorkflow:
             finally:
                 win.close_document()
                 win.destroy()
+
+
+class TestDefaultToolColorsInitialization:
+    """Verify configured default colors initialize toolbar buttons and newly created objects."""
+
+    def test_window_initializes_toolbar_and_new_objects_with_configured_defaults(self, tmp_path):
+        from unittest.mock import MagicMock, patch
+        import pymupdf as fitz
+        from gi.repository import Adw
+        from word_sys_pdf_editor.models import (
+            DocumentSession,
+            EditableShape,
+            EditableStroke,
+            EditableText,
+            StickyNoteObject,
+        )
+        from word_sys_pdf_editor.settings_manager import SettingsManager, rgb_tuple_to_hex
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        cfg_path = tmp_path / "win_colors.json"
+        mgr = SettingsManager(config_file=cfg_path)
+        custom = {
+            "default_text_color": "#003366",
+            "default_pen_color": "#cc0000",
+            "default_highlighter_color": "#00ff66",
+            "default_shape_stroke_color": "#336699",
+            "default_shape_fill_color": "#f0f0f0",
+            "default_checkmark_color": "#117733",
+            "default_cross_color": "#aa0022",
+            "default_sticky_note_color": "#4499ff",
+        }
+        mgr.update(custom)
+
+        def _btn_hex(btn):
+            c = btn.get_rgba()
+            return rgb_tuple_to_hex((c.red, c.green, c.blue))
+
+        doc = fitz.open()
+        doc.new_page(width=400, height=500)
+
+        with patch("word_sys_pdf_editor.i18n._save_settings"):
+            try:
+                app = Adw.Application(application_id="org.word_sys.test_default_colors")
+            except Exception:
+                app = None
+            win = PdfEditorWindow(application=app)
+            try:
+                win.font_scan_in_progress = False
+                win.set_continuous_scroll_mode(False)
+                session = DocumentSession(doc=doc, pdf_path=str(tmp_path / "sample_colors.pdf"))
+                win.sessions = [session]
+                win._active_session = session
+                win.doc = doc
+                win.current_page_index = 0
+                win.current_pdf_page_width = 400
+                win.current_pdf_page_height = 500
+                win.apply_default_color_settings(mgr)
+                win.view_mode = False
+                win.zoom_level = 1.0
+
+                # Toolbar color buttons initialized
+                assert _btn_hex(win.color_button) == "#003366"
+                assert _btn_hex(win.highlight_color_button) == "#00ff66"
+                assert _btn_hex(win.stroke_color_button) == "#cc0000"
+                assert _btn_hex(win.shape_stroke_button) == "#336699"
+                assert _btn_hex(win.shape_fill_button) == "#f0f0f0"
+
+                # Tool switching syncs contextual color pickers
+                win.on_tool_selected(None, "highlighter")
+                assert _btn_hex(win.stroke_color_button) == "#00ff66"
+                win.on_tool_selected(None, "pen")
+                assert _btn_hex(win.stroke_color_button) == "#cc0000"
+                win.on_tool_selected(None, "add_checkmark")
+                assert _btn_hex(win.shape_stroke_button) == "#117733"
+                win.on_tool_selected(None, "add_cross")
+                assert _btn_hex(win.shape_stroke_button) == "#aa0022"
+                win.on_tool_selected(None, "add_rectangle")
+                assert _btn_hex(win.shape_stroke_button) == "#336699"
+                assert _btn_hex(win.shape_fill_button) == "#f0f0f0"
+
+                # Create new pen & highlighter strokes
+                gesture = MagicMock()
+                win.on_tool_selected(None, "pen")
+                win.on_drag_begin(gesture, 50.0, 50.0)
+                assert isinstance(win.temp_stroke, EditableStroke)
+                assert rgb_tuple_to_hex(win.temp_stroke.stroke_color) == "#cc0000"
+                win.temp_stroke = None
+                win.dragging_to_create = False
+
+                win.on_tool_selected(None, "highlighter")
+                win.on_drag_begin(gesture, 60.0, 60.0)
+                assert isinstance(win.temp_stroke, EditableStroke)
+                assert rgb_tuple_to_hex(win.temp_stroke.stroke_color) == "#00ff66"
+                win.temp_stroke = None
+                win.dragging_to_create = False
+
+                # Create new rectangle, checkmark, cross
+                win.on_tool_selected(None, "add_rectangle")
+                win.on_drag_begin(gesture, 80.0, 80.0)
+                assert isinstance(win.temp_shape, EditableShape)
+                assert rgb_tuple_to_hex(win.temp_shape.stroke_color) == "#336699"
+                assert rgb_tuple_to_hex(win.temp_shape.fill_color) == "#f0f0f0"
+                win.temp_shape = None
+                win.dragging_to_create = False
+
+                win.on_tool_selected(None, "add_checkmark")
+                win.on_drag_begin(gesture, 90.0, 90.0)
+                assert rgb_tuple_to_hex(win.temp_shape.stroke_color) == "#117733"
+                win.temp_shape = None
+                win.dragging_to_create = False
+
+                win.on_tool_selected(None, "add_cross")
+                win.on_drag_begin(gesture, 100.0, 100.0)
+                assert rgb_tuple_to_hex(win.temp_shape.stroke_color) == "#aa0022"
+                win.temp_shape = None
+                win.dragging_to_create = False
+
+                # Create new text box
+                win.on_tool_selected(None, "add_text")
+                assert _btn_hex(win.color_button) == "#003366"
+                win.inline_editor_widget = None
+                with patch.object(win, "_show_inline_editor"):
+                    win.on_pdf_view_pressed(gesture, 1, 120.0, 120.0)
+                assert isinstance(win.selected_text, EditableText)
+                assert rgb_tuple_to_hex(win.selected_text.color) == "#003366"
+
+                # Create new sticky note
+                with patch.object(win, "_open_sticky_note_popover"):
+                    win._create_sticky_note_at(150.0, 150.0)
+                notes = win._active_session.sticky_notes.get(0, [])
+                assert len(notes) == 1
+                assert isinstance(notes[0], StickyNoteObject)
+                assert rgb_tuple_to_hex(notes[0].color) == "#4499ff"
+            finally:
+                win.close_document()
+                win.destroy()
+                if not getattr(doc, "is_closed", True):
+                    doc.close()
 
 
 class TestHamburgerMenuCustomizationAndPresets:
@@ -2837,6 +3081,7 @@ class TestHamburgerMenuCustomizationAndPresets:
                 win.destroy()
 
 
+
 class TestCustomizableToolbarAndToolArrangement:
     """Verify Toolbar & Tools page reordering, visibility toggles, presets, and live sidebar tools_grid rebuilding."""
 
@@ -2938,6 +3183,7 @@ class TestCustomizableToolbarAndToolArrangement:
             finally:
                 win.close_document()
                 win.destroy()
+
 
 
 class TestCrossDocumentPageCopyBackend:
@@ -3295,6 +3541,7 @@ class TestCrossTabThumbnailDragAndDrop:
                 win.destroy()
 
 
+
 class TestPageClipboardAndContextMenuActions:
     """Verify page clipboard copy/paste across tabs (including after closing source tab), page duplication, and thumbnail context menu items."""
 
@@ -3372,6 +3619,7 @@ class TestPageClipboardAndContextMenuActions:
             finally:
                 win.close_document()
                 win.destroy()
+
 
     def test_thumbnail_context_menu_items_duplicate_and_copy_to_open_tab(self):
         from unittest.mock import patch
@@ -3582,6 +3830,7 @@ class TestMultiPageRangeCopyAndBatchTabTransferDialog:
                 win.close_document()
                 win.destroy()
 
+
     def test_copy_pages_to_new_document_tab_preserves_editor_objects(self):
         from unittest.mock import patch
         from gi.repository import Adw
@@ -3634,6 +3883,7 @@ class TestMultiPageRangeCopyAndBatchTabTransferDialog:
             finally:
                 win.close_document()
                 win.destroy()
+
 
 
 class TestAcroFormRichTextModelAndXhtmlParserSerializer:
@@ -4368,6 +4618,7 @@ class TestInteractiveRichTextFormOverlayAndUndoRedo:
                 win.close_document()
                 win.destroy()
 
+
     def test_password_field_uses_masked_entry_without_rich_toolbar(self):
         from unittest.mock import patch
         from gi.repository import Adw, Gtk
@@ -4406,6 +4657,7 @@ class TestInteractiveRichTextFormOverlayAndUndoRedo:
             finally:
                 win.close_document()
                 win.destroy()
+
 
 
 class TestFormBuilderRichTextToggle:
@@ -4480,6 +4732,7 @@ class TestFormBuilderRichTextToggle:
             finally:
                 win.close_document()
                 win.destroy()
+
 
     def test_form_builder_toggle_rich_text_on_selected_field_undo_redo(self):
         from unittest.mock import patch
@@ -4557,6 +4810,7 @@ class TestFormBuilderRichTextToggle:
             finally:
                 win.close_document()
                 win.destroy()
+
 
     def test_form_builder_rich_text_toggle_visibility_and_multiline_preservation(self):
         from unittest.mock import patch
@@ -4643,6 +4897,7 @@ class TestFormBuilderRichTextToggle:
                 win.destroy()
 
 
+
 class TestEndToEndCustomizationCrossTabAndRichForms:
     """Headless GTK integration checks for context popover cleanup, Shift tool lock, settings reload, and cross-tab Rich Text forms."""
 
@@ -4707,6 +4962,7 @@ class TestEndToEndCustomizationCrossTabAndRichForms:
                 win.close_document()
                 win.destroy()
 
+
     def test_shift_modifier_override_during_live_text_and_shape_placement(self):
         from unittest.mock import MagicMock, patch
         from gi.repository import Adw, Gdk, Gtk
@@ -4756,6 +5012,7 @@ class TestEndToEndCustomizationCrossTabAndRichForms:
                 win.close_document()
                 win.destroy()
 
+
     def test_settings_persistence_roundtrip_rebuilds_window_menu_and_toolbar(self, tmp_path):
         from unittest.mock import patch
         from gi.repository import Adw
@@ -4802,6 +5059,7 @@ class TestEndToEndCustomizationCrossTabAndRichForms:
             finally:
                 win.close_document()
                 win.destroy()
+
 
     def test_cross_tab_page_copy_preserves_rich_text_acroform_field_and_undo_redo(self):
         from unittest.mock import patch
@@ -4986,6 +5244,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             prefs.synctex_group,
                             prefs.tool_switching_group,
                             prefs.text_defaults_group,
+                            prefs.tool_colors_group,
                             prefs.hamburger_preset_group,
                             prefs.hamburger_doc_actions_group,
                             prefs.hamburger_inline_toggles_group,
@@ -5019,6 +5278,11 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                         )
                         assert dock_min_w <= 200, f"{lang_code}: dock_all button min width too wide ({dock_min_w}px)"
                         assert dock_nat_w <= 200, f"{lang_code}: dock_all button nat width too wide ({dock_nat_w}px)"
+                        clr_min_w, clr_nat_w, _cmb, _cnb = prefs.tool_colors_reset_button.measure(
+                            Gtk.Orientation.HORIZONTAL, -1
+                        )
+                        assert clr_min_w <= 200, f"{lang_code}: tool_colors_reset button min width too wide ({clr_min_w}px)"
+                        assert clr_nat_w <= 200, f"{lang_code}: tool_colors_reset button nat width too wide ({clr_nat_w}px)"
 
                         # Verify ActionRow titles have no unescaped '&' and subtitles did not blank out
                         rows = (
@@ -5038,7 +5302,7 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                             prefs.hamburger_preset_row,
                             prefs.toolbar_preset_row,
                             prefs.dock_all_palettes_row,
-                        ) + tuple(prefs.toolbar_tool_rows.values())
+                        ) + tuple(prefs.default_color_rows.values()) + tuple(prefs.toolbar_tool_rows.values())
                         for row in rows:
                             row_title = row.get_title() or ""
                             assert row_title.strip() != ""

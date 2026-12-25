@@ -15,6 +15,7 @@ from . import utils
 from .i18n import _, get_language, get_setting, get_supported_languages
 from .settings_manager import (
     DEFAULT_TOOLBAR_TOOLS_ORDER,
+    DEFAULT_TOOL_COLORS,
     HAMBURGER_DOCUMENT_ACTION_KEYS,
     HAMBURGER_INLINE_TOGGLE_KEYS,
     HAMBURGER_ITEM_LABELS,
@@ -24,6 +25,9 @@ from .settings_manager import (
     VALID_SYNCTEX_PRESETS,
     SettingsManager,
     get_settings_manager,
+    hex_to_rgb_tuple,
+    normalize_hex_color,
+    rgb_tuple_to_hex,
 )
 
 
@@ -47,6 +51,30 @@ def _escape_markup(text: Optional[str]) -> str:
     if not text:
         return ""
     return GLib.markup_escape_text(html.unescape(str(text)))
+
+
+def _set_color_button_from_hex(
+    button: Gtk.ColorButton,
+    hex_color: Any,
+    fallback: str = "#000000",
+) -> None:
+    """Update a Gtk.ColorButton RGBA from a hex string/RGB tuple only when RGB changed."""
+    r, g, b = hex_to_rgb_tuple(hex_color, fallback=fallback)
+    cur = button.get_rgba()
+    cur_rgb = (
+        int(round(cur.red * 255.0)),
+        int(round(cur.green * 255.0)),
+        int(round(cur.blue * 255.0)),
+    )
+    new_rgb = (
+        int(round(r * 255.0)),
+        int(round(g * 255.0)),
+        int(round(b * 255.0)),
+    )
+    if cur_rgb != new_rgb:
+        rgba = Gdk.RGBA()
+        rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
+        button.set_rgba(rgba)
 
 
 def _create_compact_dropdown(
@@ -383,7 +411,65 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self.default_font_size_row.set_activatable_widget(self.default_font_size_spin)
         self.text_defaults_group.add(self.default_font_size_row)
 
+        self.default_color_rows: Dict[str, Adw.ActionRow] = {}
+        self.default_color_buttons: Dict[str, Gtk.ColorButton] = {}
+
+        def _make_color_row(setting_key: str, title_key: str, subtitle_key: str) -> tuple[Adw.ActionRow, Gtk.ColorButton]:
+            row = Adw.ActionRow(
+                title=_escape_markup(_(title_key)),
+                subtitle=_escape_markup(_(subtitle_key)),
+            )
+            btn = Gtk.ColorButton()
+            btn.set_use_alpha(False)
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.set_title(_("prefs_color_chooser_title"))
+            saved_hex = normalize_hex_color(
+                self.settings.get(setting_key, DEFAULT_TOOL_COLORS[setting_key]),
+                fallback=DEFAULT_TOOL_COLORS[setting_key],
+            )
+            _set_color_button_from_hex(btn, saved_hex, DEFAULT_TOOL_COLORS[setting_key])
+            btn.connect("color-set", self._on_default_color_changed, setting_key)
+            row.add_suffix(btn)
+            row.set_activatable_widget(btn)
+            self.default_color_rows[setting_key] = row
+            self.default_color_buttons[setting_key] = btn
+            return row, btn
+
+        self.default_text_color_row, self.default_text_color_button = _make_color_row(
+            "default_text_color",
+            "prefs_default_text_color_title",
+            "prefs_default_text_color_subtitle",
+        )
+        self.text_defaults_group.add(self.default_text_color_row)
+
         self.workflow_page.add(self.text_defaults_group)
+
+        self.tool_colors_group = Adw.PreferencesGroup(
+            title=_escape_markup(_("prefs_group_tool_colors")),
+            description=_escape_markup(_("prefs_group_tool_colors_desc")),
+        )
+        self.tool_colors_reset_button = Gtk.Button(label=_("prefs_tool_colors_reset_btn"))
+        self.tool_colors_reset_button.set_valign(Gtk.Align.CENTER)
+        self.tool_colors_reset_button.set_tooltip_text(_("prefs_tool_colors_reset_tip"))
+        self.tool_colors_reset_button.connect("clicked", self._on_tool_colors_reset_clicked)
+        self.tool_colors_group.set_header_suffix(self.tool_colors_reset_button)
+
+        tool_color_specs = (
+            ("default_pen_color", "prefs_default_pen_color_title", "prefs_default_pen_color_subtitle"),
+            ("default_highlighter_color", "prefs_default_highlighter_color_title", "prefs_default_highlighter_color_subtitle"),
+            ("default_shape_stroke_color", "prefs_default_shape_stroke_color_title", "prefs_default_shape_stroke_color_subtitle"),
+            ("default_shape_fill_color", "prefs_default_shape_fill_color_title", "prefs_default_shape_fill_color_subtitle"),
+            ("default_checkmark_color", "prefs_default_checkmark_color_title", "prefs_default_checkmark_color_subtitle"),
+            ("default_cross_color", "prefs_default_cross_color_title", "prefs_default_cross_color_subtitle"),
+            ("default_sticky_note_color", "prefs_default_sticky_note_color_title", "prefs_default_sticky_note_color_subtitle"),
+        )
+        for setting_key, title_key, subtitle_key in tool_color_specs:
+            row, btn = _make_color_row(setting_key, title_key, subtitle_key)
+            setattr(self, f"{setting_key}_row", row)
+            setattr(self, f"{setting_key}_button", btn)
+            self.tool_colors_group.add(row)
+
+        self.workflow_page.add(self.tool_colors_group)
         self.add(self.workflow_page)
 
     def _build_hamburger_page(self) -> None:
@@ -889,6 +975,24 @@ class PreferencesWindow(Adw.PreferencesWindow):
         if self.editor_window is not None:
             self.editor_window._last_font_size = val
 
+    def _on_default_color_changed(self, button: Gtk.ColorButton, setting_key: str) -> None:
+        if self._syncing_ui:
+            return
+        rgba = button.get_rgba()
+        fallback = DEFAULT_TOOL_COLORS.get(setting_key, "#000000")
+        hex_val = rgb_tuple_to_hex((rgba.red, rgba.green, rgba.blue), fallback=fallback)
+        self.settings.set(setting_key, hex_val)
+        if self.editor_window is not None:
+            if hasattr(self.editor_window, "apply_default_color_setting"):
+                self.editor_window.apply_default_color_setting(setting_key, hex_val)
+            elif hasattr(self.editor_window, "apply_default_color_settings"):
+                self.editor_window.apply_default_color_settings(self.settings)
+
+    def _on_tool_colors_reset_clicked(self, _button: Gtk.Button) -> None:
+        self.settings.reset_default_colors()
+        if self.editor_window is not None and hasattr(self.editor_window, "apply_default_color_settings"):
+            self.editor_window.apply_default_color_settings(self.settings)
+
     def _on_hamburger_preset_changed(self, dropdown: Gtk.DropDown, _pspec: Any) -> None:
         if self._syncing_ui:
             return
@@ -966,6 +1070,12 @@ class PreferencesWindow(Adw.PreferencesWindow):
                         self.default_font_size_spin.set_value(fval)
                 except (TypeError, ValueError):
                     pass
+            elif key in self.default_color_buttons:
+                _set_color_button_from_hex(
+                    self.default_color_buttons[key],
+                    value,
+                    DEFAULT_TOOL_COLORS.get(key, "#000000"),
+                )
             elif key == "hamburger_menu_preset" and isinstance(value, str):
                 if value in self._hamburger_preset_codes:
                     idx = self._hamburger_preset_codes.index(value)

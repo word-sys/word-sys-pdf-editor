@@ -63,6 +63,7 @@ from .floating_palettes import PaletteDockManager
 from .split_view import SecondaryPdfViewport, normalize_split_orientation
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
+from .settings_manager import DEFAULT_TOOL_COLORS, hex_to_rgb_tuple
 
 
 _URL_RE = re.compile(r'(https?://[^\s]+|www\.[^\s]+)')
@@ -946,13 +947,37 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.temp_image_bbox = None  
         self.temp_image_path = None  
         self.drag_start_page_pos = None  
-        self.next_shape_fill = (255, 255, 255)
-        self.next_shape_stroke = (0, 0, 0)
+        self.next_shape_fill = hex_to_rgb_tuple(
+            get_setting("default_shape_fill_color", DEFAULT_TOOL_COLORS["default_shape_fill_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_shape_fill_color"],
+        )
+        self.next_shape_stroke = hex_to_rgb_tuple(
+            get_setting("default_shape_stroke_color", DEFAULT_TOOL_COLORS["default_shape_stroke_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_shape_stroke_color"],
+        )
+        self.checkmark_color = hex_to_rgb_tuple(
+            get_setting("default_checkmark_color", DEFAULT_TOOL_COLORS["default_checkmark_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_checkmark_color"],
+        )
+        self.cross_color = hex_to_rgb_tuple(
+            get_setting("default_cross_color", DEFAULT_TOOL_COLORS["default_cross_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_cross_color"],
+        )
+        self.default_sticky_note_color = hex_to_rgb_tuple(
+            get_setting("default_sticky_note_color", DEFAULT_TOOL_COLORS["default_sticky_note_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_sticky_note_color"],
+        )
         self.next_shape_stroke_width = 2.0
         self.next_shape_transparent = True
-        self.pen_color = (0.0, 0.0, 0.0)
+        self.pen_color = hex_to_rgb_tuple(
+            get_setting("default_pen_color", DEFAULT_TOOL_COLORS["default_pen_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_pen_color"],
+        )
         self.pen_width = 2.0
-        self.highlighter_color = (1.0, 0.9, 0.0)
+        self.highlighter_color = hex_to_rgb_tuple(
+            get_setting("default_highlighter_color", DEFAULT_TOOL_COLORS["default_highlighter_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_highlighter_color"],
+        )
         self.highlighter_width = 14.0
         self.highlighter_opacity = 0.35
         self.document_modified = False 
@@ -1054,7 +1079,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._last_is_italic = False
         self._last_is_strikethrough = False
         self._last_alignment = 'left'
-        self._last_color = (0.0, 0.0, 0.0)
+        self._last_color = hex_to_rgb_tuple(
+            get_setting("default_text_color", DEFAULT_TOOL_COLORS["default_text_color"]),
+            fallback=DEFAULT_TOOL_COLORS["default_text_color"],
+        )
         self._last_line_spacing = 1.2
         self._last_paragraph_spacing = 0.0
         self._last_char_spacing = 0.0
@@ -1153,6 +1181,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
+        self.apply_default_color_settings()
         self._register_floating_palettes()
         self._setup_controllers()
         self._connect_actions()
@@ -13901,6 +13930,86 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return "numbered"
         return "none"
 
+    @staticmethod
+    def _rgb_tuple_to_rgba(rgb) -> Gdk.RGBA:
+        """Convert a 3-channel RGB tuple (0.0..1.0 or 0..255) to a Gdk.RGBA with alpha=1.0."""
+        rgba = Gdk.RGBA()
+        try:
+            r, g, b = float(rgb[0]), float(rgb[1]), float(rgb[2])
+            if max(r, g, b) > 1.0:
+                r, g, b = r / 255.0, g / 255.0, b / 255.0
+            rgba.red = max(0.0, min(1.0, r))
+            rgba.green = max(0.0, min(1.0, g))
+            rgba.blue = max(0.0, min(1.0, b))
+        except Exception:
+            rgba.red, rgba.green, rgba.blue = 0.0, 0.0, 0.0
+        rgba.alpha = 1.0
+        return rgba
+
+    def apply_default_color_setting(self, key: str, hex_value: Any) -> None:
+        """Apply a single configured default tool color and sync matching toolbar buttons."""
+        fallback = DEFAULT_TOOL_COLORS.get(key, "#000000")
+        rgb = hex_to_rgb_tuple(hex_value, fallback=fallback)
+        rgba = self._rgb_tuple_to_rgba(rgb)
+
+        def _set_btn_blocked(btn, handler):
+            if btn is None:
+                return
+            try:
+                if handler is not None:
+                    btn.handler_block_by_func(handler)
+            except Exception:
+                handler = None
+            try:
+                btn.set_rgba(rgba)
+            finally:
+                if handler is not None:
+                    try:
+                        btn.handler_unblock_by_func(handler)
+                    except Exception:
+                        pass
+
+        if key == "default_text_color":
+            self._last_color = rgb
+            if not getattr(self, "selected_text", None):
+                _set_btn_blocked(getattr(self, "color_button", None), getattr(self, "on_text_format_changed", None))
+        elif key == "default_pen_color":
+            self.pen_color = rgb
+            if not getattr(self, "selected_stroke", None) and getattr(self, "tool_mode", "select") != "highlighter":
+                _set_btn_blocked(getattr(self, "stroke_color_button", None), getattr(self, "on_stroke_format_changed", None))
+        elif key == "default_highlighter_color":
+            self.highlighter_color = rgb
+            _set_btn_blocked(getattr(self, "highlight_color_button", None), None)
+            if not getattr(self, "selected_stroke", None) and getattr(self, "tool_mode", "select") == "highlighter":
+                _set_btn_blocked(getattr(self, "stroke_color_button", None), getattr(self, "on_stroke_format_changed", None))
+        elif key == "default_shape_stroke_color":
+            self.next_shape_stroke = rgb
+            if not getattr(self, "selected_shape", None) and getattr(self, "tool_mode", "select") not in ("add_checkmark", "add_cross"):
+                _set_btn_blocked(getattr(self, "shape_stroke_button", None), getattr(self, "on_shape_format_changed", None))
+        elif key == "default_shape_fill_color":
+            self.next_shape_fill = rgb
+            if not getattr(self, "selected_shape", None):
+                _set_btn_blocked(getattr(self, "shape_fill_button", None), getattr(self, "on_shape_format_changed", None))
+        elif key == "default_checkmark_color":
+            self.checkmark_color = rgb
+            if not getattr(self, "selected_shape", None) and getattr(self, "tool_mode", "select") == "add_checkmark":
+                _set_btn_blocked(getattr(self, "shape_stroke_button", None), getattr(self, "on_shape_format_changed", None))
+        elif key == "default_cross_color":
+            self.cross_color = rgb
+            if not getattr(self, "selected_shape", None) and getattr(self, "tool_mode", "select") == "add_cross":
+                _set_btn_blocked(getattr(self, "shape_stroke_button", None), getattr(self, "on_shape_format_changed", None))
+        elif key == "default_sticky_note_color":
+            self.default_sticky_note_color = rgb
+
+    def apply_default_color_settings(self, settings_manager=None) -> None:
+        """Load and apply all persisted default text and annotation tool colors."""
+        from .settings_manager import get_settings_manager
+        mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+        for key, default_hex in DEFAULT_TOOL_COLORS.items():
+            self.apply_default_color_setting(key, mgr.get(key, default_hex))
+
     def _update_text_format_controls(self, text_obj, style_override=None):
         """Update text format controls (optionally using a partial-selection `style_override` dict)."""
         self._updating_format_controls = True
@@ -13914,10 +14023,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     self.font_combo.handler_unblock_by_func(self.on_text_format_changed)
 
                 self.font_size_spin.handler_block_by_func(self.on_text_format_changed)
-                self.font_size_spin.set_value(11)
+                self.font_size_spin.set_value(float(getattr(self, '_last_font_size', 11.0) or 11.0))
                 self.font_size_spin.handler_unblock_by_func(self.on_text_format_changed)
 
-                default_rgba = Gdk.RGBA(); default_rgba.parse("black")
+                default_rgba = self._rgb_tuple_to_rgba(getattr(self, '_last_color', (0.0, 0.0, 0.0)))
                 self.color_button.handler_block_by_func(self.on_text_format_changed)
                 self.color_button.set_rgba(default_rgba)
                 self.color_button.handler_unblock_by_func(self.on_text_format_changed)
@@ -14169,15 +14278,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.shape_stroke_width_spin.handler_block_by_func(self.on_shape_format_changed)
 
             if not shape_obj:
-                fill_rgba = Gdk.RGBA()
-                fill_rgba.parse("white")
+                fill_rgba = self._rgb_tuple_to_rgba(getattr(self, 'next_shape_fill', (1.0, 1.0, 1.0)))
                 self.shape_fill_button.set_rgba(fill_rgba)
 
-                stroke_rgba = Gdk.RGBA()
-                stroke_rgba.parse("black")
+                if self.tool_mode == "add_checkmark":
+                    stroke_rgb = getattr(self, 'checkmark_color', getattr(self, 'next_shape_stroke', (0.1, 0.65, 0.25)))
+                elif self.tool_mode == "add_cross":
+                    stroke_rgb = getattr(self, 'cross_color', getattr(self, 'next_shape_stroke', (0.85, 0.15, 0.15)))
+                else:
+                    stroke_rgb = getattr(self, 'next_shape_stroke', (0.0, 0.0, 0.0))
+                stroke_rgba = self._rgb_tuple_to_rgba(stroke_rgb)
                 self.shape_stroke_button.set_rgba(stroke_rgba)
 
-                self.shape_stroke_width_spin.set_value(2.0)
+                self.shape_stroke_width_spin.set_value(float(getattr(self, 'next_shape_stroke_width', 2.0)))
             else:
                 fill_r, fill_g, fill_b = shape_obj.fill_color
                 fill_rgba = Gdk.RGBA()
@@ -19785,10 +19898,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         stroke_color = (stroke_rgba.red, stroke_rgba.green, stroke_rgba.blue)
         stroke_width = self.shape_stroke_width_spin.get_value()
         is_transparent = self.shape_transparent_toggle.get_active()
-        self.next_shape_fill = fill_color
-        self.next_shape_stroke = stroke_color
         self.next_shape_stroke_width = stroke_width
         self.next_shape_transparent = is_transparent
+        active_shape_type = getattr(self.selected_shape, 'shape_type', None) if self.selected_shape else None
+        if self.tool_mode == "add_checkmark" or active_shape_type == EditableShape.SHAPE_CHECKMARK:
+            self.checkmark_color = stroke_color
+        elif self.tool_mode == "add_cross" or active_shape_type == EditableShape.SHAPE_CROSS:
+            self.cross_color = stroke_color
+        else:
+            self.next_shape_fill = fill_color
+            self.next_shape_stroke = stroke_color
 
         if self.selected_shape:
             old_properties = snapshot_object_state(self.selected_shape)
@@ -20310,7 +20429,22 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.temp_polygon_vertices = []
         self.last_mouse_page_pos = None
         self._update_ui_state()
-        if self.tool_mode in ("pen", "highlighter"):
+        if self.tool_mode == "add_text":
+            if getattr(self, 'color_button', None) is not None:
+                self.color_button.handler_block_by_func(self.on_text_format_changed)
+                try:
+                    self.color_button.set_rgba(self._rgb_tuple_to_rgba(getattr(self, '_last_color', (0.0, 0.0, 0.0))))
+                finally:
+                    self.color_button.handler_unblock_by_func(self.on_text_format_changed)
+            if getattr(self, 'font_size_spin', None) is not None:
+                self.font_size_spin.handler_block_by_func(self.on_text_format_changed)
+                try:
+                    self.font_size_spin.set_value(float(getattr(self, '_last_font_size', 11.0) or 11.0))
+                finally:
+                    self.font_size_spin.handler_unblock_by_func(self.on_text_format_changed)
+        elif self.tool_mode in ("add_rectangle", "add_ellipse", "add_checkmark", "add_cross"):
+            self._update_shape_format_controls(None)
+        elif self.tool_mode in ("pen", "highlighter"):
             self._update_stroke_format_controls(None)
         elif self.tool_mode == "calibrate":
             self._update_calibration_controls()
@@ -20862,7 +20996,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.dragging_to_create = True
             self.drag_start_page_pos = (unrot_px, unrot_py)
-            color = self.next_shape_stroke if hasattr(self, 'next_shape_stroke') else (0.1, 0.65, 0.25)
+            color = getattr(self, 'checkmark_color', getattr(self, 'next_shape_stroke', (0.1, 0.65, 0.25)))
             width = max(getattr(self, 'next_shape_stroke_width', 2.5), 2.0)
             self.temp_shape = EditableShape(
                 shape_type=EditableShape.SHAPE_CHECKMARK,
@@ -20879,7 +21013,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.dragging_to_create = True
             self.drag_start_page_pos = (unrot_px, unrot_py)
-            color = self.next_shape_stroke if hasattr(self, 'next_shape_stroke') else (0.85, 0.15, 0.15)
+            color = getattr(self, 'cross_color', getattr(self, 'next_shape_stroke', (0.85, 0.15, 0.15)))
             width = max(getattr(self, 'next_shape_stroke_width', 2.5), 2.0)
             self.temp_shape = EditableShape(
                 shape_type=EditableShape.SHAPE_CROSS,
@@ -23049,7 +23183,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             y=unrot_y,
             content="",
             author=_("author_user"),
-            color=(1.0, 0.86, 0.24),
+            color=getattr(self, 'default_sticky_note_color', StickyNoteObject.COLOR_YELLOW),
             icon_type="Comment",
             is_new=True,
         )
@@ -25973,7 +26107,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         elif 8.0 <= patch_h * 0.7 <= 48.0:
             font_size = round(patch_h * 0.7, 1)
 
-        color = getattr(self, 'font_color', (0.0, 0.0, 0.0))
+        color = getattr(self, '_last_color', None) or getattr(self, 'font_color', (0.0, 0.0, 0.0))
         target_family_key = getattr(self, 'font_family', "Liberation Sans") or "Liberation Sans"
         target_base14 = "Helvetica"
         if hasattr(self, 'font_combo') and self.font_combo:
