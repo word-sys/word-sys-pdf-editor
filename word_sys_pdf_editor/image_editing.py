@@ -95,9 +95,8 @@ def transform_image_bytes(
     # 4. Alpha-preserving grayscale
     if grayscale:
         if im.mode == "RGBA":
-            r, g, b, a = im.split()
-            lum = Image.merge("RGB", (r, g, b)).convert("L")
-            im = Image.merge("RGBA", (lum, lum, lum, a))
+            lum = im.convert("L")
+            im = Image.merge("RGBA", (lum, lum, lum, im.getchannel("A")))
         else:
             im = im.convert("L").convert("RGB")
 
@@ -107,14 +106,73 @@ def transform_image_bytes(
         if op < 1.0:
             if im.mode != "RGBA":
                 im = im.convert("RGBA")
-            r, g, b, a = im.split()
-            a = a.point(lambda p: int(round(p * op)))
-            im = Image.merge("RGBA", (r, g, b, a))
+            lut = [int(round(i * op)) for i in range(256)]
+            im.putalpha(im.getchannel("A").point(lut))
 
     buf = io.BytesIO()
-    im.save(buf, format="PNG")
+    im.save(buf, format="PNG", compress_level=1)
     out_w, out_h = im.size
     return buf.getvalue(), int(out_w), int(out_h)
+
+
+def transform_image_pair(
+    uncropped_bytes: bytes,
+    crop_norm: Optional[Tuple[float, float, float, float]],
+    *,
+    rotate_cw: int = 0,
+    flip_h: bool = False,
+    flip_v: bool = False,
+    grayscale: bool = False,
+) -> Tuple[bytes, int, int, bytes, Optional[Tuple[float, float, float, float]]]:
+    """Decode uncropped bytes once, apply transform, and encode both full and cropped PNGs.
+
+    Returns ``(cropped_bytes, cropped_w, cropped_h, full_bytes, new_crop_norm)``.
+    """
+    with Image.open(io.BytesIO(uncropped_bytes)) as src:
+        keep_alpha = _has_alpha_channel(src)
+        im = src.convert("RGBA") if keep_alpha else src.convert("RGB")
+
+    rot_norm = int(round(float(rotate_cw))) % 360
+    if rot_norm == 90:
+        im = im.transpose(Image.Transpose.ROTATE_270)
+    elif rot_norm == 180:
+        im = im.transpose(Image.Transpose.ROTATE_180)
+    elif rot_norm == 270:
+        im = im.transpose(Image.Transpose.ROTATE_90)
+    elif rot_norm != 0:
+        im = im.rotate(-rot_norm, expand=True, resample=Image.Resampling.BICUBIC)
+
+    if flip_h:
+        im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if flip_v:
+        im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+    if grayscale:
+        if im.mode == "RGBA":
+            lum = im.convert("L")
+            im = Image.merge("RGBA", (lum, lum, lum, im.getchannel("A")))
+        else:
+            im = im.convert("L").convert("RGB")
+
+    full_buf = io.BytesIO()
+    im.save(full_buf, format="PNG", compress_level=1)
+    full_bytes = full_buf.getvalue()
+
+    new_crop = transform_crop_norm(crop_norm, rotate_cw=rotate_cw, flip_h=flip_h, flip_v=flip_v)
+    clamped = _clamp_crop_norm(new_crop)
+    if clamped is not None:
+        w, h = im.size
+        u0, v0, u1, v1 = clamped
+        x0 = max(0, min(w - 1, int(round(u0 * w))))
+        y0 = max(0, min(h - 1, int(round(v0 * h))))
+        x1 = max(x0 + 1, min(w, int(round(u1 * w))))
+        y1 = max(y0 + 1, min(h, int(round(v1 * h))))
+        cropped_im = im.crop((x0, y0, x1, y1))
+        crop_buf = io.BytesIO()
+        cropped_im.save(crop_buf, format="PNG", compress_level=1)
+        return crop_buf.getvalue(), int(cropped_im.width), int(cropped_im.height), full_bytes, new_crop
+
+    return full_bytes, int(im.width), int(im.height), full_bytes, new_crop
 
 
 def _transform_norm_point(
@@ -243,11 +301,10 @@ def export_image_bytes(
                 if _has_alpha_channel(src) or op < 1.0:
                     rgba = src.convert("RGBA")
                     if op < 1.0:
-                        r, g, b, a = rgba.split()
-                        a = a.point(lambda p: int(round(p * op)))
-                        rgba = Image.merge("RGBA", (r, g, b, a))
+                        lut = [int(round(i * op)) for i in range(256)]
+                        rgba.putalpha(rgba.getchannel("A").point(lut))
                     bg = Image.new("RGB", rgba.size, (255, 255, 255))
-                    bg.paste(rgba, mask=rgba.split()[3])
+                    bg.paste(rgba, mask=rgba.getchannel("A"))
                     out_im = bg
                 else:
                     out_im = src.convert("RGB")
@@ -259,9 +316,8 @@ def export_image_bytes(
                 keep_alpha = _has_alpha_channel(src) or op < 1.0
                 out_im = src.convert("RGBA") if keep_alpha else src.convert("RGB")
                 if op < 1.0:
-                    r, g, b, a = out_im.split()
-                    a = a.point(lambda p: int(round(p * op)))
-                    out_im = Image.merge("RGBA", (r, g, b, a))
+                    lut = [int(round(i * op)) for i in range(256)]
+                    out_im.putalpha(out_im.getchannel("A").point(lut))
                 parent = os.path.dirname(os.path.abspath(output_path))
                 if parent:
                     os.makedirs(parent, exist_ok=True)

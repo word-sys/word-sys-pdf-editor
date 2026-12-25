@@ -48,6 +48,8 @@ def _make_window_with_doc(labels):
         sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
         win.set_active_session(sess)
         win.set_continuous_scroll_mode(False)
+        win.view_mode = False
+        win._update_ui_state()
         return win, sess, doc
 
 
@@ -279,7 +281,21 @@ class TestOrganizerViewUIAndCache:
             assert org.grid_view.get_enable_rubberband() is True
             assert win.is_page_organizer_active() is False
 
-            # Command Palette exposes organizer entry
+            # Blocked in View Mode
+            win.view_mode = True
+            win._update_ui_state()
+            assert win.lookup_action("toggle_page_organizer").get_enabled() is False
+            assert win.organizer_mode_button.get_sensitive() is False
+            assert win.toggle_page_organizer(True) is False
+            assert not any(item.item_id == "view:page_organizer" for item in build_window_palette_items(win))
+
+            # Enabled in Edit Mode
+            win.view_mode = False
+            win._update_ui_state()
+            assert win.lookup_action("toggle_page_organizer").get_enabled() is True
+            assert win.organizer_mode_button.get_sensitive() is True
+
+            # Command Palette exposes organizer entry in Edit Mode
             palette_items = build_window_palette_items(win)
             assert any(item.item_id == "view:page_organizer" for item in palette_items)
 
@@ -353,6 +369,13 @@ class TestOrganizerViewUIAndCache:
             assert handled is True
             assert win.is_page_organizer_active() is False
             assert win.organizer_mode_button.get_active() is False
+
+            # Switching to View Mode auto-exits Organizer Mode
+            assert win.toggle_page_organizer(True) is True
+            assert win.is_page_organizer_active() is True
+            win._toggle_view_edit_mode()
+            assert win.view_mode is True
+            assert win.is_page_organizer_active() is False
         finally:
             win.close_document()
             win.destroy()
@@ -465,6 +488,8 @@ class TestOrganizerVisualSyncAndEdgeCases:
             sess_a.sticky_notes[1] = [StickyNoteObject(page_number=1, x=10, y=10, content="note1")]
             win.set_active_session(sess_a)
             win.set_continuous_scroll_mode(False)
+            win.view_mode = False
+            win._update_ui_state()
             win.present()
             self._pump(250)
 

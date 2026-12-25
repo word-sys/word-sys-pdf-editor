@@ -3001,6 +3001,7 @@ class BatchRotatePagesCommand(Command):
                     target_page=cur_p,
                     keep_organizer_selection=self.page_indices,
                     session=sess,
+                    invalidated_pages=self.page_indices,
                 )
             else:
                 if hasattr(self.window, "_invalidate_continuous_layout"):

@@ -8069,11 +8069,10 @@ def _apply_single_object_to_page(doc, page, obj):
                 im_op = Image.open(io.BytesIO(img_bytes))
                 if im_op.mode != "RGBA":
                     im_op = im_op.convert("RGBA")
-                r_ch, g_ch, b_ch, a_ch = im_op.split()
-                a_ch = a_ch.point(lambda p: int(p * opacity))
-                im_op = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+                lut = [int(i * opacity) for i in range(256)]
+                im_op.putalpha(im_op.getchannel("A").point(lut))
                 buf_op = io.BytesIO()
-                im_op.save(buf_op, format="PNG")
+                im_op.save(buf_op, format="PNG", compress_level=1)
                 img_bytes = buf_op.getvalue()
             except Exception as e:
                 print(f"Warning: image opacity adjustment failed: {e}")

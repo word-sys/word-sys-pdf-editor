@@ -275,18 +275,6 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
         ])
         active_sess = getattr(editor_window, "_active_session", None)
         is_eb = bool(getattr(active_sess, "is_ebook", False) is True)
-        if not is_eb:
-            items.append(
-                PaletteItem(
-                    "action:scan_cleanup",
-                    _("menu_scan_cleanup"),
-                    cat_action,
-                    "",
-                    keywords="scan cleanup deskew straighten border trim whiten paper contrast despeckle bw",
-                    callback=lambda: _activate_action("scan_cleanup"),
-                    priority=15,
-                )
-            )
         if is_eb:
             items.append(
                 PaletteItem(
@@ -308,7 +296,6 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:compare_pdfs", _("compare_menu_item"), cat_action, "", keywords="compare diff visual text overlay pdf differences report", callback=lambda: _activate_action("compare_pdfs"), priority=20),
             PaletteItem("view:layers", _("sidebar_tab_layers"), cat_view, "", keywords="layers ocg optional content visibility cad", callback=lambda: editor_window.set_left_sidebar_tab("layers", reveal_sidebar=True) if hasattr(editor_window, "set_left_sidebar_tab") else None, priority=18),
             PaletteItem("view:split_view", _("split_view_menu"), cat_view, "F8", keywords="split view dual pane side by side compare", callback=lambda: _activate_action("toggle_split_view"), priority=20),
-            PaletteItem("view:page_organizer", _("menu_page_organizer"), cat_view, "", keywords="organizer arranger grid thumbnails reorder reverse interleave duplex pages bulk", callback=lambda: _activate_action("toggle_page_organizer"), priority=21),
             PaletteItem("view:presentation_mode", _("menu_presentation_mode"), cat_view, "F5", keywords="presentation slideshow fullscreen slides laser pointer f5", callback=lambda: _activate_action("presentation_mode"), priority=22),
             PaletteItem("action:compress", _("menu_compress_document"), cat_action, "", keywords="compress optimize shrink file size", callback=lambda: _activate_action("compress_document"), priority=14),
             PaletteItem("action:merge", _("menu_merge_documents"), cat_action, "Ctrl+Shift+M", keywords="merge combine join pdf", callback=lambda: _activate_action("merge_documents"), priority=14),
@@ -317,6 +304,27 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:nav_forward", _("nav_forward_tip"), cat_view, "Alt+Right", keywords="forward history navigate next", callback=lambda: _activate_action("nav_forward"), priority=10),
         ])
         if in_edit:
+            if not is_eb:
+                items.extend([
+                    PaletteItem(
+                        "action:scan_cleanup",
+                        _("menu_scan_cleanup"),
+                        cat_action,
+                        "",
+                        keywords="scan cleanup deskew straighten border trim whiten paper contrast despeckle bw",
+                        callback=lambda: _activate_action("scan_cleanup"),
+                        priority=15,
+                    ),
+                    PaletteItem(
+                        "view:page_organizer",
+                        _("menu_page_organizer"),
+                        cat_view,
+                        "",
+                        keywords="organizer arranger grid thumbnails reorder reverse interleave duplex pages bulk",
+                        callback=lambda: _activate_action("toggle_page_organizer"),
+                        priority=21,
+                    ),
+                ])
             items.extend([
                 PaletteItem("action:crop_pages", _("crop_page_menu"), cat_action, "", keywords="crop trim margins cropbox mediabox", callback=lambda: _activate_action("crop_pages"), priority=20),
                 PaletteItem("action:watermark_headers", _("wm_menu_item"), cat_action, "", keywords="watermark header footer page numbers bates numbering stamp overlay", callback=lambda: _activate_action("watermark_headers"), priority=20),

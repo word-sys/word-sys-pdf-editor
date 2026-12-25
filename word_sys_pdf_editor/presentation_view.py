@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import math
+import threading
 import time
 import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -15,6 +17,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gdk, GLib, Gtk
 
 from . import pdf_handler
+from .hardware import is_eco_mode_enabled
 from .i18n import _
 
 BLANK_NONE = None
@@ -27,8 +30,10 @@ TOOL_PEN = "pen"
 TOOL_HIGHLIGHTER = "highlighter"
 VALID_TOOLS = (TOOL_POINTER, TOOL_LASER, TOOL_PEN, TOOL_HIGHLIGHTER)
 
-_SURFACE_CACHE_LIMIT = 3
+_SURFACE_CACHE_LIMIT = 5
+_SURFACE_CACHE_LIMIT_ECO = 3
 _HUD_AUTO_HIDE_MS = 2600
+_HUD_REARM_THROTTLE_SEC = 0.35
 _SCROLL_COOLDOWN_SEC = 0.18
 _PRESENTATION_CSS_DISPLAYS: "weakref.WeakSet[Gdk.Display]" = weakref.WeakSet()
 _PRESENTATION_CSS = b"""
@@ -47,7 +52,8 @@ _PRESENTATION_CSS = b"""
     padding: 2px 6px;
 }
 .presentation-hud button:checked {
-    background-color: rgba(53, 132, 228, 0.85);
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
 }
 .presentation-hud .pres-counter {
     font-variant-numeric: tabular-nums;
@@ -114,9 +120,16 @@ class PresentationView(Gtk.Overlay):
         self._laser_trail: collections.deque[Tuple[float, float]] = collections.deque(maxlen=12)
         self._numeric_buffer: str = ""
         self._surface_cache: collections.OrderedDict[Tuple[int, int, int, int], Any] = collections.OrderedDict()
+        self._page_sizes: Dict[int, Tuple[float, float]] = {}
+        self._render_gen: int = 0
+        self._render_lock = threading.Lock()
+        self._in_flight_keys: set[Tuple[int, int, int, int]] = set()
+        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._last_canvas_size: Tuple[int, int] = (0, 0)
         self._page_draw_rect: Tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
         self._last_scroll_time: float = 0.0
         self._syncing_tool_btns = False
+        self._drag_last_pt: Optional[Tuple[float, float]] = None
 
         # Elapsed presentation timer state
         self._timer_running: bool = False
@@ -129,6 +142,7 @@ class PresentationView(Gtk.Overlay):
         self._hud_visible: bool = False
         self._hud_hovered: bool = False
         self._hud_hide_source_id: Optional[int] = None
+        self._hud_last_armed_mono: float = 0.0
 
         _ensure_presentation_css()
         self._build_ui()
@@ -275,10 +289,18 @@ class PresentationView(Gtk.Overlay):
     def start(self, doc: Any, start_page: int = 0) -> None:
         """Start slideshow presentation for `doc` without modifying it."""
         self.stop()
+        self._render_gen += 1
         self._doc = doc
         self._page_count = int(len(doc)) if (doc is not None and not getattr(doc, "is_closed", False)) else 0
         self.current_page_index = max(0, min(max(0, self._page_count - 1), int(start_page or 0)))
         self.blank_mode = BLANK_NONE
+        self._page_sizes.clear()
+        with self._render_lock:
+            self._in_flight_keys.clear()
+        if self._executor is None:
+            self._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="pres-render"
+            )
         self.set_tool(TOOL_POINTER)
         self._sync_hud_controls()
         self.reset_timer()
@@ -289,9 +311,11 @@ class PresentationView(Gtk.Overlay):
 
     def stop(self) -> None:
         """Stop timers, clear ephemeral overlays/caches, and release document reference."""
+        self._render_gen += 1
         self.stop_timer()
         self._cancel_hud_timer()
         self._hud_visible = False
+        self._hud_last_armed_mono = 0.0
         self.hud_box.set_visible(False)
         self._strokes_by_page.clear()
         self._active_stroke = None
@@ -299,6 +323,17 @@ class PresentationView(Gtk.Overlay):
         self._laser_trail.clear()
         self._numeric_buffer = ""
         self._surface_cache.clear()
+        self._page_sizes.clear()
+        self._last_canvas_size = (0, 0)
+        self._drag_last_pt = None
+        with self._render_lock:
+            self._in_flight_keys.clear()
+        if self._executor is not None:
+            try:
+                self._executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            self._executor = None
         self.blank_mode = BLANK_NONE
         self._doc = None
         self._page_count = 0
@@ -312,8 +347,16 @@ class PresentationView(Gtk.Overlay):
         self.current_page_index = target
         self._numeric_buffer = ""
         self._active_stroke = None
+        self._drag_last_pt = None
         self._laser_trail.clear()
         self._sync_hud_controls()
+        doc = self._doc
+        lw, lh = self._last_canvas_size
+        if doc is not None and not getattr(doc, "is_closed", False) and lw > 1 and lh > 1:
+            _ox, _oy, _dw, _dh, zoom, scale, key = self._compute_slide_layout(doc, target, lw, lh)
+            if key not in self._surface_cache:
+                self._schedule_render(doc, target, zoom, scale, key)
+            self._prefetch_adjacent(doc, target, lw, lh)
         self.canvas.queue_draw()
         return self.current_page_index
 
@@ -493,6 +536,7 @@ class PresentationView(Gtk.Overlay):
     def _schedule_hud_hide(self) -> None:
         self._cancel_hud_timer()
         if not self._hud_hovered and self._hud_visible:
+            self._hud_last_armed_mono = time.monotonic()
             self._hud_hide_source_id = GLib.timeout_add(_HUD_AUTO_HIDE_MS, self._on_hud_hide_timeout)
 
     def _on_hud_hide_timeout(self) -> bool:
@@ -502,9 +546,17 @@ class PresentationView(Gtk.Overlay):
         return False
 
     def show_hud(self, auto_hide: bool = True) -> None:
-        self._hud_visible = True
-        self.hud_box.set_visible(True)
+        was_visible = self._hud_visible
+        if not was_visible:
+            self._hud_visible = True
+            self.hud_box.set_visible(True)
         if auto_hide:
+            if (
+                was_visible
+                and self._hud_hide_source_id is not None
+                and (time.monotonic() - self._hud_last_armed_mono) < _HUD_REARM_THROTTLE_SEC
+            ):
+                return
             self._schedule_hud_hide()
         else:
             self._cancel_hud_timer()
@@ -549,24 +601,34 @@ class PresentationView(Gtk.Overlay):
         self.show_hud(auto_hide=True)
         if self.active_tool in (TOOL_PEN, TOOL_HIGHLIGHTER):
             self._drag_start_pt = (start_x, start_y)
+            self._drag_last_pt = (float(start_x), float(start_y))
             u, v = self._canvas_to_norm(start_x, start_y)
             self.begin_markup_stroke(u, v)
 
     def _on_drag_update(self, _gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
         if self._active_stroke is not None and hasattr(self, "_drag_start_pt"):
             sx, sy = self._drag_start_pt
-            u, v = self._canvas_to_norm(sx + offset_x, sy + offset_y)
+            cx = float(sx + offset_x)
+            cy = float(sy + offset_y)
+            if self._drag_last_pt is not None and math.hypot(cx - self._drag_last_pt[0], cy - self._drag_last_pt[1]) < 2.0:
+                return
+            self._drag_last_pt = (cx, cy)
+            u, v = self._canvas_to_norm(cx, cy)
             self.extend_markup_stroke(u, v)
 
     def _on_drag_end(self, _gesture: Gtk.GestureDrag, _ox: float, _oy: float) -> None:
+        self._drag_last_pt = None
         if self._active_stroke is not None:
             self.end_markup_stroke()
 
     def _on_motion(self, _ctrl: Gtk.EventControllerMotion, x: float, y: float) -> None:
         self.show_hud(auto_hide=True)
         if self.active_tool == TOOL_LASER:
-            self._laser_pos = (float(x), float(y))
-            self._laser_trail.append((float(x), float(y)))
+            fx, fy = float(x), float(y)
+            if self._laser_pos is not None and math.hypot(fx - self._laser_pos[0], fy - self._laser_pos[1]) < 1.5:
+                return
+            self._laser_pos = (fx, fy)
+            self._laser_trail.append((fx, fy))
             self.canvas.queue_draw()
 
     def _on_motion_leave(self, _ctrl: Gtk.EventControllerMotion) -> None:
@@ -657,11 +719,114 @@ class PresentationView(Gtk.Overlay):
         return True
 
     # --- Rendering ---
+    def _surface_cache_limit(self) -> int:
+        try:
+            eco = is_eco_mode_enabled()
+        except Exception:
+            eco = False
+        return _SURFACE_CACHE_LIMIT_ECO if eco else _SURFACE_CACHE_LIMIT
+
+    def _get_page_size(self, doc: Any, page_idx: int) -> Tuple[float, float]:
+        cached = self._page_sizes.get(page_idx)
+        if cached is not None:
+            return cached
+        lock = pdf_handler.get_doc_lock(doc)
+        if lock is not None:
+            with lock:
+                page = doc[page_idx]
+                sz = (max(1.0, float(page.rect.width)), max(1.0, float(page.rect.height)))
+        else:
+            page = doc[page_idx]
+            sz = (max(1.0, float(page.rect.width)), max(1.0, float(page.rect.height)))
+        self._page_sizes[page_idx] = sz
+        return sz
+
+    def _compute_slide_layout(
+        self, doc: Any, page_idx: int, width: int, height: int
+    ) -> Tuple[float, float, float, float, float, int, Tuple[int, int, int, int]]:
+        scale = max(1, int(self.get_scale_factor() or 1))
+        pw, ph = self._get_page_size(doc, page_idx)
+        fit_scale = min(max(1.0, width - 24.0) / pw, max(1.0, height - 24.0) / ph)
+        draw_w = max(1.0, pw * fit_scale)
+        draw_h = max(1.0, ph * fit_scale)
+        ox = (width - draw_w) * 0.5
+        oy = (height - draw_h) * 0.5
+        zoom = min(draw_w / pw, draw_h / ph)
+        key = (id(doc), page_idx, int(round(draw_w * scale)), int(round(draw_h * scale)))
+        return ox, oy, draw_w, draw_h, zoom, scale, key
+
+    def _store_surface(self, key: Tuple[int, int, int, int], surf: Any) -> None:
+        self._surface_cache[key] = surf
+        self._surface_cache.move_to_end(key)
+        limit = self._surface_cache_limit()
+        while len(self._surface_cache) > limit:
+            self._surface_cache.popitem(last=False)
+
+    def _schedule_render(
+        self,
+        doc: Any,
+        page_idx: int,
+        zoom: float,
+        scale: int,
+        key: Tuple[int, int, int, int],
+    ) -> None:
+        executor = self._executor
+        if executor is None or doc is None or getattr(doc, "is_closed", False):
+            return
+        with self._render_lock:
+            if key in self._surface_cache or key in self._in_flight_keys:
+                return
+            self._in_flight_keys.add(key)
+        gen = self._render_gen
+
+        def _worker() -> None:
+            surf = None
+            if gen == self._render_gen and doc is self._doc and not getattr(doc, "is_closed", False):
+                try:
+                    surf = pdf_handler.get_page_cairo_surface(
+                        doc,
+                        page_idx,
+                        zoom,
+                        device_scale=float(scale),
+                        use_worker_handle=True,
+                    )
+                except Exception:
+                    surf = None
+
+            def _apply() -> bool:
+                with self._render_lock:
+                    self._in_flight_keys.discard(key)
+                if gen == self._render_gen and doc is self._doc and surf is not None:
+                    self._store_surface(key, surf)
+                    if page_idx == self.current_page_index:
+                        self.canvas.queue_draw()
+                return False
+
+            GLib.idle_add(_apply)
+
+        try:
+            executor.submit(_worker)
+        except Exception:
+            with self._render_lock:
+                self._in_flight_keys.discard(key)
+
+    def _prefetch_adjacent(self, doc: Any, center_idx: int, width: int, height: int) -> None:
+        if width <= 1 or height <= 1 or self._executor is None:
+            return
+        try:
+            eco = is_eco_mode_enabled()
+        except Exception:
+            eco = False
+        candidates = (center_idx + 1,) if eco else (center_idx + 1, center_idx - 1)
+        for n_idx in candidates:
+            if 0 <= n_idx < self._page_count:
+                _ox, _oy, _dw, _dh, zoom, scale, key = self._compute_slide_layout(doc, n_idx, width, height)
+                if key not in self._surface_cache:
+                    self._schedule_render(doc, n_idx, zoom, scale, key)
+
     def _get_cached_surface(self, doc: Any, page_idx: int, draw_w: int, draw_h: int):
         scale = max(1, int(self.get_scale_factor() or 1))
-        page = doc[page_idx]
-        pw = max(1.0, float(page.rect.width))
-        ph = max(1.0, float(page.rect.height))
+        pw, ph = self._get_page_size(doc, page_idx)
         zoom = min(draw_w / pw, draw_h / ph)
         key = (id(doc), page_idx, int(round(draw_w * scale)), int(round(draw_h * scale)))
         surf = self._surface_cache.get(key)
@@ -673,10 +838,7 @@ class PresentationView(Gtk.Overlay):
         except Exception:
             return None
         if surf is not None:
-            self._surface_cache[key] = surf
-            self._surface_cache.move_to_end(key)
-            while len(self._surface_cache) > _SURFACE_CACHE_LIMIT:
-                self._surface_cache.popitem(last=False)
+            self._store_surface(key, surf)
         return surf
 
     def _on_draw(self, _area: Gtk.DrawingArea, cr, width: int, height: int) -> None:
@@ -696,15 +858,9 @@ class PresentationView(Gtk.Overlay):
         doc = self._doc
         if doc is None or getattr(doc, "is_closed", False) or self._page_count <= 0:
             return
+        self._last_canvas_size = (int(width), int(height))
         p_idx = max(0, min(self._page_count - 1, self.current_page_index))
-        page = doc[p_idx]
-        pw = max(1.0, float(page.rect.width))
-        ph = max(1.0, float(page.rect.height))
-        fit_scale = min(max(1.0, width - 24.0) / pw, max(1.0, height - 24.0) / ph)
-        draw_w = max(1.0, pw * fit_scale)
-        draw_h = max(1.0, ph * fit_scale)
-        ox = (width - draw_w) * 0.5
-        oy = (height - draw_h) * 0.5
+        ox, oy, draw_w, draw_h, zoom, scale, key = self._compute_slide_layout(doc, p_idx, width, height)
         self._page_draw_rect = (ox, oy, draw_w, draw_h)
 
         # Subtle slide shadow & white backing
@@ -715,8 +871,9 @@ class PresentationView(Gtk.Overlay):
         cr.rectangle(ox, oy, draw_w, draw_h)
         cr.fill()
 
-        surf = self._get_cached_surface(doc, p_idx, int(round(draw_w)), int(round(draw_h)))
+        surf = self._surface_cache.get(key)
         if surf is not None:
+            self._surface_cache.move_to_end(key)
             cr.save()
             cr.translate(ox, oy)
             sw = max(1.0, float(surf.get_width()))
@@ -725,6 +882,10 @@ class PresentationView(Gtk.Overlay):
             cr.set_source_surface(surf, 0.0, 0.0)
             cr.paint()
             cr.restore()
+            self._prefetch_adjacent(doc, p_idx, width, height)
+        else:
+            self._schedule_render(doc, p_idx, zoom, scale, key)
+            self._prefetch_adjacent(doc, p_idx, width, height)
 
         # Ephemeral markup strokes
         for stroke in self._strokes_by_page.get(p_idx, ()):

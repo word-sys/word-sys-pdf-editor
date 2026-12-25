@@ -1205,6 +1205,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._pending_image_opacity_old_props = None
         self._image_opacity_timer_id = None
         self._syncing_image_opacity = False
+        self._organizer_canvas_dirty = False
         self.image_toolbar_box = None
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
@@ -5991,20 +5992,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if extract_tbl_act:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
             extract_tbl_act.set_enabled(bool(has_doc and not is_eb))
-        scan_clean_act = self.lookup_action("scan_cleanup")
-        if scan_clean_act:
-            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
-            scan_clean_act.set_enabled(bool(has_doc and not is_eb))
-        org_act = self.lookup_action("toggle_page_organizer")
-        if org_act:
-            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
-            org_act.set_enabled(bool(has_doc and not is_eb))
         pres_act = self.lookup_action("presentation_mode")
         if pres_act:
             pres_act.set_enabled(bool(has_doc and has_pages))
-        if getattr(self, "organizer_mode_button", None) is not None:
-            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
-            self.organizer_mode_button.set_sensitive(bool(has_doc and not is_eb))
         conv_eb_act = self.lookup_action("convert_ebook_to_pdf")
         if conv_eb_act:
             conv_eb_act.set_enabled(bool(has_doc and getattr(self._active_session, "is_ebook", False)))
@@ -6125,6 +6115,21 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             edit_act = self.lookup_action(edit_act_name)
             if edit_act:
                 edit_act.set_enabled(in_edit and has_doc)
+        is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+        can_edit_pdf = bool(in_edit and has_doc and not is_eb)
+        scan_clean_act = self.lookup_action("scan_cleanup")
+        if scan_clean_act:
+            scan_clean_act.set_enabled(can_edit_pdf)
+        org_act = self.lookup_action("toggle_page_organizer")
+        if org_act:
+            org_act.set_enabled(can_edit_pdf)
+        if getattr(self, "organizer_mode_button", None) is not None:
+            self.organizer_mode_button.set_sensitive(can_edit_pdf)
+            org_base_tip = _("organizer_toggle_tip")
+            if locked_tip_suffix:
+                self.organizer_mode_button.set_tooltip_text(f"{org_base_tip}\n({locked_tip_suffix})")
+            else:
+                self.organizer_mode_button.set_tooltip_text(org_base_tip)
         if self.lookup_action("document_properties"):
             self.lookup_action("document_properties").set_enabled(has_doc)
         if self.lookup_action("split_impose_pdf"):
@@ -10308,9 +10313,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         for img_obj in images:
             if getattr(img_obj, 'page_number', page_index) != page_index:
                 continue
-            if getattr(img_obj, 'is_baked', False):
+            is_live_opacity = (img_obj is getattr(self, "_pending_image_opacity_obj", None))
+            if not is_live_opacity and getattr(img_obj, 'is_baked', False):
                 continue
-            if getattr(img_obj, 'is_new', True) is False:
+            if not is_live_opacity and getattr(img_obj, 'is_new', True) is False:
                 continue
             if img_obj is self.dragged_object:
                 continue
@@ -10337,6 +10343,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             try:
                 pixbuf = utils.get_decoded_pixbuf(img_obj.image_bytes)
                 if pixbuf:
+                    if is_live_opacity and getattr(img_obj, 'is_baked', False):
+                        cr.set_source_rgb(1.0, 1.0, 1.0)
+                        cr.rectangle(x1, y1, draw_w, draw_h)
+                        cr.fill()
                     cr.save()
                     cr.translate(x1, y1)
                     cr.scale(draw_w / pixbuf.get_width(), draw_h / pixbuf.get_height())
@@ -17248,7 +17258,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if stack is None or org is None:
             return False
         want = bool(enabled)
-        if want and (not self.doc or getattr(self._active_session, "is_ebook", False) is True):
+        if want and (
+            not self.doc
+            or getattr(self, "view_mode", False) is True
+            or getattr(self._active_session, "is_ebook", False) is True
+        ):
             want = False
 
         if want:
@@ -17262,7 +17276,32 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         else:
             org.cancel_pending_thumbnails()
             stack.set_visible_child_name("canvas")
-            if target_page is not None and self.doc and 0 <= int(target_page) < len(self.doc):
+            was_dirty = bool(getattr(self, "_organizer_canvas_dirty", False))
+            self._organizer_canvas_dirty = False
+            if was_dirty and self.doc and not getattr(self.doc, "is_closed", False):
+                max_p = max(0, len(self.doc) - 1)
+                if target_page is not None and 0 <= int(target_page) < len(self.doc):
+                    tp = int(target_page)
+                else:
+                    tp = max(0, min(max_p, int(getattr(self, "current_page_index", 0) or 0)))
+                self.current_page_index = tp
+                if hasattr(self, "_load_page"):
+                    self._load_page(tp, reload_objects=False)
+                if hasattr(self, "_load_thumbnails"):
+                    self._load_thumbnails(target_page=tp)
+                if hasattr(self, "annotations_sidebar") and self.annotations_sidebar is not None:
+                    if self.annotations_sidebar.get_visible():
+                        self.annotations_sidebar.refresh()
+                if hasattr(self, "refresh_left_sidebar_panels"):
+                    try:
+                        self.refresh_left_sidebar_panels(self._active_session)
+                    except Exception:
+                        pass
+                if hasattr(self, "_update_ui_state"):
+                    self._update_ui_state()
+                if hasattr(self, "pdf_view") and self.pdf_view is not None:
+                    self.pdf_view.queue_draw()
+            elif target_page is not None and self.doc and 0 <= int(target_page) < len(self.doc):
                 self._load_page(int(target_page), reload_objects=False)
 
         act = self.lookup_action("toggle_page_organizer")
@@ -17380,6 +17419,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         return True
 
     def _sync_page_organizer_for_active_session(self) -> None:
+        self._organizer_canvas_dirty = False
         if not self.is_page_organizer_active():
             return
         if (
@@ -17403,6 +17443,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         target_page: Optional[int] = None,
         keep_organizer_selection: Optional[list] = None,
         session=None,
+        invalidated_pages=None,
     ) -> None:
         if not self.doc:
             return
@@ -17411,6 +17452,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.current_page_index = tp
         if hasattr(self, "_invalidate_continuous_layout"):
             self._invalidate_continuous_layout()
+        if self.is_page_organizer_active():
+            self._organizer_canvas_dirty = True
+            org = getattr(self, "organizer_view", None)
+            if org is not None:
+                if invalidated_pages is not None and hasattr(org, "refresh_pages_in_place"):
+                    org.refresh_pages_in_place(
+                        self.doc,
+                        invalidated_pages,
+                        keep_selection=keep_organizer_selection,
+                    )
+                else:
+                    org.refresh_from_document(
+                        self.doc,
+                        current_page=tp,
+                        filepath=getattr(self, "current_file_path", None),
+                        keep_selection=keep_organizer_selection,
+                    )
+            if hasattr(self, "_update_ui_state"):
+                self._update_ui_state()
+            return
         if hasattr(self, "_load_page"):
             self._load_page(tp, reload_objects=False)
         if hasattr(self, "_load_thumbnails"):
@@ -17423,13 +17484,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.refresh_left_sidebar_panels(session or self._active_session)
             except Exception:
                 pass
-        if self.is_page_organizer_active() and getattr(self, "organizer_view", None) is not None:
-            self.organizer_view.refresh_from_document(
-                self.doc,
-                current_page=tp,
-                filepath=getattr(self, "current_file_path", None),
-                keep_selection=keep_organizer_selection,
-            )
         if hasattr(self, "_update_ui_state"):
             self._update_ui_state()
         if hasattr(self, "pdf_view") and self.pdf_view is not None:
@@ -17721,7 +17775,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_scan_cleanup(self, _action=None, _param=None):
         """Show the Scan Cleanup & Auto-Deskew preview dialog."""
-        if not self.doc or getattr(self._active_session, "is_ebook", False) is True:
+        if (
+            not self.doc
+            or getattr(self, "view_mode", False) is True
+            or getattr(self._active_session, "is_ebook", False) is True
+        ):
             return
         from .scan_cleanup_dialog import ScanCleanupDialog
 
@@ -24225,6 +24283,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.view_mode = not self.view_mode
         self._close_active_form_field_editor()
         if self.view_mode:
+            if hasattr(self, "commit_pending_image_opacity"):
+                self.commit_pending_image_opacity()
+            if getattr(self, "_image_crop_active", False) is True:
+                self.exit_image_crop_mode()
+            if hasattr(self, "is_page_organizer_active") and self.is_page_organizer_active():
+                self.set_page_organizer_mode(False)
             PdfEditorWindow._cancel_edit_objects_debounce(self)
             self._apply_and_hide_editor()
             self.selected_text = None
@@ -26245,6 +26309,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def enter_image_crop_mode(self, img_obj=None) -> bool:
         """Enter non-destructive interactive crop mode for the selected EditableImage."""
         from . import image_editing
+        if hasattr(self, "commit_pending_image_opacity"):
+            self.commit_pending_image_opacity()
         target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
         if not self.doc or target is None or not getattr(target, "bbox", None):
             return False
@@ -26466,6 +26532,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def rotate_selected_image_90(self, clockwise: bool = True, img_obj=None) -> bool:
         """Rotate selected image by 90 degrees CW or CCW with full Undo/Redo."""
         from . import image_editing
+        if hasattr(self, "commit_pending_image_opacity"):
+            self.commit_pending_image_opacity()
         target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
         if not self.doc or target is None or not getattr(target, "bbox", None):
             return False
@@ -26475,11 +26543,25 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if not raw_bytes:
             return False
         deg_cw = 90 if clockwise else 270
-        new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, rotate_cw=deg_cw)
         new_bbox = image_editing.compute_rotated_90_bbox(target.bbox)
         old_props = snapshot_object_state(target) or {}
         old_props["image_bytes"] = raw_bytes
         new_props = dict(old_props)
+        full_src = getattr(target, "uncropped_image_bytes", None)
+        crop_norm = getattr(target, "crop_rect_norm", None)
+        if full_src and crop_norm:
+            new_bytes, nw, nh, new_full, new_crop = image_editing.transform_image_pair(
+                full_src, crop_norm, rotate_cw=deg_cw
+            )
+            new_props["uncropped_image_bytes"] = new_full
+            new_props["crop_rect_norm"] = new_crop
+        else:
+            new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, rotate_cw=deg_cw)
+            if full_src:
+                new_full, _, _ = image_editing.transform_image_bytes(full_src, rotate_cw=deg_cw)
+                new_props["uncropped_image_bytes"] = new_full
+            if crop_norm:
+                new_props["crop_rect_norm"] = image_editing.transform_crop_norm(crop_norm, rotate_cw=deg_cw)
         new_props["image_bytes"] = new_bytes
         new_props["raw_image_bytes"] = new_bytes
         new_props["bbox"] = new_bbox
@@ -26487,11 +26569,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         new_props["y"] = new_bbox[1]
         new_props["pixel_width"] = nw
         new_props["pixel_height"] = nh
-        if getattr(target, "uncropped_image_bytes", None):
-            new_full, _, _ = image_editing.transform_image_bytes(target.uncropped_image_bytes, rotate_cw=deg_cw)
-            new_props["uncropped_image_bytes"] = new_full
-        if getattr(target, "crop_rect_norm", None):
-            new_props["crop_rect_norm"] = image_editing.transform_crop_norm(target.crop_rect_norm, rotate_cw=deg_cw)
         new_props["modified"] = True
         cmd = EditObjectCommand(self, target, old_props, new_props)
         cmd.execute()
@@ -26502,6 +26579,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def flip_selected_image(self, horizontal: bool = True, img_obj=None) -> bool:
         """Flip selected image horizontally or vertically with full Undo/Redo."""
         from . import image_editing
+        if hasattr(self, "commit_pending_image_opacity"):
+            self.commit_pending_image_opacity()
         target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
         if not self.doc or target is None:
             return False
@@ -26510,12 +26589,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
         if not raw_bytes:
             return False
-        new_bytes, nw, nh = image_editing.transform_image_bytes(
-            raw_bytes, flip_h=horizontal, flip_v=not horizontal
-        )
         old_props = snapshot_object_state(target) or {}
         old_props["image_bytes"] = raw_bytes
         new_props = dict(old_props)
+        full_src = getattr(target, "uncropped_image_bytes", None)
+        crop_norm = getattr(target, "crop_rect_norm", None)
+        if full_src and crop_norm:
+            new_bytes, nw, nh, new_full, new_crop = image_editing.transform_image_pair(
+                full_src, crop_norm, flip_h=horizontal, flip_v=not horizontal
+            )
+            new_props["uncropped_image_bytes"] = new_full
+            new_props["crop_rect_norm"] = new_crop
+        else:
+            new_bytes, nw, nh = image_editing.transform_image_bytes(
+                raw_bytes, flip_h=horizontal, flip_v=not horizontal
+            )
+            if full_src:
+                new_full, _, _ = image_editing.transform_image_bytes(
+                    full_src, flip_h=horizontal, flip_v=not horizontal
+                )
+                new_props["uncropped_image_bytes"] = new_full
+            if crop_norm:
+                new_props["crop_rect_norm"] = image_editing.transform_crop_norm(
+                    crop_norm, flip_h=horizontal, flip_v=not horizontal
+                )
         new_props["image_bytes"] = new_bytes
         new_props["raw_image_bytes"] = new_bytes
         new_props["pixel_width"] = nw
@@ -26524,15 +26621,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             new_props["flip_h"] = not bool(getattr(target, "flip_h", False))
         else:
             new_props["flip_v"] = not bool(getattr(target, "flip_v", False))
-        if getattr(target, "uncropped_image_bytes", None):
-            new_full, _, _ = image_editing.transform_image_bytes(
-                target.uncropped_image_bytes, flip_h=horizontal, flip_v=not horizontal
-            )
-            new_props["uncropped_image_bytes"] = new_full
-        if getattr(target, "crop_rect_norm", None):
-            new_props["crop_rect_norm"] = image_editing.transform_crop_norm(
-                target.crop_rect_norm, flip_h=horizontal, flip_v=not horizontal
-            )
         new_props["modified"] = True
         cmd = EditObjectCommand(self, target, old_props, new_props)
         cmd.execute()
@@ -26543,24 +26631,35 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     def convert_selected_image_to_grayscale(self, img_obj=None) -> bool:
         """Convert selected image to grayscale preserving alpha transparency with Undo/Redo."""
         from . import image_editing
+        if hasattr(self, "commit_pending_image_opacity"):
+            self.commit_pending_image_opacity()
         target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
         if not self.doc or target is None:
             return False
         raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
         if not raw_bytes:
             return False
-        new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, grayscale=True)
         old_props = snapshot_object_state(target) or {}
         old_props["image_bytes"] = raw_bytes
         new_props = dict(old_props)
+        full_src = getattr(target, "uncropped_image_bytes", None)
+        crop_norm = getattr(target, "crop_rect_norm", None)
+        if full_src and crop_norm:
+            new_bytes, nw, nh, new_full, new_crop = image_editing.transform_image_pair(
+                full_src, crop_norm, grayscale=True
+            )
+            new_props["uncropped_image_bytes"] = new_full
+            new_props["crop_rect_norm"] = new_crop
+        else:
+            new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, grayscale=True)
+            if full_src:
+                new_full, _, _ = image_editing.transform_image_bytes(full_src, grayscale=True)
+                new_props["uncropped_image_bytes"] = new_full
         new_props["image_bytes"] = new_bytes
         new_props["raw_image_bytes"] = new_bytes
         new_props["pixel_width"] = nw
         new_props["pixel_height"] = nh
         new_props["is_grayscale"] = True
-        if getattr(target, "uncropped_image_bytes", None):
-            new_full, _, _ = image_editing.transform_image_bytes(target.uncropped_image_bytes, grayscale=True)
-            new_props["uncropped_image_bytes"] = new_full
         new_props["modified"] = True
         cmd = EditObjectCommand(self, target, old_props, new_props)
         cmd.execute()
@@ -26584,6 +26683,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._pending_image_opacity_old_props = old_p
             target.opacity = clamped
             target.modified = True
+            if hasattr(self, "pdf_view") and self.pdf_view is not None:
+                self.pdf_view.queue_draw()
             return True
         raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
         old_props = snapshot_object_state(target) or {}
@@ -26637,10 +26738,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._image_opacity_timer_id = None
             self.commit_pending_image_opacity()
             return False
-        self._image_opacity_timer_id = GLib.timeout_add(160, _flush)
+        self._image_opacity_timer_id = GLib.timeout_add(320, _flush)
 
     def replace_image_from_bytes(self, image_obj, new_raw_bytes: bytes, preserve_aspect: bool = False) -> bool:
         """Replace an image in-place from raw bytes, optionally preserving natural aspect ratio."""
+        if hasattr(self, "commit_pending_image_opacity"):
+            self.commit_pending_image_opacity()
         if not self.doc or image_obj is None or not new_raw_bytes:
             return False
         cmd = ReplaceImageCommand(self, image_obj, new_raw_bytes, preserve_aspect=preserve_aspect)

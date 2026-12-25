@@ -31,7 +31,7 @@ _COLOR_MODE_KEYS: Tuple[str, ...] = (
     COLOR_MODE_GRAYSCALE,
     COLOR_MODE_ADAPTIVE_BW,
 )
-_PREVIEW_MAX_SIDE: int = 900
+_PREVIEW_MAX_SIDE: int = 640
 
 
 def _safe_markup(text: Optional[str]) -> str:
@@ -78,6 +78,12 @@ class ScanCleanupDialog(Adw.Window):
         self._apply_cancel_event = threading.Event()
         self._last_report: Optional[ScanCleanupReport] = None
         self._preview_view_mode = "side_by_side"
+        self._preview_cache_lock = threading.Lock()
+        self._raw_preview_cache = None
+        self._geom_preview_cache = None
+        self._last_before_page_index: Optional[int] = None
+        self._preview_worker_running = False
+        self._preview_rerun_requested = False
 
         self.set_transient_for(parent_window)
         self.set_modal(True)
@@ -417,6 +423,10 @@ class ScanCleanupDialog(Adw.Window):
     def _on_control_changed(self, *_args) -> None:
         if self._syncing_controls:
             return
+        if self._last_report is not None:
+            self._last_report.effective_dpi = scan_cleanup.resolve_effective_dpi(self.get_options().dpi)
+            self._update_diagnostics_label(self._last_report)
+            return
         self._schedule_preview()
 
     def apply_preset(self, name: str) -> None:
@@ -494,34 +504,81 @@ class ScanCleanupDialog(Adw.Window):
         self._preview_timer_id = GLib.timeout_add(150, self._trigger_async_preview)
 
     def _compute_preview_data(self, page_index: int, opts: ScanCleanupOptions):
-        doc_lock = pdf_handler.get_doc_lock(self.doc)
-        if doc_lock is not None:
-            with doc_lock:
-                if self.doc is None or getattr(self.doc, "is_closed", False):
-                    return None, None, None
-                raw_img = scan_cleanup.render_page_to_pil(self.doc, page_index, dpi=min(opts.dpi, 150))
+        with self._preview_cache_lock:
+            raw_cached = self._raw_preview_cache
+        if raw_cached is not None and raw_cached[0] == page_index:
+            raw_img = raw_cached[1]
         else:
-            raw_img = scan_cleanup.render_page_to_pil(self.doc, page_index, dpi=min(opts.dpi, 150))
+            doc_lock = pdf_handler.get_doc_lock(self.doc)
+            if doc_lock is not None:
+                with doc_lock:
+                    if self.doc is None or getattr(self.doc, "is_closed", False):
+                        return None, None, None
+                    raw_img = scan_cleanup.render_page_to_pil(self.doc, page_index, dpi=150)
+            else:
+                raw_img = scan_cleanup.render_page_to_pil(self.doc, page_index, dpi=150)
 
-        # Keep live preview snappy while matching aspect ratio
-        if max(raw_img.size) > _PREVIEW_MAX_SIDE:
-            scale = _PREVIEW_MAX_SIDE / float(max(raw_img.size))
-            from PIL import Image
+            if max(raw_img.size) > _PREVIEW_MAX_SIDE:
+                scale = _PREVIEW_MAX_SIDE / float(max(raw_img.size))
+                from PIL import Image
 
-            raw_img = raw_img.resize(
-                (max(1, int(raw_img.width * scale)), max(1, int(raw_img.height * scale))),
-                resample=Image.Resampling.BILINEAR,
-            )
-        cleaned_img, report = scan_cleanup.cleanup_image(raw_img, options=opts)
+                raw_img = raw_img.resize(
+                    (max(1, int(raw_img.width * scale)), max(1, int(raw_img.height * scale))),
+                    resample=Image.Resampling.BILINEAR,
+                )
+            with self._preview_cache_lock:
+                self._raw_preview_cache = (page_index, raw_img)
+                self._geom_preview_cache = None
+
+        geom_key = (page_index, bool(opts.remove_borders), bool(opts.auto_deskew))
+        with self._preview_cache_lock:
+            geom_cached = self._geom_preview_cache
+        if geom_cached is not None and geom_cached[:3] == geom_key:
+            geom_img, trimmed, angle, deskew_applied = geom_cached[3:]
+        else:
+            geom_img = raw_img
+            trimmed = (0, 0, 0, 0)
+            if opts.remove_borders:
+                geom_img, trimmed = scan_cleanup.remove_dark_borders(
+                    geom_img,
+                    dark_threshold=opts.border_dark_threshold,
+                    max_trim_ratio=opts.border_max_trim_ratio,
+                )
+            angle = 0.0
+            deskew_applied = False
+            if opts.auto_deskew:
+                angle = scan_cleanup.estimate_skew_angle(
+                    geom_img,
+                    max_angle=opts.max_skew_angle,
+                    min_angle=opts.min_skew_angle,
+                )
+                if abs(angle) >= opts.min_skew_angle:
+                    geom_img = scan_cleanup.deskew_image(geom_img, angle, fast_preview=True)
+                    deskew_applied = True
+            with self._preview_cache_lock:
+                self._geom_preview_cache = (
+                    page_index,
+                    bool(opts.remove_borders),
+                    bool(opts.auto_deskew),
+                    geom_img,
+                    trimmed,
+                    angle,
+                    deskew_applied,
+                )
+
+        eff_dpi = scan_cleanup.resolve_effective_dpi(opts.dpi)
+        report = ScanCleanupReport(
+            detected_skew_angle=angle,
+            deskew_applied=deskew_applied,
+            borders_trimmed_px=trimmed,
+            color_mode=opts.color_mode if opts.color_mode in scan_cleanup.VALID_COLOR_MODES else COLOR_MODE_ORIGINAL,
+            input_size=raw_img.size,
+            effective_dpi=eff_dpi,
+        )
+        cleaned_img = scan_cleanup.apply_tone_and_color_cleanup(geom_img, opts, report)
         return raw_img, cleaned_img, report
 
-    def _apply_preview_result(self, before_img, after_img, report: ScanCleanupReport) -> None:
-        if self._destroyed or before_img is None or after_img is None or report is None:
-            return
-        self._last_report = report
-        self.before_picture.set_paintable(_pil_to_texture(before_img))
-        self.after_picture.set_paintable(_pil_to_texture(after_img))
-
+    def _update_diagnostics_label(self, report: ScanCleanupReport) -> None:
         left, top, right, bottom = report.borders_trimmed_px
         parts = [
             _("scan_cleanup_diag_skew", f"{report.detected_skew_angle:+.2f}"),
@@ -532,10 +589,25 @@ class ScanCleanupDialog(Adw.Window):
             parts.append(_("scan_cleanup_diag_eco"))
         self.diagnostics_label.set_text(" | ".join(parts))
 
+    def _apply_preview_result(self, before_img, after_img, report: ScanCleanupReport) -> None:
+        if self._destroyed or before_img is None or after_img is None or report is None:
+            return
+        self._last_report = report
+        if self._last_before_page_index != self.preview_page_index or self.before_picture.get_paintable() is None:
+            self.before_picture.set_paintable(_pil_to_texture(before_img))
+            self._last_before_page_index = self.preview_page_index
+        self.after_picture.set_paintable(_pil_to_texture(after_img))
+        self._update_diagnostics_label(report)
+
     def _trigger_async_preview(self) -> bool:
         self._preview_timer_id = None
         if self._destroyed or self.doc is None or getattr(self.doc, "is_closed", False):
             return False
+        if self._preview_worker_running:
+            self._preview_rerun_requested = True
+            return False
+        self._preview_worker_running = True
+        self._preview_rerun_requested = False
         self._preview_gen += 1
         gen = self._preview_gen
         page_idx = self.preview_page_index
@@ -545,11 +617,16 @@ class ScanCleanupDialog(Adw.Window):
             try:
                 before_img, after_img, report = self._compute_preview_data(page_idx, opts)
             except Exception:
-                return
+                before_img = after_img = report = None
 
             def _apply():
-                if not self._destroyed and gen == self._preview_gen:
-                    self._apply_preview_result(before_img, after_img, report)
+                self._preview_worker_running = False
+                if not self._destroyed:
+                    if gen == self._preview_gen and before_img is not None:
+                        self._apply_preview_result(before_img, after_img, report)
+                    if self._preview_rerun_requested:
+                        self._preview_rerun_requested = False
+                        self._trigger_async_preview()
                 return False
 
             GLib.idle_add(_apply)
@@ -710,8 +787,13 @@ class ScanCleanupDialog(Adw.Window):
     def _on_destroy(self, *_args) -> None:
         self._destroyed = True
         self._preview_gen += 1
+        self._preview_rerun_requested = False
         self._apply_cancel_event.set()
         self._cancel_preview_timer()
+        with self._preview_cache_lock:
+            self._raw_preview_cache = None
+            self._geom_preview_cache = None
+        self._last_before_page_index = None
         if hasattr(self, "before_picture") and self.before_picture is not None:
             self.before_picture.set_paintable(None)
         if hasattr(self, "after_picture") and self.after_picture is not None:

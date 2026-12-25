@@ -295,7 +295,7 @@ def estimate_skew_angle(
         return 0.0
 
     gray_img = img.convert("L")
-    scale = min(1.0, 640.0 / float(max(w, h)))
+    scale = min(1.0, 480.0 / float(max(w, h)))
     if scale < 1.0:
         gray_img = gray_img.resize(
             (max(1, int(w * scale)), max(1, int(h * scale))),
@@ -382,13 +382,15 @@ def deskew_image(
     img: Image.Image,
     angle: float,
     fill_color: Optional[Tuple[int, int, int]] = None,
+    fast_preview: bool = False,
 ) -> Image.Image:
-    """Rotate image CCW by `angle` degrees using bicubic interpolation and matching paper fill."""
+    """Rotate image CCW by `angle` degrees using bicubic (or bilinear preview) interpolation."""
     rgb = _to_rgb(img)
     if abs(float(angle)) < 0.05:
         return rgb
     fill = fill_color if fill_color is not None else _estimate_paper_fill_color(rgb)
-    return rgb.rotate(float(angle), resample=Image.Resampling.BICUBIC, fillcolor=fill, expand=False)
+    resample = Image.Resampling.BILINEAR if fast_preview else Image.Resampling.BICUBIC
+    return rgb.rotate(float(angle), resample=resample, fillcolor=fill, expand=False)
 
 
 def whiten_background_and_enhance(
@@ -403,60 +405,107 @@ def whiten_background_and_enhance(
         return rgb
 
     st = max(0.0, min(1.0, float(strength)))
+    c_val = max(0.5, min(3.0, float(contrast)))
+    if st <= 0.0 and abs(c_val - 1.0) <= 0.02:
+        return rgb
+
+    arr = np.array(rgb, dtype=np.float32)
     if st > 0.0:
-        arr = np.asarray(rgb, dtype=np.float32)
         small_w = max(8, w // 12)
         small_h = max(8, h // 12)
         bg_small = rgb.resize((small_w, small_h), resample=Image.Resampling.BILINEAR)
         bg_small = bg_small.filter(ImageFilter.MaxFilter(size=5))
         bg_small = bg_small.filter(ImageFilter.GaussianBlur(radius=1.2))
-        bg_img = bg_small.resize((w, h), resample=Image.Resampling.BILINEAR)
-        bg = np.maximum(np.asarray(bg_img, dtype=np.float32), 32.0)
+        bg = np.array(bg_small.resize((w, h), resample=Image.Resampling.BILINEAR), dtype=np.float32)
+        np.maximum(bg, 32.0, out=bg)
 
-        normalized = np.clip((arr / bg) * 255.0, 0.0, 255.0)
-        # Gentle white-point lift clears residual paper tint without clipping mid/faint ink
-        lifted = np.clip((normalized - 8.0) * (255.0 / (242.0 - 8.0)), 0.0, 255.0)
-        # Preserve ink pixels smoothly by softening lift on darker regions
-        dark_weight = np.clip(normalized / 200.0, 0.0, 1.0)
-        whiten_target = normalized * (1.0 - dark_weight) + lifted * dark_weight
-        blended = arr * (1.0 - st) + whiten_target * st
-        rgb = Image.fromarray(np.clip(blended, 0.0, 255.0).astype(np.uint8), mode="RGB")
+        # In-place normalization: bg = clip((arr / bg) * 255.0, 0, 255)
+        np.divide(arr, bg, out=bg)
+        bg *= 255.0
+        np.clip(bg, 0.0, 255.0, out=bg)
 
-    c_val = max(0.5, min(3.0, float(contrast)))
+        # Gentle white-point lift blended by dark weight to preserve faint ink
+        lifted = bg - 8.0
+        lifted *= 255.0 / (242.0 - 8.0)
+        np.clip(lifted, 0.0, 255.0, out=lifted)
+        lifted -= bg
+        dw = np.minimum(bg * (1.0 / 200.0), 1.0)
+        lifted *= dw
+        del dw
+        bg += lifted
+        del lifted
+
+        arr *= 1.0 - st
+        bg *= st
+        arr += bg
+        del bg
+
     if abs(c_val - 1.0) > 0.02:
-        rgb = ImageEnhance.Contrast(rgb).enhance(c_val)
-    return rgb
+        mean_val = float(arr.mean())
+        arr -= mean_val
+        arr *= c_val
+        arr += mean_val
+
+    np.clip(arr, 0.0, 255.0, out=arr)
+    return Image.fromarray(arr.astype(np.uint8), mode="RGB")
 
 
 def despeckle_image(img: Image.Image, strength: int = 1) -> Image.Image:
-    """Remove isolated dust/pepper speckles using selective median outlier replacement."""
+    """Remove isolated dust/pepper speckles using exact sparse 3x3 median outlier replacement."""
     rgb = _to_rgb(img)
     st = int(strength)
     if st <= 0 or rgb.width < 5 or rgb.height < 5:
         return rgb
 
-    med = rgb.filter(ImageFilter.MedianFilter(size=3))
-    arr = np.asarray(rgb, dtype=np.int16)
-    med_arr = np.asarray(med, dtype=np.int16)
-    diff = np.max(np.abs(arr - med_arr), axis=2)
+    arr = np.array(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    passes = 1 if st == 1 else 2
 
-    threshold = 40 if st == 1 else 24
-    mask = diff > threshold
-    out = arr.copy()
-    if np.any(mask):
-        out[mask] = med_arr[mask]
+    for p_idx in range(passes):
+        thr = (40 if st == 1 else 24) if p_idx == 0 else 32
+        t_lo = int(thr * 0.75)
 
-    res = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
-    if st >= 2:
-        # Subtle second smoothing pass for heavy scanner salt-and-pepper noise
-        res_arr = np.asarray(res, dtype=np.int16)
-        med2 = np.asarray(res.filter(ImageFilter.MedianFilter(size=3)), dtype=np.int16)
-        diff2 = np.max(np.abs(res_arr - med2), axis=2)
-        mask2 = diff2 > 32
-        if np.any(mask2):
-            res_arr[mask2] = med2[mask2]
-            res = Image.fromarray(np.clip(res_arr, 0, 255).astype(np.uint8), mode="RGB")
-    return res
+        gray = (
+            (
+                arr[:, :, 0].astype(np.uint16) * 77
+                + arr[:, :, 1].astype(np.uint16) * 150
+                + arr[:, :, 2].astype(np.uint16) * 29
+            )
+            >> 8
+        ).astype(np.int16)
+        c = gray[1 : h - 1, 1 : w - 1]
+        hi = np.zeros(c.shape, dtype=np.uint8)
+        lo = np.zeros(c.shape, dtype=np.uint8)
+        for dy in (-1, 0, 1):
+            y0 = 1 + dy
+            y1 = h - 1 + dy
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                x0 = 1 + dx
+                x1 = w - 1 + dx
+                nb = gray[y0:y1, x0:x1]
+                hi += (nb - c) > t_lo
+                lo += (c - nb) > t_lo
+
+        cand = (hi >= 5) | (lo >= 5)
+        if np.any(cand):
+            ys, xs = np.nonzero(cand)
+            ys_f = ys + 1
+            xs_f = xs + 1
+            patch = np.empty((9, ys_f.size, 3), dtype=np.uint8)
+            k = 0
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    patch[k] = arr[ys_f + dy, xs_f + dx]
+                    k += 1
+            med = np.partition(patch, 4, axis=0)[4]
+            diff = np.max(np.abs(arr[ys_f, xs_f].astype(np.int16) - med.astype(np.int16)), axis=1)
+            keep = diff > thr
+            if np.any(keep):
+                arr[ys_f[keep], xs_f[keep]] = med[keep]
+
+    return Image.fromarray(arr, mode="RGB")
 
 
 def apply_color_mode(img: Image.Image, color_mode: str = COLOR_MODE_ORIGINAL) -> Image.Image:
@@ -481,10 +530,32 @@ def apply_color_mode(img: Image.Image, color_mode: str = COLOR_MODE_ORIGINAL) ->
     return rgb
 
 
+def apply_tone_and_color_cleanup(
+    img: Image.Image,
+    options: ScanCleanupOptions,
+    report: ScanCleanupReport,
+) -> Image.Image:
+    """Apply post-geometry whitening, contrast, despeckle, and color mode stages."""
+    work = img
+    if options.whiten_background or abs(options.contrast - 1.0) > 0.02:
+        strength = options.whitening_strength if options.whiten_background else 0.0
+        work = whiten_background_and_enhance(work, strength=strength, contrast=options.contrast)
+        report.background_whitened = bool(options.whiten_background and options.whitening_strength > 0.0)
+
+    if options.despeckle and options.despeckle_strength > 0:
+        work = despeckle_image(work, strength=options.despeckle_strength)
+        report.despeckled = True
+
+    work = apply_color_mode(work, report.color_mode)
+    report.output_size = work.size
+    return work
+
+
 def cleanup_image(
     img: Image.Image,
     options: Optional[ScanCleanupOptions] = None,
     eco_mode: Optional[bool] = None,
+    fast_preview: bool = False,
 ) -> Tuple[Image.Image, ScanCleanupReport]:
     """Run full scan cleanup pipeline on a PIL image and return (cleaned_rgb, report)."""
     opts = options if options is not None else ScanCleanupOptions()
@@ -514,20 +585,10 @@ def cleanup_image(
         )
         report.detected_skew_angle = angle
         if abs(angle) >= opts.min_skew_angle:
-            work = deskew_image(work, angle)
+            work = deskew_image(work, angle, fast_preview=fast_preview)
             report.deskew_applied = True
 
-    if opts.whiten_background or abs(opts.contrast - 1.0) > 0.02:
-        strength = opts.whitening_strength if opts.whiten_background else 0.0
-        work = whiten_background_and_enhance(work, strength=strength, contrast=opts.contrast)
-        report.background_whitened = bool(opts.whiten_background and opts.whitening_strength > 0.0)
-
-    if opts.despeckle and opts.despeckle_strength > 0:
-        work = despeckle_image(work, strength=opts.despeckle_strength)
-        report.despeckled = True
-
-    work = apply_color_mode(work, report.color_mode)
-    report.output_size = work.size
+    work = apply_tone_and_color_cleanup(work, opts, report)
     return work, report
 
 
@@ -537,13 +598,13 @@ def encode_cleaned_image_bytes(img: Image.Image, color_mode: str = COLOR_MODE_OR
     buf = io.BytesIO()
     if mode == COLOR_MODE_ADAPTIVE_BW:
         enc = img.convert("L").point(lambda v: 255 if v >= 128 else 0, mode="1")
-        enc.save(buf, format="PNG", optimize=True)
+        enc.save(buf, format="PNG", compress_level=2)
     elif mode == COLOR_MODE_GRAYSCALE:
         enc = img.convert("L")
-        enc.save(buf, format="PNG", optimize=True)
+        enc.save(buf, format="PNG", compress_level=1)
     else:
         enc = _to_rgb(img)
-        enc.save(buf, format="PNG", optimize=True)
+        enc.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 

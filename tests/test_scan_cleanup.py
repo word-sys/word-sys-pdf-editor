@@ -270,8 +270,15 @@ class TestScanCleanupDialogAndWindowWiring:
         doc = fitz.open(str(p))
         win, _sess = _make_window_with_doc(doc, pdf_path=str(p))
         try:
-            # Action & Command Palette registered
+            # Blocked in View Mode
+            assert win.view_mode is True
             assert win.lookup_action("scan_cleanup") is not None
+            assert win.lookup_action("scan_cleanup").get_enabled() is False
+            assert not any(item.item_id == "action:scan_cleanup" for item in build_window_palette_items(win))
+
+            # Action & Command Palette enabled in Edit Mode
+            win.view_mode = False
+            win._update_ui_state()
             assert win.lookup_action("scan_cleanup").get_enabled() is True
             palette_items = build_window_palette_items(win)
             assert any(item.item_id == "action:scan_cleanup" for item in palette_items)

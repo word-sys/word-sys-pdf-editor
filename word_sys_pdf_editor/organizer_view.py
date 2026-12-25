@@ -106,6 +106,9 @@ class PageOrganizerView(Gtk.Box):
         self._bound_tiles: dict[int, set[Gtk.Box]] = {}
         self._active_drag_indices: Optional[List[int]] = None
         self._updating_selection = False
+        self._page_rotations: dict[int, int] = {}
+        self._zoom_timer_id: Optional[int] = None
+        self._scroll_prune_timer_id: Optional[int] = None
 
         self._build_toolbar()
         _ensure_organizer_css()
@@ -358,6 +361,9 @@ class PageOrganizerView(Gtk.Box):
         self.grid_scroller = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
         self.grid_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.grid_scroller.set_child(self.grid_view)
+        vadj = self.grid_scroller.get_vadjustment()
+        if vadj is not None:
+            vadj.connect("value-changed", self._on_grid_scroll_changed)
         self.append(self.grid_scroller)
 
     def _on_tile_setup(self, _factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
@@ -488,7 +494,10 @@ class PageOrganizerView(Gtk.Box):
             pic.set_paintable(None)
             return
 
-        rot = pdf_handler.get_page_rotation(doc, page_idx)
+        rot = self._page_rotations.get(page_idx)
+        if rot is None:
+            rot = pdf_handler.get_page_rotation(doc, page_idx)
+            self._page_rotations[page_idx] = rot
         doc_rev = int(getattr(doc, "_ws_geom_rev", 0))
         cache_key = (id(doc), doc_rev, page_idx, rot, self._thumb_width)
         cached = self._get_cached_texture(cache_key)
@@ -544,6 +553,12 @@ class PageOrganizerView(Gtk.Box):
                 bound_set.discard(card)
                 if not bound_set:
                     self._bound_tiles.pop(page_idx, None)
+            if page_idx not in self._bound_tiles:
+                self._pending_pages.discard(page_idx)
+                try:
+                    pdf_handler.cancel_thumbnail_async(self._thumb_gen_id, page_idx)
+                except Exception:
+                    pass
         pic = getattr(card, "_org_picture", None)
         if pic is not None:
             pic.set_paintable(None)
@@ -554,15 +569,56 @@ class PageOrganizerView(Gtk.Box):
         if self.editor_window is not None and hasattr(self.editor_window, "set_page_organizer_mode"):
             self.editor_window.set_page_organizer_mode(False, target_page=int(position))
 
+    def _cancel_timer(self, attr_name: str) -> None:
+        tid = getattr(self, attr_name, None)
+        if tid is not None:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            setattr(self, attr_name, None)
+
+    def _on_grid_scroll_changed(self, *_args: Any) -> None:
+        if self._doc is None or not self._pending_pages:
+            return
+        self._cancel_timer("_scroll_prune_timer_id")
+        self._scroll_prune_timer_id = GLib.timeout_add(100, self._prune_distant_thumbnails)
+
+    def _prune_distant_thumbnails(self) -> bool:
+        self._scroll_prune_timer_id = None
+        if not self._bound_tiles:
+            return False
+        min_b = min(self._bound_tiles)
+        max_b = max(self._bound_tiles)
+        keep_pages = set(range(max(0, min_b - 12), max_b + 13))
+        self._pending_pages &= keep_pages
+        try:
+            pdf_handler.cancel_distant_thumbnails(self._thumb_gen_id, keep_pages)
+        except Exception:
+            pass
+        return False
+
     def _on_size_scale_changed(self, scale: Gtk.Scale) -> None:
         new_w = int(round(scale.get_value() / 20.0) * 20)
         new_w = max(_MIN_THUMB_WIDTH, min(_MAX_THUMB_WIDTH, new_w))
         if new_w == self._thumb_width:
             return
         self._thumb_width = new_w
+        new_h = int(new_w * 1.25)
+        for cards in self._bound_tiles.values():
+            for c in cards:
+                pic = getattr(c, "_org_picture", None)
+                if pic is not None:
+                    pic.set_size_request(new_w, new_h)
+        self._cancel_timer("_zoom_timer_id")
         if self._doc is not None and not getattr(self._doc, "is_closed", False):
-            keep = self.get_selected_page_indices()
-            self.refresh_from_document(self._doc, filepath=self._filepath, keep_selection=keep)
+            def _flush_zoom() -> bool:
+                self._zoom_timer_id = None
+                if self._doc is not None and not getattr(self._doc, "is_closed", False):
+                    keep = self.get_selected_page_indices()
+                    self.refresh_from_document(self._doc, filepath=self._filepath, keep_selection=keep)
+                return False
+            self._zoom_timer_id = GLib.timeout_add(120, _flush_zoom)
 
     def _on_selection_changed(self, *_args: Any) -> None:
         if self._updating_selection:
@@ -571,16 +627,22 @@ class PageOrganizerView(Gtk.Box):
 
     def _update_toolbar_state(self) -> None:
         total = int(self.pages_store.get_n_items())
-        sel = self.get_selected_page_indices()
-        sel_count = len(sel)
+        bitset = self.selection_model.get_selection()
+        sel_count = int(bitset.get_size()) if bitset is not None else 0
         self.selection_label.set_text(_("organizer_selection_count", sel_count, total))
 
         has_sel = sel_count > 0
         has_doc = total > 0
+        if has_sel and bitset is not None:
+            min_sel = int(bitset.get_minimum())
+            max_sel = int(bitset.get_maximum())
+            can_move_left = not (min_sel == 0 and max_sel == sel_count - 1)
+            can_move_right = not (min_sel == total - sel_count and max_sel == total - 1)
+        else:
+            can_move_left = False
+            can_move_right = False
         self.select_all_btn.set_sensitive(has_doc and sel_count < total)
         self.select_none_btn.set_sensitive(has_sel)
-        can_move_left = has_sel and sel != list(range(sel_count))
-        can_move_right = has_sel and sel != list(range(total - sel_count, total))
         self.move_left_btn.set_sensitive(can_move_left)
         self.move_right_btn.set_sensitive(can_move_right)
         self.rotate_ccw_btn.set_sensitive(has_sel)
@@ -602,6 +664,12 @@ class PageOrganizerView(Gtk.Box):
         if bitset is None or bitset.is_empty():
             return []
         out: List[int] = []
+        if hasattr(Gtk, "BitsetIter"):
+            ok, it, val = Gtk.BitsetIter.init_first(bitset)
+            while ok:
+                out.append(int(val))
+                ok, val = it.next()
+            return out
         size = int(bitset.get_size())
         for i in range(size):
             out.append(int(bitset.get_nth(i)))
@@ -665,11 +733,94 @@ class PageOrganizerView(Gtk.Box):
         self._update_toolbar_state()
 
     def cancel_pending_thumbnails(self) -> None:
+        self._cancel_timer("_zoom_timer_id")
+        self._cancel_timer("_scroll_prune_timer_id")
         try:
             pdf_handler.cancel_generation_thumbnails(self._thumb_gen_id)
         except Exception:
             pass
         self._pending_pages.clear()
+
+    def refresh_pages_in_place(
+        self,
+        doc: Any,
+        page_indices: Sequence[int],
+        keep_selection: Optional[Sequence[int]] = None,
+    ) -> None:
+        """Invalidate and re-render only the specified page tiles without wiping cache or list model."""
+        if doc is None or getattr(doc, "is_closed", False):
+            return
+        self._doc = doc
+        page_set = {int(p) for p in page_indices if 0 <= int(p) < len(doc)}
+        if not page_set:
+            self._update_toolbar_state()
+            return
+
+        for p_idx in page_set:
+            self._page_rotations.pop(p_idx, None)
+            self._pending_pages.discard(p_idx)
+            try:
+                pdf_handler.cancel_thumbnail_async(self._thumb_gen_id, p_idx)
+            except Exception:
+                pass
+
+        for key in [k for k in self._texture_cache if len(k) >= 3 and int(k[2]) in page_set]:
+            self._texture_cache.pop(key, None)
+
+        gen = self._thumb_gen_id
+        tw = self._thumb_width
+        doc_rev = int(getattr(doc, "_ws_geom_rev", 0))
+        for p_idx in sorted(page_set):
+            bound_cards = list(self._bound_tiles.get(p_idx, ()))
+            if not bound_cards:
+                continue
+            rot = pdf_handler.get_page_rotation(doc, p_idx)
+            self._page_rotations[p_idx] = rot
+            cache_key = (id(doc), doc_rev, p_idx, rot, tw)
+            self._pending_pages.add(p_idx)
+
+            def _on_thumb_ready(_p_idx: int, pixbuf: Any, cb_gen: int = gen, cb_key: Tuple[int, int, int, int, int] = cache_key) -> bool:
+                if cb_gen != self._thumb_gen_id:
+                    return False
+                self._pending_pages.discard(_p_idx)
+                if pixbuf is None:
+                    return False
+                try:
+                    tex = Gdk.Texture.new_for_pixbuf(pixbuf)
+                except Exception:
+                    return False
+                self._store_cached_texture(cb_key, tex)
+                for c in list(self._bound_tiles.get(_p_idx, ())):
+                    if getattr(c, "_org_gen_id", -1) == cb_gen and getattr(c, "_org_page_index", -1) == _p_idx:
+                        c._org_picture.set_paintable(tex)
+                return False
+
+            try:
+                pdf_handler.request_thumbnail_async(
+                    gen,
+                    doc,
+                    p_idx,
+                    target_width=tw,
+                    priority=getattr(pdf_handler, "PRIORITY_VISIBLE", 0),
+                    callback=_on_thumb_ready,
+                    filepath=self._filepath,
+                    save_to_disk=False,
+                )
+            except Exception:
+                self._pending_pages.discard(p_idx)
+
+        if keep_selection is not None:
+            total = int(self.pages_store.get_n_items())
+            self._updating_selection = True
+            try:
+                self.selection_model.unselect_all()
+                for p in keep_selection:
+                    pi = int(p)
+                    if 0 <= pi < total:
+                        self.selection_model.select_item(pi, False)
+            finally:
+                self._updating_selection = False
+        self._update_toolbar_state()
 
     def refresh_from_document(
         self,
@@ -683,6 +834,7 @@ class PageOrganizerView(Gtk.Box):
         self.cancel_pending_thumbnails()
         self._thumb_gen_id = _next_organizer_gen_id()
         self._bound_tiles.clear()
+        self._page_rotations.clear()
         if invalidate_cache:
             self._texture_cache.clear()
         self._doc = doc
@@ -710,6 +862,7 @@ class PageOrganizerView(Gtk.Box):
     def clear(self) -> None:
         self.cancel_pending_thumbnails()
         self._bound_tiles.clear()
+        self._page_rotations.clear()
         self._texture_cache.clear()
         self._doc = None
         self._filepath = None
