@@ -1308,6 +1308,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.organizer_view.clear()
             except Exception:
                 pass
+        if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
+            try:
+                self.exit_presentation_mode(sync_page=False)
+            except Exception:
+                pass
         try:
             pdf_handler.set_thumbnail_pipeline_paused(False)
         except Exception:
@@ -1745,6 +1750,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.exit_crop_mode()
         if getattr(self, '_image_crop_active', False) is True:
             self.exit_image_crop_mode()
+        if hasattr(self, 'is_presentation_mode_active') and self.is_presentation_mode_active():
+            self.exit_presentation_mode(sync_page=False)
         if getattr(self, '_font_combo_populated', False) is True and hasattr(self, '_populate_font_combo'):
             self._populate_font_combo()
         if session.doc is not None:
@@ -2979,6 +2986,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         welcome_view = WelcomeView(parent_window=self)
         self.stack.add_named(welcome_view, "welcome")
 
+        from .presentation_view import PresentationView
+        self._presentation_prev_state = None
+        self.presentation_view = PresentationView(on_exit=self.exit_presentation_mode)
+        self.stack.add_named(self.presentation_view, "presentation")
+
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True, vexpand=True, shrink_start_child=False)
         
         self._create_sidebar()
@@ -3283,6 +3295,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.export_cancel_btn.connect("clicked", self.cancel_active_export)
         self.export_progress_box.append(self.export_cancel_btn)
         status_bar_box.append(self.export_progress_box)
+        self.status_bar_box = status_bar_box
         self.main_box.append(status_bar_box)
 
     def _create_sidebar(self):
@@ -5807,6 +5820,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self.add_action(action_toggle_organizer)
 
+        action_presentation = Gio.SimpleAction.new_stateful(
+            'presentation_mode',
+            None,
+            GLib.Variant.new_boolean(False),
+        )
+        action_presentation.connect(
+            'activate',
+            lambda a, p: self.toggle_presentation_mode(not a.get_state().get_boolean()),
+        )
+        self.add_action(action_presentation)
+
         action_crop_pages = Gio.SimpleAction.new('crop_pages', None)
         action_crop_pages.connect(
             'activate',
@@ -5870,6 +5894,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             app.set_accels_for_action("win.quick_guide", ["F1"])
             app.set_accels_for_action("win.toggle_annotations", ["F7"])
             app.set_accels_for_action("win.toggle_split_view", ["F8"])
+            app.set_accels_for_action("win.presentation_mode", ["F5"])
             app.set_accels_for_action("win.toggle_left_sidebar", ["F9", "<Control>backslash"])
             app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
             app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
@@ -5974,6 +5999,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if org_act:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
             org_act.set_enabled(bool(has_doc and not is_eb))
+        pres_act = self.lookup_action("presentation_mode")
+        if pres_act:
+            pres_act.set_enabled(bool(has_doc and has_pages))
         if getattr(self, "organizer_mode_button", None) is not None:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
             self.organizer_mode_button.set_sensitive(bool(has_doc and not is_eb))
@@ -6673,6 +6701,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._table_preview_focused_id = None
         if self.lookup_action("toggle_page_organizer"):
             self.lookup_action("toggle_page_organizer").set_enabled(False)
+        if self.lookup_action("presentation_mode"):
+            self.lookup_action("presentation_mode").set_enabled(False)
+        if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
+            self.exit_presentation_mode(sync_page=False)
         if getattr(self, "workspace_view_stack", None) is not None:
             self.workspace_view_stack.set_visible_child_name("canvas")
         if getattr(self, "organizer_view", None) is not None:
@@ -9238,6 +9270,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.exit_crop_mode()
         if getattr(self, '_image_crop_active', False) is True:
             self.exit_image_crop_mode()
+        if hasattr(self, 'is_presentation_mode_active') and self.is_presentation_mode_active():
+            self.exit_presentation_mode(sync_page=False)
         if getattr(self, 'layers_sidebar', None) is not None:
             self.layers_sidebar.refresh(None)
         self.pdf_view.set_content_width(1)
@@ -17243,6 +17277,108 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._syncing_organizer_toggle = False
         return want
 
+    def is_presentation_mode_active(self) -> bool:
+        stack = getattr(self, "stack", None)
+        return bool(stack is not None and stack.get_visible_child_name() == "presentation")
+
+    def toggle_presentation_mode(self, enabled: Optional[bool] = None) -> bool:
+        target = (not self.is_presentation_mode_active()) if enabled is None else bool(enabled)
+        return self.start_presentation_mode() if target else self.exit_presentation_mode()
+
+    def start_presentation_mode(self, start_page: Optional[int] = None) -> bool:
+        if not self.doc or getattr(self.doc, "is_closed", False) or len(self.doc) <= 0:
+            return False
+        stack = getattr(self, "stack", None)
+        pres = getattr(self, "presentation_view", None)
+        if stack is None or pres is None:
+            return False
+        if self.is_presentation_mode_active():
+            return True
+
+        if getattr(self, "inline_editor_widget", None) is not None:
+            self._apply_and_hide_editor(force_apply=True)
+        if getattr(self, "crop_mode_active", False) is True:
+            self.exit_crop_mode()
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
+        if self.is_page_organizer_active():
+            self.set_page_organizer_mode(False)
+
+        header = getattr(self, "header_bar", None)
+        tab_bar = getattr(self, "tab_bar", None)
+        status_bar = getattr(self, "status_bar_box", None)
+        was_fs = bool(self.is_fullscreen()) if hasattr(self, "is_fullscreen") else False
+
+        self._presentation_prev_state = {
+            "was_fullscreen": was_fs,
+            "stack_child": stack.get_visible_child_name() or "editor",
+            "header_visible": bool(header.get_visible()) if header is not None else True,
+            "tab_bar_visible": bool(tab_bar.get_visible()) if tab_bar is not None else False,
+            "status_bar_visible": bool(status_bar.get_visible()) if status_bar is not None else True,
+            "page_index": int(getattr(self, "current_page_index", 0) or 0),
+        }
+
+        if header is not None:
+            header.set_visible(False)
+        if tab_bar is not None:
+            tab_bar.set_visible(False)
+        if status_bar is not None:
+            status_bar.set_visible(False)
+
+        pg = self._presentation_prev_state["page_index"] if start_page is None else int(start_page)
+        pres.start(self.doc, start_page=pg)
+        stack.set_visible_child_name("presentation")
+        if hasattr(self, "fullscreen"):
+            self.fullscreen()
+
+        act = self.lookup_action("presentation_mode")
+        if act is not None:
+            act.set_state(GLib.Variant.new_boolean(True))
+        return True
+
+    def exit_presentation_mode(self, sync_page: bool = True) -> bool:
+        stack = getattr(self, "stack", None)
+        pres = getattr(self, "presentation_view", None)
+        prev = getattr(self, "_presentation_prev_state", None)
+        if pres is None or stack is None:
+            return False
+        if not self.is_presentation_mode_active() and prev is None:
+            return False
+
+        last_page = int(getattr(pres, "current_page_index", 0) or 0)
+        pres.stop()
+        self._presentation_prev_state = None
+
+        header = getattr(self, "header_bar", None)
+        tab_bar = getattr(self, "tab_bar", None)
+        status_bar = getattr(self, "status_bar_box", None)
+
+        if prev is not None:
+            if header is not None:
+                header.set_visible(bool(prev.get("header_visible", True)))
+            if tab_bar is not None:
+                tab_bar.set_visible(bool(prev.get("tab_bar_visible", False)))
+            if status_bar is not None:
+                status_bar.set_visible(bool(prev.get("status_bar_visible", True)))
+            target_child = prev.get("stack_child") or ("editor" if self.doc else "welcome")
+            stack.set_visible_child_name(target_child)
+            if not prev.get("was_fullscreen", False) and hasattr(self, "unfullscreen"):
+                self.unfullscreen()
+        else:
+            if header is not None:
+                header.set_visible(True)
+            if status_bar is not None:
+                status_bar.set_visible(True)
+            stack.set_visible_child_name("editor" if self.doc else "welcome")
+
+        if sync_page and self.doc and not getattr(self.doc, "is_closed", False) and 0 <= last_page < len(self.doc):
+            self._load_page(last_page, reload_objects=False)
+
+        act = self.lookup_action("presentation_mode")
+        if act is not None:
+            act.set_state(GLib.Variant.new_boolean(False))
+        return True
+
     def _sync_page_organizer_for_active_session(self) -> None:
         if not self.is_page_organizer_active():
             return
@@ -20797,6 +20933,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
 
+        if hasattr(self, 'is_presentation_mode_active') and self.is_presentation_mode_active():
+            pres = getattr(self, 'presentation_view', None)
+            if pres is not None:
+                return bool(pres.handle_key_pressed(keyval, state))
+            return True
+
+        if keyval == Gdk.KEY_F5:
+            if self.doc is not None and not getattr(self.doc, 'is_closed', False) and len(self.doc) > 0:
+                self.start_presentation_mode()
+                return True
+
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
             self.toggle_search_bar()
             return True
@@ -23597,6 +23744,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
             view_section.append(_("split_view_menu"), "win.toggle_split_view")
             view_section.append(_("menu_page_organizer"), "win.toggle_page_organizer")
+            view_section.append(_("menu_presentation_mode"), "win.presentation_mode")
             view_section.append(_("crop_page_menu"), "win.crop_pages")
             view_section.append(_("split_impose_menu"), "win.split_impose_pdf")
             view_section.append(_("wm_menu_item"), "win.watermark_headers")
@@ -24039,6 +24187,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if getattr(self, "organizer_view", None) is not None:
             try:
                 self.organizer_view.clear()
+            except Exception:
+                pass
+        if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
+            try:
+                self.exit_presentation_mode(sync_page=False)
             except Exception:
                 pass
         for s in list(self.sessions):
