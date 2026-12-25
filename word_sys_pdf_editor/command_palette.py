@@ -274,7 +274,20 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:extract_tables", _("menu_extract_tables"), cat_action, "", keywords="table extract csv tsv xlsx spreadsheet grid cells data export", callback=lambda: _activate_action("extract_tables"), priority=19),
         ])
         active_sess = getattr(editor_window, "_active_session", None)
-        if getattr(active_sess, "is_ebook", False):
+        is_eb = bool(getattr(active_sess, "is_ebook", False) is True)
+        if not is_eb:
+            items.append(
+                PaletteItem(
+                    "action:scan_cleanup",
+                    _("menu_scan_cleanup"),
+                    cat_action,
+                    "",
+                    keywords="scan cleanup deskew straighten border trim whiten paper contrast despeckle bw",
+                    callback=lambda: _activate_action("scan_cleanup"),
+                    priority=15,
+                )
+            )
+        if is_eb:
             items.append(
                 PaletteItem(
                     "action:convert_ebook_to_pdf",

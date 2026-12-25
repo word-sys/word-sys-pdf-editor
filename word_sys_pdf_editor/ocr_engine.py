@@ -961,6 +961,7 @@ class StreamingOCRPipeline:
         on_finished: Optional[Callable[[dict[str, Any]], None]] = None,
         dispatch_callback: Optional[Callable[..., Any]] = None,
         external_cancel_check: Optional[Callable[[], bool]] = None,
+        scan_cleanup_options: Optional[Any] = None,
     ):
         self.doc = doc
         self.target_pages = [int(p) for p in target_pages]
@@ -976,6 +977,7 @@ class StreamingOCRPipeline:
         self.on_finished = on_finished
         self.dispatch_callback = dispatch_callback
         self.external_cancel_check = external_cancel_check
+        self.scan_cleanup_options = scan_cleanup_options
 
         self._cancel_event = threading.Event()
         self._resume_event = threading.Event()
@@ -1151,7 +1153,32 @@ class StreamingOCRPipeline:
                             print(f"Warning: auto-rotate failed on page {p_num}: {ro_err}")
                     del orient_pix
 
-                    if self.auto_deskew and not self.is_cancelled:
+                    cleanup_opts = _resolve_scan_cleanup_options(self.scan_cleanup_options)
+                    cleaned_with_deskew = False
+                    if cleanup_opts is not None and not self.is_cancelled:
+                        try:
+                            from . import scan_cleanup
+
+                            if doc_lock is not None:
+                                with doc_lock:
+                                    if not getattr(self.doc, "is_closed", False):
+                                        ok_cl, _rep_cl, _err_cl = scan_cleanup.cleanup_pdf_page(
+                                            self.doc, p_num, options=cleanup_opts
+                                        )
+                                        if ok_cl:
+                                            page_mutated_by_prep = True
+                                            cleaned_with_deskew = bool(cleanup_opts.auto_deskew)
+                            else:
+                                ok_cl, _rep_cl, _err_cl = scan_cleanup.cleanup_pdf_page(
+                                    self.doc, p_num, options=cleanup_opts
+                                )
+                                if ok_cl:
+                                    page_mutated_by_prep = True
+                                    cleaned_with_deskew = bool(cleanup_opts.auto_deskew)
+                        except Exception as cl_err:
+                            print(f"Warning: scan cleanup failed on page {p_num}: {cl_err}")
+
+                    if self.auto_deskew and not cleaned_with_deskew and not self.is_cancelled:
                         try:
                             skew_pix = None
                             if doc_lock is not None:
@@ -1300,6 +1327,20 @@ def _wait_for_resume(
     return bool(cancel_event is not None and cancel_event.is_set())
 
 
+def _resolve_scan_cleanup_options(raw: Any):
+    if raw is None or raw is False:
+        return None
+    from .scan_cleanup import ScanCleanupOptions
+
+    if raw is True:
+        return ScanCleanupOptions.from_preset("balanced")
+    if isinstance(raw, ScanCleanupOptions):
+        return raw
+    if isinstance(raw, dict):
+        return ScanCleanupOptions.from_dict(raw)
+    return None
+
+
 def export_ocr_to_searchable_pdf(
     doc: Optional[fitz.Document] = None,
     source_pdf_path: Optional[str] = None,
@@ -1316,6 +1357,7 @@ def export_ocr_to_searchable_pdf(
     on_progress: Optional[Callable[[dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     resume_event: Optional[threading.Event] = None,
+    scan_cleanup_options: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Export a brand-new searchable PDF with an invisible OCR text layer without mutating the source."""
     from . import pdf_handler
@@ -1468,7 +1510,21 @@ def export_ocr_to_searchable_pdf(
                 except Exception as ro_err:
                     print(f"Warning: auto-rotate failed during OCR export on page {p_num}: {ro_err}")
 
-            if auto_deskew:
+            cleanup_opts = _resolve_scan_cleanup_options(scan_cleanup_options)
+            cleaned_with_deskew = False
+            if cleanup_opts is not None:
+                try:
+                    from . import scan_cleanup
+
+                    ok_cl, _rep_cl, _err_cl = scan_cleanup.cleanup_pdf_page(
+                        work_doc, p_num, options=cleanup_opts
+                    )
+                    if ok_cl:
+                        cleaned_with_deskew = bool(cleanup_opts.auto_deskew)
+                except Exception as cl_err:
+                    print(f"Warning: scan cleanup failed during OCR export on page {p_num}: {cl_err}")
+
+            if auto_deskew and not cleaned_with_deskew:
                 try:
                     p_obj = work_doc[p_num]
                     if is_scanned_page(p_obj).is_scanned:
@@ -1668,6 +1724,7 @@ class SearchablePDFExportPipeline:
         on_progress: Optional[Callable[[dict[str, Any]], None]] = None,
         on_finished: Optional[Callable[[dict[str, Any]], None]] = None,
         dispatch_callback: Optional[Callable[..., Any]] = None,
+        scan_cleanup_options: Optional[Any] = None,
     ):
         self.doc = doc
         self.source_pdf_path = source_pdf_path
@@ -1684,6 +1741,7 @@ class SearchablePDFExportPipeline:
         self.on_progress = on_progress
         self.on_finished = on_finished
         self.dispatch_callback = dispatch_callback
+        self.scan_cleanup_options = scan_cleanup_options
 
         self._cancel_event = threading.Event()
         self._resume_event = threading.Event()
@@ -1759,6 +1817,7 @@ class SearchablePDFExportPipeline:
                 on_progress=lambda prog: self._emit(self.on_progress, prog),
                 cancel_event=self._cancel_event,
                 resume_event=self._resume_event,
+                scan_cleanup_options=self.scan_cleanup_options,
             )
         finally:
             self._is_running = False

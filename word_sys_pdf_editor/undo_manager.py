@@ -3834,4 +3834,179 @@ class BatchStampOverlayCommand(Command):
         return self.execute()
 
 
+class ScanCleanupPagesCommand(Command):
+    """Byte-budgeted undoable command applying scan cleanup and auto-deskew to PDF pages."""
+
+    def __init__(
+        self,
+        window,
+        page_indices: List[int],
+        options: Any,
+        precomputed_streams: Optional[Dict[int, bytes]] = None,
+        session=None,
+    ):
+        super().__init__(window)
+        if session is not None:
+            self.session = session
+        sess = self._get_target_session()
+        doc = self._get_doc()
+        max_pages = len(doc) if (doc is not None and not getattr(doc, "is_closed", False)) else 0
+        self.page_indices: List[int] = sorted(
+            {int(p) for p in (page_indices or []) if 0 <= int(p) < max_pages}
+        )
+        self.options = options
+        self._precomputed_streams: Optional[Dict[int, bytes]] = (
+            dict(precomputed_streams) if isinstance(precomputed_streams, dict) else None
+        )
+        self.last_error: str = ""
+        self.affected_count: int = 0
+        raw_pre_pages = (
+            pdf_handler.snapshot_pdf_pages(doc, self.page_indices)
+            if (doc is not None and self.page_indices)
+            else None
+        )
+        self._pre_pages_buffer = _SnapshotSpillBuffer(raw_pre_pages)
+        del raw_pre_pages
+        self.pre_document_modified: bool = (
+            bool(getattr(sess, "is_modified", False))
+            if sess is not None
+            else bool(getattr(window, "document_modified", False))
+        )
+
+    def estimated_bytes(self) -> int:
+        extra = 0
+        if self._precomputed_streams:
+            for data in self._precomputed_streams.values():
+                if isinstance(data, (bytes, bytearray, memoryview)):
+                    extra += len(data)
+        return 4096 + self._pre_pages_buffer.ram_bytes() + extra
+
+    def cleanup(self) -> None:
+        if getattr(self, "_pre_pages_buffer", None) is not None:
+            self._pre_pages_buffer.cleanup()
+        self._precomputed_streams = None
+
+    def _refresh_after_cleanup(self, doc_modified: bool) -> None:
+        doc = self._get_doc()
+        sess = self._get_target_session()
+        if doc is not None and not getattr(doc, "is_closed", False):
+            try:
+                doc._is_modified = bool(doc_modified)
+            except Exception:
+                pass
+            pdf_handler.invalidate_page_cache(doc)
+
+        for target in (sess, self.window):
+            if target is None:
+                continue
+            cache = getattr(target, "_page_objects_cache", None)
+            if isinstance(cache, dict):
+                for p_idx in self.page_indices:
+                    cache.pop(p_idx, None)
+            cache2 = getattr(target, "page_objects_cache", None)
+            if isinstance(cache2, dict):
+                for p_idx in self.page_indices:
+                    cache2.pop(p_idx, None)
+
+        if sess is not None:
+            sess.is_modified = bool(doc_modified)
+            if hasattr(sess, "document_modified"):
+                sess.document_modified = bool(doc_modified)
+            if hasattr(self.window, "_update_tab_title"):
+                try:
+                    self.window._update_tab_title(sess)
+                except Exception:
+                    pass
+
+        if not self._is_session_active():
+            return
+
+        if hasattr(self.window, "document_modified"):
+            self.window.document_modified = bool(doc_modified)
+
+        cur_idx = int(getattr(self.window, "current_page_index", 0) or 0)
+        if hasattr(self.window, "_refresh_after_batch_page_change"):
+            try:
+                self.window._refresh_after_batch_page_change(target_page=cur_idx, session=sess)
+                return
+            except Exception:
+                pass
+        if (
+            cur_idx in self.page_indices
+            and hasattr(self.window, "_load_page")
+        ):
+            try:
+                self.window._load_page(cur_idx, reload_objects=True)
+            except Exception:
+                pass
+        if hasattr(self.window, "_refresh_thumbnail"):
+            for p_idx in self.page_indices[:24]:
+                try:
+                    self.window._refresh_thumbnail(p_idx)
+                except Exception:
+                    pass
+        sec_vp = getattr(self.window, "secondary_pdf_viewport", None)
+        if sec_vp is not None and getattr(self.window, "split_view_enabled", False):
+            try:
+                sec_vp.queue_redraw()
+            except Exception:
+                pass
+        if hasattr(self.window, "pdf_view") and self.window.pdf_view is not None:
+            try:
+                self.window.pdf_view.queue_draw()
+            except Exception:
+                pass
+        if hasattr(self.window, "_update_ui_state"):
+            try:
+                self.window._update_ui_state()
+            except Exception:
+                pass
+
+    def execute(self) -> bool:
+        from . import scan_cleanup
+
+        doc = self._get_doc()
+        if doc is None or getattr(doc, "is_closed", False) or not self.page_indices:
+            self.last_error = "No active document or pages selected."
+            return False
+
+        streams = self._precomputed_streams
+        if streams is not None:
+            self._precomputed_streams = None
+            count = 0
+            for p_idx in self.page_indices:
+                data = streams.get(p_idx)
+                if not data or not scan_cleanup.bake_cleaned_image_to_page(doc, p_idx, data):
+                    self.last_error = f"Failed to apply cleaned image on page {p_idx + 1}."
+                    return False
+                count += 1
+            self.affected_count = count
+            self.last_error = ""
+            self._refresh_after_cleanup(doc_modified=True)
+            return True
+
+        ok, results, err = scan_cleanup.cleanup_pdf_pages(doc, self.page_indices, options=self.options)
+        self.affected_count = len(results)
+        self.last_error = str(err or "")
+        if not ok:
+            return False
+        self._refresh_after_cleanup(doc_modified=True)
+        return True
+
+    def undo(self) -> bool:
+        doc = self._get_doc()
+        pre_bytes = self._pre_pages_buffer.read()
+        if doc is None or getattr(doc, "is_closed", False) or not pre_bytes:
+            return False
+        ok = pdf_handler.restore_pdf_pages(doc, self.page_indices, pre_bytes)
+        del pre_bytes
+        if not ok:
+            return False
+        self._refresh_after_cleanup(doc_modified=self.pre_document_modified)
+        return True
+
+    def redo(self) -> bool:
+        return self.execute()
+
+
 

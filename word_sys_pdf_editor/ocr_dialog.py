@@ -244,6 +244,16 @@ class OCRDialog(Adw.Window):
         self.rotate_row.set_activatable_widget(self.rotate_switch)
         settings_group.add(self.rotate_row)
 
+        # Optional Scan Cleanup pre-step switch row
+        self.scan_cleanup_row = Adw.ActionRow(
+            title=_safe_markup(_("ocr_scan_cleanup_title")),
+            subtitle=_safe_markup(_("ocr_scan_cleanup_desc")),
+        )
+        self.scan_cleanup_switch = Gtk.Switch(valign=Gtk.Align.CENTER, active=False)
+        self.scan_cleanup_row.add_suffix(self.scan_cleanup_switch)
+        self.scan_cleanup_row.set_activatable_widget(self.scan_cleanup_switch)
+        settings_group.add(self.scan_cleanup_row)
+
         # Output Destination Group (In-Place Embed vs Export Searchable PDF)
         self.output_group = Adw.PreferencesGroup()
         self.output_group.set_title(_safe_markup(_("ocr_output_mode_title")))
@@ -840,6 +850,9 @@ class OCRDialog(Adw.Window):
         self.rotate_row.set_sensitive(False)
         self.deskew_switch.set_sensitive(False)
         self.rotate_switch.set_sensitive(False)
+        if hasattr(self, "scan_cleanup_row"):
+            self.scan_cleanup_row.set_sensitive(False)
+            self.scan_cleanup_switch.set_sensitive(False)
         self.progress_group.set_visible(True)
 
         dpi_idx = self.dpi_row.get_selected()
@@ -847,6 +860,11 @@ class OCRDialog(Adw.Window):
         auto_deskew = self.deskew_switch.get_active()
         auto_rotate = self.rotate_switch.get_active()
         auto_invert = self.invert_switch.get_active()
+        cleanup_opts = None
+        if hasattr(self, "scan_cleanup_switch") and self.scan_cleanup_switch.get_active():
+            from .scan_cleanup import ScanCleanupOptions
+
+            cleanup_opts = ScanCleanupOptions.from_preset("balanced", dpi=dpi)
 
         if self.parent_window is not None and hasattr(self.parent_window, "start_streaming_ocr"):
             self._closing_after_handoff = True
@@ -858,6 +876,7 @@ class OCRDialog(Adw.Window):
                 auto_rotate=auto_rotate,
                 auto_invert=auto_invert,
                 enhance_contrast=True,
+                scan_cleanup_options=cleanup_opts,
             )
             self.close()
             return
@@ -940,6 +959,7 @@ class OCRDialog(Adw.Window):
             external_cancel_check=lambda: bool(
                 self._cancel_ocr_flag or getattr(self.parent_window, "_ocr_cancel_requested", False)
             ),
+            scan_cleanup_options=cleanup_opts,
         )
         if self.parent_window is not None:
             self.parent_window._active_ocr_pipeline = self._ocr_pipeline
@@ -966,6 +986,9 @@ class OCRDialog(Adw.Window):
         self.rotate_row.set_sensitive(True)
         self.deskew_switch.set_sensitive(True)
         self.rotate_switch.set_sensitive(True)
+        if hasattr(self, "scan_cleanup_row"):
+            self.scan_cleanup_row.set_sensitive(True)
+            self.scan_cleanup_switch.set_sensitive(True)
 
         is_cancelled = self._cancel_ocr_flag or getattr(self.parent_window, "_ocr_cancel_requested", False)
 
@@ -1027,6 +1050,9 @@ class OCRDialog(Adw.Window):
         self.rotate_row.set_sensitive(sensitive)
         self.deskew_switch.set_sensitive(sensitive)
         self.rotate_switch.set_sensitive(sensitive)
+        if hasattr(self, "scan_cleanup_row"):
+            self.scan_cleanup_row.set_sensitive(sensitive)
+            self.scan_cleanup_switch.set_sensitive(sensitive)
 
     def start_export_searchable_pdf(
         self,
@@ -1072,6 +1098,12 @@ class OCRDialog(Adw.Window):
         def _on_done(summary: dict):
             self._on_export_searchable_pdf_finished(summary, on_finished=on_finished)
 
+        cleanup_opts = None
+        if hasattr(self, "scan_cleanup_switch") and self.scan_cleanup_switch.get_active():
+            from .scan_cleanup import ScanCleanupOptions
+
+            cleanup_opts = ScanCleanupOptions.from_preset("balanced", dpi=dpi)
+
         self._ocr_pipeline = SearchablePDFExportPipeline(
             doc=self.doc,
             source_pdf_path=getattr(self.parent_window, "current_file_path", None) if self.parent_window else None,
@@ -1087,6 +1119,7 @@ class OCRDialog(Adw.Window):
             on_progress=_on_progress,
             on_finished=_on_done,
             dispatch_callback=None if sync else GLib.idle_add,
+            scan_cleanup_options=cleanup_opts,
         )
         self._ocr_pipeline.start(sync=sync)
         return self._ocr_pipeline

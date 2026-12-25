@@ -5487,6 +5487,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_ocr.connect('activate', self.on_ocr_document)
         self.add_action(action_ocr)
 
+        action_scan_cleanup = Gio.SimpleAction.new('scan_cleanup', None)
+        action_scan_cleanup.connect('activate', self.on_scan_cleanup)
+        self.add_action(action_scan_cleanup)
+
         action_export_ocr_pdf = Gio.SimpleAction.new('export_ocr_pdf', None)
         action_export_ocr_pdf.connect('activate', self.on_export_ocr_pdf)
         self.add_action(action_export_ocr_pdf)
@@ -5850,6 +5854,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if extract_tbl_act:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
             extract_tbl_act.set_enabled(bool(has_doc and not is_eb))
+        scan_clean_act = self.lookup_action("scan_cleanup")
+        if scan_clean_act:
+            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+            scan_clean_act.set_enabled(bool(has_doc and not is_eb))
         org_act = self.lookup_action("toggle_page_organizer")
         if org_act:
             is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
@@ -6561,6 +6569,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "flatten_annotations",
             "sanitize_document",
             "ocr_document",
+            "scan_cleanup",
             "find",
             "toggle_left_sidebar",
             "toggle_annotations",
@@ -17434,6 +17443,35 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._ocr_dialog = None
         return False
 
+    def on_scan_cleanup(self, _action=None, _param=None):
+        """Show the Scan Cleanup & Auto-Deskew preview dialog."""
+        if not self.doc or getattr(self._active_session, "is_ebook", False) is True:
+            return
+        from .scan_cleanup_dialog import ScanCleanupDialog
+
+        existing = getattr(self, "_scan_cleanup_dialog", None)
+        if existing is not None:
+            try:
+                if existing.get_visible():
+                    existing.present()
+                    return
+            except Exception:
+                pass
+            self._scan_cleanup_dialog = None
+
+        self._scan_cleanup_dialog = ScanCleanupDialog(
+            parent_window=self,
+            doc=self.doc,
+            current_page_index=int(getattr(self, "current_page_index", 0) or 0),
+        )
+        self._scan_cleanup_dialog.connect("close-request", self._on_scan_cleanup_dialog_closed)
+        self._scan_cleanup_dialog.connect("destroy", self._on_scan_cleanup_dialog_closed)
+        self._scan_cleanup_dialog.present()
+
+    def _on_scan_cleanup_dialog_closed(self, dialog=None):
+        self._scan_cleanup_dialog = None
+        return False
+
     def begin_streaming_ocr_session(
         self,
         language: str = "eng",
@@ -17513,6 +17551,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         on_page_ready=None,
         on_finished=None,
         sync: bool = False,
+        scan_cleanup_options=None,
     ):
         """Run the streaming OCR pipeline on target_pages, publishing each page incrementally."""
         if not self.doc:
@@ -17568,6 +17607,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             on_finished=_handle_done,
             dispatch_callback=None if sync else GLib.idle_add,
             external_cancel_check=lambda: bool(getattr(self, "_ocr_cancel_requested", False)),
+            scan_cleanup_options=scan_cleanup_options,
         )
         self._active_ocr_pipeline = pipeline
         pipeline.start(sync=sync)
@@ -23317,6 +23357,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 ("manage_stamps", "menu_manage_stamps", "win.manage_stamps"),
                 ("sanitize_document", "menu_sanitize_document", "win.sanitize_document"),
                 ("ocr_document", "menu_ocr_document", "win.ocr_document"),
+                ("scan_cleanup", "menu_scan_cleanup", "win.scan_cleanup"),
             ]
             for item_key, label_key, action_name in doc_actions:
                 if visible_items.get(item_key, True):

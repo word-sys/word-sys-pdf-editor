@@ -49,6 +49,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
     ],
     "ocr": [
         "test_ocr_suite.py",
+        "test_scan_cleanup.py",
     ],
     "synctex": [
         "test_synctex_engine.py",
