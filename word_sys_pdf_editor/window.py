@@ -1193,6 +1193,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._crop_drag_start_rect = None
         self._crop_drag_start_page_pt = None
         self._syncing_crop_btn = False
+        self._image_crop_active = False
+        self._image_crop_target = None
+        self._image_crop_full_bbox = None
+        self._image_crop_rect = None
+        self._image_crop_full_bytes = None
+        self._image_crop_drag_mode = None
+        self._image_crop_drag_start_rect = None
+        self._image_crop_drag_start_pt = None
+        self._pending_image_opacity_obj = None
+        self._pending_image_opacity_old_props = None
+        self._image_opacity_timer_id = None
+        self._syncing_image_opacity = False
+        self.image_toolbar_box = None
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -1730,6 +1743,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if getattr(self, 'crop_mode_active', False):
             self.exit_crop_mode()
+        if getattr(self, '_image_crop_active', False) is True:
+            self.exit_image_crop_mode()
         if getattr(self, '_font_combo_populated', False) is True and hasattr(self, '_populate_font_combo'):
             self._populate_font_combo()
         if session.doc is not None:
@@ -4264,6 +4279,101 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.toolbar_row2.append(self.crop_toolbar_box)
         self.crop_toolbar_box.set_visible(False)
 
+        # In-Place Image Editing Contextual Toolbar
+        self.image_toolbar_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        self.image_crop_toggle_btn = Gtk.ToggleButton()
+        self.image_crop_toggle_btn.set_icon_name("image-crop-symbolic")
+        self.image_crop_toggle_btn.set_tooltip_text(_("img_edit_crop_tip"))
+        self.image_crop_toggle_btn.connect("toggled", self._on_image_crop_toggle_clicked)
+        self.image_toolbar_box.append(self.image_crop_toggle_btn)
+
+        self.image_crop_apply_btn = Gtk.Button(label=_("img_edit_crop_apply"))
+        self.image_crop_apply_btn.add_css_class("suggested-action")
+        self.image_crop_apply_btn.connect("clicked", lambda _b: self.apply_image_crop())
+        self.image_crop_apply_btn.set_visible(False)
+        self.image_toolbar_box.append(self.image_crop_apply_btn)
+
+        self.image_crop_reset_btn = Gtk.Button(label=_("img_edit_crop_reset"))
+        self.image_crop_reset_btn.connect("clicked", lambda _b: self.reset_image_crop())
+        self.image_crop_reset_btn.set_visible(False)
+        self.image_toolbar_box.append(self.image_crop_reset_btn)
+
+        self.image_crop_cancel_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.image_crop_cancel_btn.add_css_class("flat")
+        self.image_crop_cancel_btn.set_tooltip_text(_("btn_cancel"))
+        self.image_crop_cancel_btn.connect("clicked", lambda _b: self.exit_image_crop_mode())
+        self.image_crop_cancel_btn.set_visible(False)
+        self.image_toolbar_box.append(self.image_crop_cancel_btn)
+
+        self.image_toolbar_box.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        self.image_rotate_ccw_btn = Gtk.Button.new_from_icon_name("object-rotate-left-symbolic")
+        self.image_rotate_ccw_btn.set_tooltip_text(_("img_edit_rotate_ccw_tip"))
+        self.image_rotate_ccw_btn.connect("clicked", lambda _b: self.rotate_selected_image_90(clockwise=False))
+        self.image_toolbar_box.append(self.image_rotate_ccw_btn)
+
+        self.image_rotate_cw_btn = Gtk.Button.new_from_icon_name("object-rotate-right-symbolic")
+        self.image_rotate_cw_btn.set_tooltip_text(_("img_edit_rotate_cw_tip"))
+        self.image_rotate_cw_btn.connect("clicked", lambda _b: self.rotate_selected_image_90(clockwise=True))
+        self.image_toolbar_box.append(self.image_rotate_cw_btn)
+
+        self.image_flip_h_btn = Gtk.Button.new_from_icon_name("object-flip-horizontal-symbolic")
+        self.image_flip_h_btn.set_tooltip_text(_("img_edit_flip_h_tip"))
+        self.image_flip_h_btn.connect("clicked", lambda _b: self.flip_selected_image(horizontal=True))
+        self.image_toolbar_box.append(self.image_flip_h_btn)
+
+        self.image_flip_v_btn = Gtk.Button.new_from_icon_name("object-flip-vertical-symbolic")
+        self.image_flip_v_btn.set_tooltip_text(_("img_edit_flip_v_tip"))
+        self.image_flip_v_btn.connect("clicked", lambda _b: self.flip_selected_image(horizontal=False))
+        self.image_toolbar_box.append(self.image_flip_v_btn)
+
+        self.image_toolbar_box.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+
+        lbl_img_op = Gtk.Label(label=_("img_edit_opacity_label"))
+        self.image_toolbar_box.append(lbl_img_op)
+        self.image_opacity_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5)
+        self.image_opacity_scale.set_value(100)
+        self.image_opacity_scale.set_size_request(88, -1)
+        self.image_opacity_scale.set_draw_value(False)
+        self.image_opacity_scale.set_tooltip_text(_("img_edit_opacity_tip"))
+        self.image_opacity_scale.connect("value-changed", self._on_image_opacity_scale_changed)
+        self.image_toolbar_box.append(self.image_opacity_scale)
+
+        self.image_grayscale_btn = Gtk.Button(label=_("img_edit_grayscale_btn"))
+        self.image_grayscale_btn.set_tooltip_text(_("img_edit_grayscale_tip"))
+        self.image_grayscale_btn.connect("clicked", lambda _b: self.convert_selected_image_to_grayscale())
+        self.image_toolbar_box.append(self.image_grayscale_btn)
+
+        self.image_replace_btn = Gtk.MenuButton()
+        self.image_replace_btn.set_icon_name("insert-image-symbolic")
+        self.image_replace_btn.set_tooltip_text(_("img_edit_replace_tip"))
+        rep_pop = Gtk.Popover()
+        rep_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        rep_box.set_margin_top(6)
+        rep_box.set_margin_bottom(6)
+        rep_box.set_margin_start(6)
+        rep_box.set_margin_end(6)
+        btn_rep_box = Gtk.Button(label=_("img_edit_replace_keep_box"))
+        btn_rep_box.add_css_class("flat")
+        btn_rep_box.connect("clicked", lambda _b: (rep_pop.popdown(), self._replace_image(self.selected_image, preserve_aspect=False)))
+        rep_box.append(btn_rep_box)
+        btn_rep_asp = Gtk.Button(label=_("img_edit_replace_keep_aspect"))
+        btn_rep_asp.add_css_class("flat")
+        btn_rep_asp.connect("clicked", lambda _b: (rep_pop.popdown(), self._replace_image(self.selected_image, preserve_aspect=True)))
+        rep_box.append(btn_rep_asp)
+        rep_pop.set_child(rep_box)
+        self.image_replace_btn.set_popover(rep_pop)
+        self.image_toolbar_box.append(self.image_replace_btn)
+
+        self.image_save_as_btn = Gtk.Button.new_from_icon_name("document-save-as-symbolic")
+        self.image_save_as_btn.set_tooltip_text(_("img_edit_save_as_tip"))
+        self.image_save_as_btn.connect("clicked", lambda _b: self._extract_image(self.selected_image))
+        self.image_toolbar_box.append(self.image_save_as_btn)
+
+        self.toolbar_row2.append(self.image_toolbar_box)
+        self.image_toolbar_box.set_visible(False)
+
         self.view_toolbar_sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6)
         self.toolbar_row1.append(self.view_toolbar_sep)
         self.view_toolbar_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -4767,6 +4877,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             return False
         if getattr(self, "is_saving", False) is True:
             return False
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
 
         target_page = self.current_page_index if page_index is None else int(page_index)
         target_page = max(0, min(len(self.doc) - 1, target_page))
@@ -6093,6 +6205,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if hasattr(self, 'crop_toolbar_box') and self.crop_toolbar_box:
             self.crop_toolbar_box.set_visible(crop_active)
+
+        image_edit_active = (
+            in_edit
+            and not crop_active
+            and self.selected_image is not None
+            and not getattr(self.selected_image, 'is_stamp', False)
+        )
+        if hasattr(self, 'image_toolbar_box') and self.image_toolbar_box:
+            self.image_toolbar_box.set_visible(image_edit_active)
+            if image_edit_active:
+                self._update_image_controls()
 
         if hasattr(self, 'text_format_box'):
             self.text_format_box.set_visible(in_edit and not crop_active and not shape_controls_active and not stroke_controls_active and not form_builder_active and not calibrate_active and not measure_active and not stamp_active and not redact_active and self.selected_image is None)
@@ -8816,6 +8939,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_form_field = None
         self.hide_text_editor()
         self._clear_form_field_overlays()
+        if getattr(self, '_image_crop_active', False) is True:
+            self.exit_image_crop_mode()
 
         if getattr(self, 'view_mode', False):
             PdfEditorWindow._restore_view_mode_objects(self, page_index)
@@ -8838,7 +8963,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
-        if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+        if getattr(getattr(self, '_active_session', None), 'is_ebook', False) is True and hasattr(self, '_record_ebook_reading_position'):
             self._record_ebook_reading_position(self._active_session)
         self._create_form_field_overlays()
         self.pdf_view.queue_draw()
@@ -8888,6 +9013,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_form_field = None
         self.hide_text_editor()
         self._clear_form_field_overlays()
+        if getattr(self, '_image_crop_active', False) is True:
+            self.exit_image_crop_mode()
 
         if getattr(self, 'view_mode', False):
             if reload_objects:
@@ -9012,7 +9139,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             toc_sb.sync_active_page(page_index)
         self._update_ui_state()
         self._sync_window_title_and_subtitle()
-        if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+        if getattr(getattr(self, '_active_session', None), 'is_ebook', False) is True and hasattr(self, '_record_ebook_reading_position'):
             self._record_ebook_reading_position(self._active_session)
         self._create_form_field_overlays()
         
@@ -9044,7 +9171,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
         if hasattr(self, '_active_session') and self._active_session:
-            if getattr(self._active_session, 'is_ebook', False) and hasattr(self, '_record_ebook_reading_position'):
+            if getattr(getattr(self, '_active_session', None), 'is_ebook', False) is True and hasattr(self, '_record_ebook_reading_position'):
                 self._record_ebook_reading_position(self._active_session)
             if self._active_session.undo_manager:
                 self._active_session.undo_manager.clear()
@@ -9109,6 +9236,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.set_split_view_enabled(False)
         if getattr(self, 'crop_mode_active', False):
             self.exit_crop_mode()
+        if getattr(self, '_image_crop_active', False) is True:
+            self.exit_image_crop_mode()
         if getattr(self, 'layers_sidebar', None) is not None:
             self.layers_sidebar.refresh(None)
         self.pdf_view.set_content_width(1)
@@ -11402,6 +11531,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             and page_index == getattr(self, 'crop_page_index', -1)
         ):
             PdfEditorWindow._draw_crop_overlay(self, cr, page_offset_x, page_offset_y, page_w, page_h)
+
+        # In-place non-destructive image crop overlay with 8 draggable handles
+        if (
+            getattr(self, '_image_crop_active', False) is True
+            and getattr(self, '_image_crop_target', None) is not None
+            and isinstance(getattr(self, '_image_crop_rect', None), (tuple, list))
+            and page_index == getattr(self._image_crop_target, 'page_number', -1)
+        ):
+            PdfEditorWindow._draw_image_crop_overlay(self, cr, page_offset_x, page_offset_y)
 
     def _on_pdf_view_style_updated(self, *_args) -> None:
         """Invalidate cached theme accent color when GTK style/theme changes."""
@@ -17080,6 +17218,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             want = False
 
         if want:
+            if getattr(self, '_image_crop_active', False) is True:
+                self.exit_image_crop_mode()
             if getattr(self, "inline_editor_widget", None) is not None:
                 self._apply_and_hide_editor(force_apply=True)
             cur = int(getattr(self, "current_page_index", 0) or 0)
@@ -19072,6 +19212,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Duplicate `page_index` (or current page) within `session` (or active session)."""
         if getattr(self, "is_saving", False) is True:
             return False
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
         target_session = session if session is not None else getattr(self, "_active_session", None)
         doc = getattr(target_session, "doc", None) if target_session is not None else getattr(self, "doc", None)
         if doc is None:
@@ -19168,6 +19310,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Copy one or more pages from `source_session` (or active session) into `target_session` or a new tab."""
         if getattr(self, "is_saving", False) is True:
             return False
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
 
         src_session = source_session if source_session is not None else getattr(self, "_active_session", None)
         src_doc = getattr(src_session, "doc", None) if src_session is not None else getattr(self, "doc", None)
@@ -19378,6 +19522,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def deselect_all(self):
         """Deselect all canvas objects and reset drag authorization."""
+        if getattr(self, '_image_crop_active', False) is True:
+            self.exit_image_crop_mode()
         if hasattr(self, '_close_active_form_field_editor'):
             self._close_active_form_field_editor()
         self.selected_text = None
@@ -20680,7 +20826,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.on_preferences_activated()
             return True
 
-        if self.is_page_organizer_active():
+        if hasattr(self, 'is_page_organizer_active') and self.is_page_organizer_active():
             if keyval == Gdk.KEY_Escape:
                 self.set_page_organizer_mode(False)
                 return True
@@ -20813,6 +20959,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if getattr(self, 'crop_mode_active', False) is True:
                 self.exit_crop_mode()
                 return True
+            if getattr(self, '_image_crop_active', False) is True:
+                self.exit_image_crop_mode()
+                return True
             if getattr(self, 'temp_polygon_vertices', None):
                 self.temp_polygon_vertices = []
                 self.last_mouse_page_pos = None
@@ -20858,6 +21007,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if keyval == Gdk.KEY_F1:
             self.activate_action("quick_guide", None)
+            return True
+
+        if getattr(self, '_image_crop_active', False) is True and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.apply_image_crop()
             return True
 
         if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
@@ -21603,6 +21756,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._crop_drag_start_page_pt = (page_x, page_y)
                 return
 
+        if getattr(self, '_image_crop_active', False) is True and isinstance(getattr(self, '_image_crop_rect', None), (tuple, list)):
+            ic_handle = self._hit_test_image_crop_handle(start_x, start_y)
+            if ic_handle is not None:
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                self._image_crop_drag_mode = ic_handle
+                self._image_crop_drag_start_rect = tuple(self._image_crop_rect)
+                self._image_crop_drag_start_pt = (page_x, page_y)
+                return
+
         if not self.view_mode and self.is_canvas_point_on_page(start_x, start_y, target_page):
             if target_page != self.current_page_index:
                 self._switch_active_page(target_page)
@@ -22025,6 +22187,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 offset_x / z,
                 offset_y / z,
                 self._crop_drag_start_page_pt or (0.0, 0.0),
+            )
+            self.pdf_view.queue_draw()
+            return
+
+        if getattr(self, '_image_crop_active', False) is True and isinstance(getattr(self, '_image_crop_drag_mode', None), str):
+            dx, dy = self._visual_to_unrotated_delta(offset_x / max(float(getattr(self, 'zoom_level', 1.0)), 0.001), offset_y / max(float(getattr(self, 'zoom_level', 1.0)), 0.001))
+            self._image_crop_rect = self._apply_image_crop_drag_delta(
+                self._image_crop_drag_mode,
+                self._image_crop_drag_start_rect,
+                dx,
+                dy,
             )
             self.pdf_view.queue_draw()
             return
@@ -22551,6 +22724,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._crop_drag_mode = None
             self._crop_drag_start_rect = None
             self._crop_drag_start_page_pt = None
+            self.pdf_view.queue_draw()
+            return
+
+        if getattr(self, '_image_crop_active', False) is True and isinstance(getattr(self, '_image_crop_drag_mode', None), str):
+            self._image_crop_drag_mode = None
+            self._image_crop_drag_start_rect = None
+            self._image_crop_drag_start_pt = None
             self.pdf_view.queue_draw()
             return
 
@@ -23670,6 +23850,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
     
     def commit_pending_format_change(self):
         """Record pending text/shape style modifications into undo history."""
+        if hasattr(self, 'commit_pending_image_opacity'):
+            self.commit_pending_image_opacity()
         if hasattr(self, '_commit_pending_form_field_edit'):
             self._commit_pending_form_field_edit()
 
@@ -25623,13 +25805,53 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 popover_box.append(btn_type_patch)
                 popover_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-            btn_extract = Gtk.Button(label=_("menu_extract_image"))
+            btn_crop_i = Gtk.Button(label=_("img_edit_crop_menu"))
+            btn_crop_i.connect("clicked", lambda b: (
+                PdfEditorWindow._dismiss_context_popover(self),
+                self.enter_image_crop_mode(clicked_image),
+            ))
+            popover_box.append(btn_crop_i)
+
+            img_tx_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, homogeneous=True)
+            img_tx_box.add_css_class("linked")
+            btn_rot_ccw = Gtk.Button.new_from_icon_name("object-rotate-left-symbolic")
+            btn_rot_ccw.set_tooltip_text(_("img_edit_rotate_ccw_tip"))
+            btn_rot_ccw.connect("clicked", lambda b: (PdfEditorWindow._dismiss_context_popover(self), self.rotate_selected_image_90(clockwise=False, img_obj=clicked_image)))
+            img_tx_box.append(btn_rot_ccw)
+            btn_rot_cw = Gtk.Button.new_from_icon_name("object-rotate-right-symbolic")
+            btn_rot_cw.set_tooltip_text(_("img_edit_rotate_cw_tip"))
+            btn_rot_cw.connect("clicked", lambda b: (PdfEditorWindow._dismiss_context_popover(self), self.rotate_selected_image_90(clockwise=True, img_obj=clicked_image)))
+            img_tx_box.append(btn_rot_cw)
+            btn_flip_h = Gtk.Button.new_from_icon_name("object-flip-horizontal-symbolic")
+            btn_flip_h.set_tooltip_text(_("img_edit_flip_h_tip"))
+            btn_flip_h.connect("clicked", lambda b: (PdfEditorWindow._dismiss_context_popover(self), self.flip_selected_image(horizontal=True, img_obj=clicked_image)))
+            img_tx_box.append(btn_flip_h)
+            btn_flip_v = Gtk.Button.new_from_icon_name("object-flip-vertical-symbolic")
+            btn_flip_v.set_tooltip_text(_("img_edit_flip_v_tip"))
+            btn_flip_v.connect("clicked", lambda b: (PdfEditorWindow._dismiss_context_popover(self), self.flip_selected_image(horizontal=False, img_obj=clicked_image)))
+            img_tx_box.append(btn_flip_v)
+            popover_box.append(img_tx_box)
+
+            btn_gray_i = Gtk.Button(label=_("img_edit_grayscale_btn"))
+            btn_gray_i.connect("clicked", lambda b: (
+                PdfEditorWindow._dismiss_context_popover(self),
+                self.convert_selected_image_to_grayscale(img_obj=clicked_image),
+            ))
+            popover_box.append(btn_gray_i)
+
+            popover_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+            btn_extract = Gtk.Button(label=_("img_edit_save_as_menu"))
             btn_extract.connect("clicked", lambda b: self._handle_context_action("extract_image", clicked_image, x, y))
             popover_box.append(btn_extract)
 
-            btn_replace = Gtk.Button(label=_("menu_replace_image"))
+            btn_replace = Gtk.Button(label=_("img_edit_replace_keep_box"))
             btn_replace.connect("clicked", lambda b: self._handle_context_action("replace_image", clicked_image, x, y))
             popover_box.append(btn_replace)
+
+            btn_replace_aspect = Gtk.Button(label=_("img_edit_replace_keep_aspect"))
+            btn_replace_aspect.connect("clicked", lambda b: self._handle_context_action("replace_image_aspect", clicked_image, x, y))
+            popover_box.append(btn_replace_aspect)
 
             popover_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
             layer_box_i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -25830,46 +26052,506 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._extract_image(obj)
         elif action == "replace_image":
             self._replace_image(obj)
+        elif action == "replace_image_aspect":
+            self._replace_image(obj, preserve_aspect=True)
+
+    def _update_image_controls(self) -> None:
+        img = getattr(self, "selected_image", None)
+        if not hasattr(self, "image_toolbar_box") or self.image_toolbar_box is None:
+            return
+        cropping = bool(getattr(self, "_image_crop_active", False) is True and getattr(self, "_image_crop_target", None) is img)
+        if hasattr(self, "image_crop_toggle_btn") and self.image_crop_toggle_btn is not None:
+            self._syncing_image_opacity = True
+            try:
+                if self.image_crop_toggle_btn.get_active() != cropping:
+                    self.image_crop_toggle_btn.set_active(cropping)
+            finally:
+                self._syncing_image_opacity = False
+        for btn_name in ("image_crop_apply_btn", "image_crop_reset_btn", "image_crop_cancel_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.set_visible(cropping)
+        if hasattr(self, "image_opacity_scale") and self.image_opacity_scale is not None and img is not None:
+            self._syncing_image_opacity = True
+            try:
+                op = max(0.05, min(1.0, float(getattr(img, "opacity", 1.0))))
+                self.image_opacity_scale.set_value(round(op * 100.0))
+            finally:
+                self._syncing_image_opacity = False
+        if hasattr(self, "image_grayscale_btn") and self.image_grayscale_btn is not None:
+            self.image_grayscale_btn.set_sensitive(img is not None and not bool(getattr(img, "is_grayscale", False)))
+
+    def _on_image_crop_toggle_clicked(self, btn) -> None:
+        if getattr(self, "_syncing_image_opacity", False):
+            return
+        if btn.get_active():
+            self.enter_image_crop_mode()
+        else:
+            self.exit_image_crop_mode()
+
+    def enter_image_crop_mode(self, img_obj=None) -> bool:
+        """Enter non-destructive interactive crop mode for the selected EditableImage."""
+        from . import image_editing
+        target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
+        if not self.doc or target is None or not getattr(target, "bbox", None):
+            return False
+        if getattr(self, "crop_mode_active", False):
+            self.exit_crop_mode()
+        full_bytes = getattr(target, "uncropped_image_bytes", None) or pdf_handler.ensure_image_bytes(self.doc, target)
+        if not full_bytes:
+            return False
+        self.selected_image = target
+        crop_norm = getattr(target, "crop_rect_norm", None)
+        cur_bbox = tuple(float(c) for c in target.bbox)
+        full_bbox = image_editing.compute_full_bbox_from_crop(cur_bbox, crop_norm) if crop_norm else cur_bbox
+        self._image_crop_active = True
+        self._image_crop_target = target
+        self._image_crop_full_bbox = full_bbox
+        self._image_crop_rect = cur_bbox
+        self._image_crop_full_bytes = full_bytes
+        self._image_crop_drag_mode = None
+        self._image_crop_drag_start_rect = None
+        self._image_crop_drag_start_pt = None
+        self._update_ui_state()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+        return True
+
+    def exit_image_crop_mode(self) -> None:
+        """Exit interactive image crop mode without modifying the image."""
+        self._image_crop_active = False
+        self._image_crop_target = None
+        self._image_crop_full_bbox = None
+        self._image_crop_rect = None
+        self._image_crop_full_bytes = None
+        self._image_crop_drag_mode = None
+        self._image_crop_drag_start_rect = None
+        self._image_crop_drag_start_pt = None
+        if hasattr(self, "_update_ui_state"):
+            self._update_ui_state()
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+
+    def _hit_test_image_crop_handle(self, canvas_x: float, canvas_y: float) -> Optional[str]:
+        target = getattr(self, "_image_crop_target", None)
+        rect = getattr(self, "_image_crop_rect", None)
+        if target is None or rect is None:
+            return None
+        pno = getattr(target, "page_number", self.current_page_index)
+        px, py, _pw, _ph = self.get_page_canvas_rect(pno)
+        z = max(float(getattr(self, "zoom_level", 1.0)), 0.001)
+        x0, y0, x1, y1 = rect
+        cx0, cy0, cx1, cy1 = px + x0 * z, py + y0 * z, px + x1 * z, py + y1 * z
+        mx, my = (cx0 + cx1) * 0.5, (cy0 + cy1) * 0.5
+        handles = (
+            ("nw", cx0, cy0), ("ne", cx1, cy0), ("sw", cx0, cy1), ("se", cx1, cy1),
+            ("n", mx, cy0), ("s", mx, cy1), ("w", cx0, my), ("e", cx1, my),
+        )
+        hit_r = 11.0
+        for name, hx, hy in handles:
+            if abs(canvas_x - hx) <= hit_r and abs(canvas_y - hy) <= hit_r:
+                return name
+        if cx0 <= canvas_x <= cx1 and cy0 <= canvas_y <= cy1:
+            return "move"
+        return None
+
+    def _apply_image_crop_drag_delta(
+        self,
+        mode: str,
+        start_rect: Tuple[float, float, float, float],
+        dx_pt: float,
+        dy_pt: float,
+    ) -> Tuple[float, float, float, float]:
+        fx0, fy0, fx1, fy1 = self._image_crop_full_bbox
+        min_w = min(8.0, max(1.0, (fx1 - fx0) * 0.05))
+        min_h = min(8.0, max(1.0, (fy1 - fy0) * 0.05))
+        x0, y0, x1, y1 = (float(c) for c in start_rect)
+        if mode == "move":
+            rw, rh = x1 - x0, y1 - y0
+            nx0 = max(fx0, min(fx1 - rw, x0 + dx_pt))
+            ny0 = max(fy0, min(fy1 - rh, y0 + dy_pt))
+            return (nx0, ny0, nx0 + rw, ny0 + rh)
+        if "w" in mode:
+            x0 = max(fx0, min(x1 - min_w, x0 + dx_pt))
+        if "e" in mode:
+            x1 = min(fx1, max(x0 + min_w, x1 + dx_pt))
+        if "n" in mode:
+            y0 = max(fy0, min(y1 - min_h, y0 + dy_pt))
+        if "s" in mode:
+            y1 = min(fy1, max(y0 + min_h, y1 + dy_pt))
+        return (x0, y0, x1, y1)
+
+    def _draw_image_crop_overlay(self, cr, page_offset_x: float, page_offset_y: float) -> None:
+        full_b = getattr(self, "_image_crop_full_bbox", None)
+        crop_b = getattr(self, "_image_crop_rect", None)
+        if not full_b or not crop_b:
+            return
+        z = max(float(getattr(self, "zoom_level", 1.0)), 0.001)
+        fx0, fy0, fx1, fy1 = full_b
+        cx0, cy0, cx1, cy1 = crop_b
+        sx0, sy0 = page_offset_x + fx0 * z, page_offset_y + fy0 * z
+        sw, sh = max(1.0, (fx1 - fx0) * z), max(1.0, (fy1 - fy0) * z)
+        dx0, dy0 = page_offset_x + cx0 * z, page_offset_y + cy0 * z
+        dw, dh = max(1.0, (cx1 - cx0) * z), max(1.0, (cy1 - cy0) * z)
+
+        cr.save()
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.45)
+        cr.rectangle(sx0, sy0, sw, sh)
+        cr.rectangle(dx0, dy0, dw, dh)
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.fill()
+        cr.restore()
+
+        cr.save()
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.4)
+        cr.set_line_width(1.0)
+        for frac in (1.0 / 3.0, 2.0 / 3.0):
+            cr.move_to(dx0 + dw * frac, dy0)
+            cr.line_to(dx0 + dw * frac, dy0 + dh)
+            cr.move_to(dx0, dy0 + dh * frac)
+            cr.line_to(dx0 + dw, dy0 + dh * frac)
+        cr.stroke()
+
+        ar, ag, ab = self._get_cached_accent_rgb()
+        cr.set_source_rgba(ar, ag, ab, 0.98)
+        cr.set_line_width(2.0)
+        cr.rectangle(dx0, dy0, dw, dh)
+        cr.stroke()
+
+        hs = 8.0
+        half = hs * 0.5
+        mx, my = dx0 + dw * 0.5, dy0 + dh * 0.5
+        for hx, hy in (
+            (dx0, dy0), (dx0 + dw, dy0), (dx0, dy0 + dh), (dx0 + dw, dy0 + dh),
+            (mx, dy0), (mx, dy0 + dh), (dx0, my), (dx0 + dw, my),
+        ):
+            cr.rectangle(hx - half, hy - half, hs, hs)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+            cr.fill_preserve()
+            cr.set_source_rgba(ar, ag, ab, 1.0)
+            cr.set_line_width(1.5)
+            cr.stroke()
+        cr.restore()
+
+    def apply_image_crop(self) -> bool:
+        """Apply current non-destructive crop rectangle with full Undo/Redo."""
+        from . import image_editing
+        target = getattr(self, "_image_crop_target", None)
+        full_b = getattr(self, "_image_crop_full_bbox", None)
+        crop_b = getattr(self, "_image_crop_rect", None)
+        full_bytes = getattr(self, "_image_crop_full_bytes", None)
+        if not self.doc or target is None or not full_b or not crop_b or not full_bytes:
+            return False
+        fw = max(1e-6, full_b[2] - full_b[0])
+        fh = max(1e-6, full_b[3] - full_b[1])
+        u0 = max(0.0, min(1.0, (crop_b[0] - full_b[0]) / fw))
+        v0 = max(0.0, min(1.0, (crop_b[1] - full_b[1]) / fh))
+        u1 = max(0.0, min(1.0, (crop_b[2] - full_b[0]) / fw))
+        v1 = max(0.0, min(1.0, (crop_b[3] - full_b[1]) / fh))
+        crop_norm = (u0, v0, u1, v1)
+        is_full = (u0 <= 0.002 and v0 <= 0.002 and u1 >= 0.998 and v1 >= 0.998)
+        new_bytes, nw, nh = image_editing.transform_image_bytes(
+            full_bytes,
+            crop_norm=None if is_full else crop_norm,
+        )
+        old_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = old_bytes
+        new_props = dict(old_props)
+        new_props["image_bytes"] = new_bytes
+        new_props["raw_image_bytes"] = new_bytes
+        new_props["bbox"] = tuple(full_b if is_full else crop_b)
+        new_props["x"] = new_props["bbox"][0]
+        new_props["y"] = new_props["bbox"][1]
+        new_props["pixel_width"] = nw
+        new_props["pixel_height"] = nh
+        new_props["crop_rect_norm"] = None if is_full else crop_norm
+        new_props["uncropped_image_bytes"] = None if is_full else full_bytes
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self.exit_image_crop_mode()
+        return True
+
+    def reset_image_crop(self) -> bool:
+        """Restore the image to its uncropped full frame."""
+        target = getattr(self, "_image_crop_target", None) or getattr(self, "selected_image", None)
+        if not self.doc or target is None:
+            return False
+        if getattr(self, "_image_crop_active", False) is True and getattr(self, "_image_crop_full_bbox", None):
+            self._image_crop_rect = tuple(self._image_crop_full_bbox)
+            return self.apply_image_crop()
+        full_bytes = getattr(target, "uncropped_image_bytes", None)
+        crop_norm = getattr(target, "crop_rect_norm", None)
+        if not full_bytes or not crop_norm:
+            return False
+        from . import image_editing
+        full_bbox = image_editing.compute_full_bbox_from_crop(target.bbox, crop_norm)
+        old_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = old_bytes
+        new_props = dict(old_props)
+        new_props["image_bytes"] = full_bytes
+        new_props["raw_image_bytes"] = full_bytes
+        new_props["bbox"] = full_bbox
+        new_props["x"] = full_bbox[0]
+        new_props["y"] = full_bbox[1]
+        pw, ph = pdf_handler.get_image_pixel_dimensions(full_bytes)
+        if pw > 0 and ph > 0:
+            new_props["pixel_width"] = pw
+            new_props["pixel_height"] = ph
+        new_props["crop_rect_norm"] = None
+        new_props["uncropped_image_bytes"] = None
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self._update_ui_state()
+        return True
+
+    def rotate_selected_image_90(self, clockwise: bool = True, img_obj=None) -> bool:
+        """Rotate selected image by 90 degrees CW or CCW with full Undo/Redo."""
+        from . import image_editing
+        target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
+        if not self.doc or target is None or not getattr(target, "bbox", None):
+            return False
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
+        raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        if not raw_bytes:
+            return False
+        deg_cw = 90 if clockwise else 270
+        new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, rotate_cw=deg_cw)
+        new_bbox = image_editing.compute_rotated_90_bbox(target.bbox)
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = raw_bytes
+        new_props = dict(old_props)
+        new_props["image_bytes"] = new_bytes
+        new_props["raw_image_bytes"] = new_bytes
+        new_props["bbox"] = new_bbox
+        new_props["x"] = new_bbox[0]
+        new_props["y"] = new_bbox[1]
+        new_props["pixel_width"] = nw
+        new_props["pixel_height"] = nh
+        if getattr(target, "uncropped_image_bytes", None):
+            new_full, _, _ = image_editing.transform_image_bytes(target.uncropped_image_bytes, rotate_cw=deg_cw)
+            new_props["uncropped_image_bytes"] = new_full
+        if getattr(target, "crop_rect_norm", None):
+            new_props["crop_rect_norm"] = image_editing.transform_crop_norm(target.crop_rect_norm, rotate_cw=deg_cw)
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self._update_ui_state()
+        return True
+
+    def flip_selected_image(self, horizontal: bool = True, img_obj=None) -> bool:
+        """Flip selected image horizontally or vertically with full Undo/Redo."""
+        from . import image_editing
+        target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
+        if not self.doc or target is None:
+            return False
+        if getattr(self, "_image_crop_active", False) is True:
+            self.exit_image_crop_mode()
+        raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        if not raw_bytes:
+            return False
+        new_bytes, nw, nh = image_editing.transform_image_bytes(
+            raw_bytes, flip_h=horizontal, flip_v=not horizontal
+        )
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = raw_bytes
+        new_props = dict(old_props)
+        new_props["image_bytes"] = new_bytes
+        new_props["raw_image_bytes"] = new_bytes
+        new_props["pixel_width"] = nw
+        new_props["pixel_height"] = nh
+        if horizontal:
+            new_props["flip_h"] = not bool(getattr(target, "flip_h", False))
+        else:
+            new_props["flip_v"] = not bool(getattr(target, "flip_v", False))
+        if getattr(target, "uncropped_image_bytes", None):
+            new_full, _, _ = image_editing.transform_image_bytes(
+                target.uncropped_image_bytes, flip_h=horizontal, flip_v=not horizontal
+            )
+            new_props["uncropped_image_bytes"] = new_full
+        if getattr(target, "crop_rect_norm", None):
+            new_props["crop_rect_norm"] = image_editing.transform_crop_norm(
+                target.crop_rect_norm, flip_h=horizontal, flip_v=not horizontal
+            )
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self._update_ui_state()
+        return True
+
+    def convert_selected_image_to_grayscale(self, img_obj=None) -> bool:
+        """Convert selected image to grayscale preserving alpha transparency with Undo/Redo."""
+        from . import image_editing
+        target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
+        if not self.doc or target is None:
+            return False
+        raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        if not raw_bytes:
+            return False
+        new_bytes, nw, nh = image_editing.transform_image_bytes(raw_bytes, grayscale=True)
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = raw_bytes
+        new_props = dict(old_props)
+        new_props["image_bytes"] = new_bytes
+        new_props["raw_image_bytes"] = new_bytes
+        new_props["pixel_width"] = nw
+        new_props["pixel_height"] = nh
+        new_props["is_grayscale"] = True
+        if getattr(target, "uncropped_image_bytes", None):
+            new_full, _, _ = image_editing.transform_image_bytes(target.uncropped_image_bytes, grayscale=True)
+            new_props["uncropped_image_bytes"] = new_full
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self._update_ui_state()
+        return True
+
+    def set_image_opacity(self, opacity: float, img_obj=None, commit: bool = True) -> bool:
+        """Set selected image opacity (0.05..1.0) with optional immediate Undo/Redo commit."""
+        target = img_obj if img_obj is not None else getattr(self, "selected_image", None)
+        if not self.doc or target is None:
+            return False
+        clamped = max(0.05, min(1.0, float(opacity)))
+        if not commit:
+            if self._pending_image_opacity_obj is not target:
+                self.commit_pending_image_opacity()
+                raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+                old_p = snapshot_object_state(target) or {}
+                old_p["image_bytes"] = raw_bytes
+                self._pending_image_opacity_obj = target
+                self._pending_image_opacity_old_props = old_p
+            target.opacity = clamped
+            target.modified = True
+            return True
+        raw_bytes = pdf_handler.ensure_image_bytes(self.doc, target)
+        old_props = snapshot_object_state(target) or {}
+        old_props["image_bytes"] = raw_bytes
+        new_props = dict(old_props)
+        new_props["opacity"] = clamped
+        new_props["modified"] = True
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+        self._update_ui_state()
+        return True
+
+    def commit_pending_image_opacity(self) -> None:
+        timer_id = getattr(self, "_image_opacity_timer_id", None)
+        if timer_id is not None:
+            try:
+                GLib.source_remove(timer_id)
+            except Exception:
+                pass
+            self._image_opacity_timer_id = None
+        target = getattr(self, "_pending_image_opacity_obj", None)
+        old_props = getattr(self, "_pending_image_opacity_old_props", None)
+        self._pending_image_opacity_obj = None
+        self._pending_image_opacity_old_props = None
+        if target is None or old_props is None or not self.doc:
+            return
+        new_props = snapshot_object_state(target) or {}
+        new_props["image_bytes"] = old_props.get("image_bytes") or pdf_handler.ensure_image_bytes(self.doc, target)
+        new_props["modified"] = True
+        if abs(float(new_props.get("opacity", 1.0)) - float(old_props.get("opacity", 1.0))) < 1e-4:
+            return
+        cmd = EditObjectCommand(self, target, old_props, new_props)
+        cmd.execute()
+        self.undo_manager.add_command(cmd)
+
+    def _on_image_opacity_scale_changed(self, scale) -> None:
+        if getattr(self, "_syncing_image_opacity", False):
+            return
+        target = getattr(self, "selected_image", None)
+        if target is None:
+            return
+        self.set_image_opacity(float(scale.get_value()) / 100.0, img_obj=target, commit=False)
+        timer_id = getattr(self, "_image_opacity_timer_id", None)
+        if timer_id is not None:
+            try:
+                GLib.source_remove(timer_id)
+            except Exception:
+                pass
+        def _flush():
+            self._image_opacity_timer_id = None
+            self.commit_pending_image_opacity()
+            return False
+        self._image_opacity_timer_id = GLib.timeout_add(160, _flush)
+
+    def replace_image_from_bytes(self, image_obj, new_raw_bytes: bytes, preserve_aspect: bool = False) -> bool:
+        """Replace an image in-place from raw bytes, optionally preserving natural aspect ratio."""
+        if not self.doc or image_obj is None or not new_raw_bytes:
+            return False
+        cmd = ReplaceImageCommand(self, image_obj, new_raw_bytes, preserve_aspect=preserve_aspect)
+        if cmd.execute():
+            self.undo_manager.add_command(cmd)
+            return True
+        return False
+
+    def save_image_as(self, image_obj, save_path: str, fmt: Optional[str] = None) -> Tuple[bool, str]:
+        """Export an EditableImage to disk preserving alpha for PNG/WEBP and compositing white for JPEG."""
+        from . import image_editing
+        if not image_obj or not save_path:
+            return False, _("err_extract_image")
+        img_bytes = pdf_handler.ensure_image_bytes(self.doc, image_obj)
+        if not img_bytes:
+            img_bytes, _ext = pdf_handler.extract_image_data(self.doc, image_obj)
+        if not img_bytes:
+            return False, _("err_extract_image")
+        opacity = float(getattr(image_obj, "opacity", 1.0))
+        return image_editing.export_image_bytes(img_bytes, save_path, fmt=fmt, opacity=opacity)
 
     def _extract_image(self, image_obj):
-        """Export an embedded or active image to disk."""
+        """Export an embedded or active image to disk (PNG with alpha or JPEG)."""
         if not image_obj:
             return
 
-        img_bytes, ext = pdf_handler.extract_image_data(self.doc, image_obj)
+        img_bytes = pdf_handler.ensure_image_bytes(self.doc, image_obj)
+        if not img_bytes:
+            img_bytes, _ext = pdf_handler.extract_image_data(self.doc, image_obj)
         if not img_bytes:
             show_error_dialog(self, _("err_extract_image"), _("err_title"))
             return
 
         page_num = getattr(image_obj, 'page_number', self.current_page_index) or 0
         xref_part = getattr(image_obj, 'xref', None) or 'extracted'
-        default_name = f"image_p{page_num + 1}_{xref_part}.{ext}"
+        default_name = f"image_p{page_num + 1}_{xref_part}.png"
 
-        filter_img = Gtk.FileFilter(name=_("image_filter_label"))
-        filter_img.add_pattern(f"*.{ext}")
-        filter_all = Gtk.FileFilter(name=_("filter_all_files"))
-        filter_all.add_pattern("*")
+        filter_png = Gtk.FileFilter(name="PNG Image (*.png)")
+        filter_png.add_pattern("*.png")
+        filter_png.add_mime_type("image/png")
+        filter_jpg = Gtk.FileFilter(name="JPEG Image (*.jpg, *.jpeg)")
+        filter_jpg.add_pattern("*.jpg")
+        filter_jpg.add_pattern("*.jpeg")
+        filter_jpg.add_mime_type("image/jpeg")
 
         def on_save_finish(file):
             if file:
                 save_path = file.get_path()
-                try:
-                    with open(save_path, "wb") as f:
-                        f.write(img_bytes)
-                    self.status_label.set_text(_("image_extracted_success", os.path.basename(save_path)))
-                except Exception as err:
-                    show_error_dialog(self, str(err), _("err_title"))
+                ok, info = self.save_image_as(image_obj, save_path)
+                if ok:
+                    self.status_label.set_text(_("image_extracted_success", os.path.basename(info)))
+                else:
+                    show_error_dialog(self, str(info), _("err_title"))
 
         show_save_file_dialog(
             self,
-            _("menu_extract_image"),
+            _("img_edit_save_as_title"),
             initial_name=default_name,
-            filters=[filter_img, filter_all],
+            filters=[filter_png, filter_jpg],
             callback=on_save_finish
         )
 
-    def _replace_image(self, image_obj):
-        """Prompt user for a replacement image file and replace using page.replace_image()."""
+    def _replace_image(self, image_obj, preserve_aspect: bool = False):
+        """Prompt user for a replacement image file and replace in-place."""
         if not image_obj:
             return
 
@@ -25885,10 +26567,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         new_raw_bytes = f.read()
                     if not new_raw_bytes:
                         return
-
-                    command = ReplaceImageCommand(self, image_obj, new_raw_bytes)
-                    if command.execute():
-                        self.undo_manager.add_command(command)
+                    self.replace_image_from_bytes(image_obj, new_raw_bytes, preserve_aspect=preserve_aspect)
                 except Exception as err:
                     show_error_dialog(self, _("image_add_error", err), _("image_error_title"))
 

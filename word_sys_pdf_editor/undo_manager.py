@@ -1424,22 +1424,64 @@ class RotateObjectCommand(Command):
 
 class ReplaceImageCommand(Command):
     """Command for replacing an embedded image with full undo/redo support."""
-    def __init__(self, window, target_image: EditableImage, new_raw_bytes: bytes):
+    def __init__(self, window, target_image: EditableImage, new_raw_bytes: bytes, preserve_aspect: bool = False):
         super().__init__(window)
         self.target_image = target_image
-        pdf_handler.ensure_image_bytes(self._get_doc(), target_image)
+        self.preserve_aspect = bool(preserve_aspect)
+        doc = self._get_doc()
+        pdf_handler.ensure_image_bytes(doc, target_image)
         self.old_image_bytes = target_image.image_bytes
         self.old_raw_bytes = getattr(target_image, 'raw_image_bytes', target_image.image_bytes)
         self.old_xref = getattr(target_image, 'xref', None)
+        self.old_bbox = tuple(target_image.bbox) if getattr(target_image, 'bbox', None) else None
+        self.old_crop_rect_norm = getattr(target_image, 'crop_rect_norm', None)
+        self.old_uncropped_image_bytes = getattr(target_image, 'uncropped_image_bytes', None)
+        self.old_is_grayscale = bool(getattr(target_image, 'is_grayscale', False))
+        self.old_flip_h = bool(getattr(target_image, 'flip_h', False))
+        self.old_flip_v = bool(getattr(target_image, 'flip_v', False))
+        self.old_pixel_width = int(getattr(target_image, 'pixel_width', 0) or 0)
+        self.old_pixel_height = int(getattr(target_image, 'pixel_height', 0) or 0)
         self.new_raw_bytes = new_raw_bytes
         self.new_image_bytes = None
         self.new_xref = None
+        self._aspect_edit_cmd = None
+        if self.preserve_aspect and self.old_bbox is not None and new_raw_bytes:
+            from . import image_editing
+            new_w, new_h = pdf_handler.get_image_pixel_dimensions(new_raw_bytes)
+            new_bbox = image_editing.compute_replaced_image_bbox(
+                self.old_bbox, new_w, new_h, preserve_aspect=True
+            )
+            old_props = snapshot_object_state(target_image) or {}
+            old_props['image_bytes'] = self.old_image_bytes
+            old_props['raw_image_bytes'] = self.old_raw_bytes
+            old_props['bbox'] = self.old_bbox
+            new_props = dict(old_props)
+            new_props['image_bytes'] = new_raw_bytes
+            new_props['raw_image_bytes'] = new_raw_bytes
+            new_props['bbox'] = new_bbox
+            new_props['x'] = new_bbox[0]
+            new_props['y'] = new_bbox[1]
+            new_props['pixel_width'] = int(new_w or 0)
+            new_props['pixel_height'] = int(new_h or 0)
+            new_props['crop_rect_norm'] = None
+            new_props['uncropped_image_bytes'] = None
+            new_props['is_grayscale'] = False
+            new_props['flip_h'] = False
+            new_props['flip_v'] = False
+            new_props['modified'] = True
+            self._aspect_edit_cmd = EditObjectCommand(window, target_image, old_props, new_props)
 
     def execute(self):
         """Execute the image replacement on the PDF page."""
         doc = self._get_doc()
         if not doc:
             return False
+        if self._aspect_edit_cmd is not None:
+            self._aspect_edit_cmd.execute()
+            self.new_image_bytes = self.target_image.image_bytes
+            if self._is_session_active() and hasattr(self.window, '_update_ui_state'):
+                self.window._update_ui_state()
+            return True
         self.target_image.raw_image_bytes = self.new_raw_bytes
         success, err, new_xref = pdf_handler.replace_image_on_page(
             doc,
@@ -1449,6 +1491,15 @@ class ReplaceImageCommand(Command):
         if success:
             self.new_image_bytes = self.target_image.image_bytes
             self.new_xref = new_xref
+            self.target_image.crop_rect_norm = None
+            self.target_image.uncropped_image_bytes = None
+            self.target_image.is_grayscale = False
+            self.target_image.flip_h = False
+            self.target_image.flip_v = False
+            nw, nh = pdf_handler.get_image_pixel_dimensions(self.new_raw_bytes)
+            if nw > 0 and nh > 0:
+                self.target_image.pixel_width = nw
+                self.target_image.pixel_height = nh
             sess = self._get_target_session()
             if sess is not None:
                 sess.document_modified = True
@@ -1476,6 +1527,11 @@ class ReplaceImageCommand(Command):
         doc = self._get_doc()
         if not doc:
             return False
+        if self._aspect_edit_cmd is not None:
+            self._aspect_edit_cmd.undo()
+            if self._is_session_active() and hasattr(self.window, '_update_ui_state'):
+                self.window._update_ui_state()
+            return True
         self.target_image.raw_image_bytes = self.old_raw_bytes
         success, err, reverted_xref = pdf_handler.replace_image_on_page(
             doc,
@@ -1485,6 +1541,17 @@ class ReplaceImageCommand(Command):
         if success:
             if self.old_xref:
                 self.target_image.xref = self.old_xref
+            if self.old_bbox is not None:
+                self.target_image.bbox = self.old_bbox
+                self.target_image.x = self.old_bbox[0]
+                self.target_image.y = self.old_bbox[1]
+            self.target_image.crop_rect_norm = self.old_crop_rect_norm
+            self.target_image.uncropped_image_bytes = self.old_uncropped_image_bytes
+            self.target_image.is_grayscale = self.old_is_grayscale
+            self.target_image.flip_h = self.old_flip_h
+            self.target_image.flip_v = self.old_flip_v
+            self.target_image.pixel_width = self.old_pixel_width
+            self.target_image.pixel_height = self.old_pixel_height
             sess = self._get_target_session()
             if sess is not None:
                 sess.document_modified = True

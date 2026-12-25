@@ -342,6 +342,13 @@ class TestImageImportGeometry(unittest.TestCase):
         self.window.drag_start_page_pos = (120.0, 150.0)
         self.window.dragging_to_create = True
         self.window._active_session = None
+        self.window.resizing_sticky_note = None
+        self.window.dragged_sticky_note = None
+        self.window.selected_sticky_note = None
+        self.window.view_sticky_note_btn = None
+        self.window.view_tool_mode = None
+        self.window._find_sticky_note_at_pos = MagicMock(return_value=None)
+        self.window._find_sticky_note_resize_handle_at_pos = MagicMock(return_value=None)
 
         self.window.editable_images = []
         self.window.editable_texts = []

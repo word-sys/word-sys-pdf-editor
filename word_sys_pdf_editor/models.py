@@ -306,6 +306,7 @@ def extract_font_properties(font_name: str, flags: int = 0) -> Dict[str, Any]:
 SHARED_STATE_KEYS = frozenset({
     'image_bytes',
     'raw_image_bytes',
+    'uncropped_image_bytes',
     'patch_bytes',
     'pixel_data',
     'span_data',
@@ -1266,6 +1267,11 @@ class EditableImage:
         self.is_stamp = bool(is_stamp)
         self.stamp_name = stamp_name
         self.is_patch = bool(is_patch)
+        self.is_grayscale = False
+        self.flip_h = False
+        self.flip_v = False
+        self.crop_rect_norm = None
+        self.uncropped_image_bytes = None
 
     def set_rotation(self, angle):
         """Set rotation in degrees (0-360)."""
