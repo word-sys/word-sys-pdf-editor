@@ -8,7 +8,7 @@ from .undo_manager import (
     DeleteFormFieldCommand, MoveResizeFormFieldCommand, EditFormFieldChoicesCommand,
     ReplaceImageCommand, CalibrateScaleCommand, AddMeasurementCommand, DeleteMeasurementCommand,
     AddStickyNoteCommand, DeleteStickyNoteCommand, EditStickyNoteCommand, MoveStickyNoteCommand,
-    ReorderObjectCommand, CompositeCommand, EmbedOCRTextCommand, InsertCopiedPagesCommand
+    ResizeStickyNoteCommand, ReorderObjectCommand, CompositeCommand, EmbedOCRTextCommand, InsertCopiedPagesCommand
 )
 from .i18n import _, get_language, set_language, get_supported_languages, get_setting, set_setting
 
@@ -488,6 +488,7 @@ class StickyNotePopover(Gtk.Popover):
             "modified_at": note.modified_at,
         }
         self.is_committing = False
+        self._is_deleting = False
 
         self._build_ui()
         self.connect("closed", self._on_popover_closed)
@@ -549,6 +550,7 @@ class StickyNotePopover(Gtk.Popover):
         del_btn.add_css_class("flat")
         del_btn.set_tooltip_text(_("btn_delete_note"))
         del_btn.connect("clicked", self._on_delete_clicked)
+        self.delete_button = del_btn
         header_box.append(del_btn)
 
         close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
@@ -626,28 +628,32 @@ class StickyNotePopover(Gtk.Popover):
             self.editor_window.pdf_view.queue_draw()
 
     def _on_delete_clicked(self, btn):
+        win = self.editor_window
+        note = self.note
+        self._is_deleting = True
         self.popdown()
-        if self.editor_window:
-            self.editor_window.delete_sticky_note(self.note)
+        if win is not None:
+            win.delete_sticky_note(note)
 
     def _on_popover_closed(self, popover):
         if self.is_committing:
             return
         self.is_committing = True
-        current_state = {
-            "content": self.note.content,
-            "author": self.note.author,
-            "color": self.note.color,
-            "icon_type": self.note.icon_type,
-            "modified_at": self.note.modified_at,
-        }
-        if current_state != self.initial_state and self.editor_window:
-            from .undo_manager import EditStickyNoteCommand
-            cmd = EditStickyNoteCommand(self.editor_window, self.note, self.initial_state, current_state)
-            if self.editor_window.undo_manager:
-                self.editor_window.undo_manager.record(cmd)
-            if hasattr(self.editor_window, 'annotations_sidebar'):
-                self.editor_window.annotations_sidebar.refresh()
+        if not getattr(self, '_is_deleting', False):
+            current_state = {
+                "content": self.note.content,
+                "author": self.note.author,
+                "color": self.note.color,
+                "icon_type": self.note.icon_type,
+                "modified_at": self.note.modified_at,
+            }
+            if current_state != self.initial_state and self.editor_window:
+                from .undo_manager import EditStickyNoteCommand
+                cmd = EditStickyNoteCommand(self.editor_window, self.note, self.initial_state, current_state)
+                if self.editor_window.undo_manager:
+                    self.editor_window.undo_manager.record(cmd)
+                if hasattr(self.editor_window, 'annotations_sidebar'):
+                    self.editor_window.annotations_sidebar.refresh()
         if self.on_close_callback:
             cb = self.on_close_callback
             self.on_close_callback = None
@@ -690,6 +696,7 @@ class RedactionInspectorPopover(Gtk.Popover):
             "font_size": mark.font_size,
         }
         self.is_committing = False
+        self._is_deleting = False
 
         self._build_ui()
         self.connect("closed", self._on_popover_closed)
@@ -1042,6 +1049,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.active_sticky_popover = None
         self.dragged_sticky_note = None
         self.sticky_note_start_coords = None
+        self.resizing_sticky_note = None
+        self.sticky_note_resize_handle = None
+        self.sticky_note_start_geom = None
+        self._sticky_note_drag_moved = False
         self.view_tool_mode = None
         self.view_mode_secondary_toolbar = None
         self.view_sticky_note_btn = None
@@ -5975,7 +5986,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if hasattr(self, 'view_mode_secondary_toolbar') and self.view_mode_secondary_toolbar:
             self.view_mode_secondary_toolbar.set_visible(self.view_mode and has_doc and not crop_active)
         if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn:
-            can_sticky_note = bool(has_doc and self.view_mode)
+            can_sticky_note = bool(has_doc)
             if not can_sticky_note:
                 if self.view_sticky_note_btn.get_active():
                     self.view_sticky_note_btn.set_active(False)
@@ -6660,6 +6671,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             notes_data = sticky_notes if sticky_notes is not None else pdf_handler.extract_sticky_notes(doc)
             if notes_data:
                 sess.sticky_notes = notes_data
+            if not getattr(doc, '_is_ebook', False):
+                pdf_handler.hide_native_text_annotations(doc)
 
             sess.toc_entries = pdf_handler.extract_toc_entries(doc)
             sess.toc_modified = False
@@ -10868,42 +10881,40 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.save()
                 nx = note.x
                 ny = note.y
-                nw = getattr(note, 'width', 24.0)
-                nh = getattr(note, 'height', 24.0)
+                nw = max(float(getattr(StickyNoteObject, "MIN_SIZE", 14.0)), float(getattr(note, 'width', 24.0) or 24.0))
+                nh = max(float(getattr(StickyNoteObject, "MIN_SIZE", 14.0)), float(getattr(note, 'height', 24.0) or 24.0))
                 nc = getattr(note, 'color', (1.0, 0.86, 0.24))
+                inv_z = 1.0 / max(float(getattr(self, 'zoom_level', 1.0) or 1.0), 0.001)
 
-                # If selected, render glowing halo
-                if is_selected:
-                    cr.set_source_rgba(0.2, 0.55, 0.95, 0.40)
-                    cr.arc(nx + nw / 2.0, ny + nh / 2.0, max(nw, nh) * 0.85, 0, 2 * math.pi)
-                    cr.fill()
-                    cr.set_source_rgba(0.2, 0.55, 0.95, 0.9)
-                    cr.set_line_width(1.8 / self.zoom_level)
-                    cr.set_dash([3.0 / self.zoom_level, 3.0 / self.zoom_level])
-                    cr.arc(nx + nw / 2.0, ny + nh / 2.0, max(nw, nh) * 0.85, 0, 2 * math.pi)
-                    cr.stroke()
-                    cr.set_dash([])
+                # Scale canonical 24x24 note icon proportionally to (nw, nh)
+                sx = nw / 24.0
+                sy = nh / 24.0
+                s_avg = max(0.5, (sx + sy) * 0.5)
+
+                cr.save()
+                cr.translate(nx, ny)
+                cr.scale(sx, sy)
 
                 # Drop shadow
                 cr.set_source_rgba(0.0, 0.0, 0.0, 0.22)
-                cr.rectangle(nx + 1.5 / self.zoom_level, ny + 1.5 / self.zoom_level, nw, nh)
+                cr.rectangle(1.5 / s_avg, 1.5 / s_avg, 24.0, 24.0)
                 cr.fill()
 
                 # Main note body with accent color fill
                 cr.set_source_rgb(nc[0], nc[1], nc[2])
-                cr.rectangle(nx, ny, nw, nh)
+                cr.rectangle(0.0, 0.0, 24.0, 24.0)
                 cr.fill_preserve()
 
                 # Dark border
                 cr.set_source_rgba(0.15, 0.15, 0.15, 0.85)
-                cr.set_line_width(1.2 / self.zoom_level)
+                cr.set_line_width(max(0.8, 1.2 / s_avg))
                 cr.stroke()
 
                 # Folded top-right corner effect
-                fold_s = min(6.0, nw * 0.3)
-                cr.move_to(nx + nw - fold_s, ny)
-                cr.line_to(nx + nw, ny + fold_s)
-                cr.line_to(nx + nw - fold_s, ny + fold_s)
+                fold_s = 6.0
+                cr.move_to(24.0 - fold_s, 0.0)
+                cr.line_to(24.0, fold_s)
+                cr.line_to(24.0 - fold_s, fold_s)
                 cr.close_path()
                 cr.set_source_rgba(0.0, 0.0, 0.0, 0.18)
                 cr.fill()
@@ -10911,38 +10922,62 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 # Vector icon symbol inside note
                 itype = getattr(note, 'icon_type', 'Comment')
                 cr.set_source_rgba(0.12, 0.12, 0.12, 0.9)
-                cr.set_line_width(1.2 / self.zoom_level)
+                cr.set_line_width(1.2)
 
                 if itype == "Help":
-                    cx = nx + nw / 2.0
-                    cy = ny + nh / 2.0
-                    cr.arc(cx, cy - 2.0, 3.0, -math.pi, 0)
+                    cr.arc(12.0, 10.0, 3.0, -math.pi, 0)
                     cr.stroke()
-                    cr.arc(cx, cy + 4.0, 1.0, 0, 2 * math.pi)
+                    cr.arc(12.0, 16.0, 1.0, 0, 2 * math.pi)
                     cr.fill()
                 elif itype == "Key":
-                    cx = nx + nw / 2.0
-                    cy = ny + nh / 2.0
-                    cr.arc(cx - 3.0, cy, 3.0, 0, 2 * math.pi)
+                    cr.arc(9.0, 12.0, 3.0, 0, 2 * math.pi)
                     cr.stroke()
-                    cr.move_to(cx, cy)
-                    cr.line_to(cx + 6.0, cy)
-                    cr.line_to(cx + 6.0, cy + 3.0)
+                    cr.move_to(12.0, 12.0)
+                    cr.line_to(18.0, 12.0)
+                    cr.line_to(18.0, 15.0)
                     cr.stroke()
                 else:
                     pad_in = 5.0
-                    l_x = nx + pad_in
-                    l_w = nw - pad_in * 2.0
-                    cy = ny + nh / 2.0
-                    cr.move_to(l_x, cy - 3.0)
-                    cr.line_to(l_x + l_w - fold_s * 0.5, cy - 3.0)
+                    l_w = 24.0 - pad_in * 2.0
+                    cr.move_to(pad_in, 9.0)
+                    cr.line_to(pad_in + l_w - fold_s * 0.5, 9.0)
                     cr.stroke()
-                    cr.move_to(l_x, cy + 1.5)
-                    cr.line_to(l_x + l_w, cy + 1.5)
+                    cr.move_to(pad_in, 13.5)
+                    cr.line_to(pad_in + l_w, 13.5)
                     cr.stroke()
-                    cr.move_to(l_x, cy + 5.5)
-                    cr.line_to(l_x + l_w * 0.65, cy + 5.5)
+                    cr.move_to(pad_in, 17.5)
+                    cr.line_to(pad_in + l_w * 0.65, 17.5)
                     cr.stroke()
+
+                cr.restore()
+
+                # Selection frame and 4 aspect-ratio corner resize handles (View & Edit modes)
+                if is_selected:
+                    sel_r, sel_g, sel_b = PdfEditorWindow._get_cached_accent_rgb(self, area, "#3584e4")
+                    pad = 3.0 * inv_z
+                    rx = nx - pad
+                    ry = ny - pad
+                    rw = nw + 2.0 * pad
+                    rh = nh + 2.0 * pad
+                    cr.set_source_rgba(sel_r, sel_g, sel_b, 0.95)
+                    cr.set_line_width(1.6 * inv_z)
+                    cr.rectangle(rx, ry, rw, rh)
+                    cr.stroke()
+
+                    h_size = 6.0 * inv_z
+                    half_h = h_size * 0.5
+                    for hx, hy in (
+                        (rx, ry),
+                        (rx + rw, ry),
+                        (rx, ry + rh),
+                        (rx + rw, ry + rh),
+                    ):
+                        cr.set_source_rgb(sel_r, sel_g, sel_b)
+                        cr.rectangle(hx - half_h, hy - half_h, h_size, h_size)
+                        cr.fill_preserve()
+                        cr.set_source_rgb(1.0, 1.0, 1.0)
+                        cr.set_line_width(1.0 * inv_z)
+                        cr.stroke()
 
                 cr.restore()
 
@@ -15816,7 +15851,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Save active document to current path or prompt Save As if untitled."""
         if not self.doc or (getattr(self, 'is_saving', False) is True):
             return
-        if getattr(self._active_session, 'is_ebook', False):
+        if getattr(self._active_session, 'is_ebook', False) is True:
             self.on_convert_ebook_to_pdf()
             return
 
@@ -17442,21 +17477,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         is_on_page = self.is_canvas_point_on_page(x, y, target_page)
         unrot_x, unrot_y = self._visual_to_unrotated_page_coords(vis_x, vis_y, page_index=target_page)
 
+        sticky_tool_active = (getattr(self, 'view_tool_mode', None) == "add_sticky_note")
+        if sticky_tool_active:
+            self._set_hovered_link(None)
+            self._set_canvas_cursor("crosshair")
+            self._set_canvas_tooltip(None)
+            return
+
+        if not getattr(self, 'dragged_sticky_note', None) and not getattr(self, 'resizing_sticky_note', None):
+            sticky_interactive = getattr(self, 'view_mode', False) or getattr(self, 'tool_mode', None) == "select"
+            if sticky_interactive:
+                sel_note = getattr(self, 'selected_sticky_note', None)
+                if sel_note and hasattr(self, '_find_sticky_note_resize_handle_at_pos'):
+                    s_handle = self._find_sticky_note_resize_handle_at_pos(x, y, sel_note)
+                    if s_handle in ("nw", "se"):
+                        self._set_hovered_link(None)
+                        self._set_canvas_tooltip(None)
+                        self._set_canvas_cursor("nwse-resize")
+                        return
+                    elif s_handle in ("ne", "sw"):
+                        self._set_hovered_link(None)
+                        self._set_canvas_tooltip(None)
+                        self._set_canvas_cursor("nesw-resize")
+                        return
+
+                hovered_note = self._find_sticky_note_at_pos(vis_x, vis_y) if hasattr(self, '_find_sticky_note_at_pos') else None
+                if hovered_note:
+                    self._set_hovered_link(None)
+                    self._set_canvas_cursor("pointer")
+                    tip = f"{hovered_note.author or _('author_user')}: {hovered_note.content[:60]}" if hovered_note.content else _("sticky_note")
+                    self._set_canvas_tooltip(tip)
+                    return
+
         if getattr(self, 'view_mode', False):
-            if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
-                self._set_hovered_link(None)
-                self._set_canvas_cursor("crosshair")
-                self._set_canvas_tooltip(None)
-                return
-
-            hovered_note = self._find_sticky_note_at_pos(unrot_x, unrot_y) if hasattr(self, '_find_sticky_note_at_pos') else None
-            if hovered_note:
-                self._set_hovered_link(None)
-                self._set_canvas_cursor("pointer")
-                tip = f"{hovered_note.author or _('author_user')}: {hovered_note.content[:60]}" if hovered_note.content else _("sticky_note")
-                self._set_canvas_tooltip(tip)
-                return
-
             link_info = self._get_link_at_pos(target_page, vis_x, vis_y, unrot_coords=(unrot_x, unrot_y)) if is_on_page else None
             if link_info:
                 self._set_hovered_link(link_info)
@@ -18715,6 +18768,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_form_field = obj if isinstance(obj, AcroFormField) else None
         self.selected_measurement = obj if isinstance(obj, MeasurementObject) else None
         self.selected_redaction_mark = obj if isinstance(obj, RedactionMark) else None
+        if hasattr(self, 'selected_sticky_note'):
+            self.selected_sticky_note = obj if isinstance(obj, StickyNoteObject) else None
 
         if self.selected_text:
             self.word_selection_mode = False
@@ -18748,6 +18803,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.selected_form_field = None
         self.selected_measurement = None
         self.selected_redaction_mark = None
+        if hasattr(self, 'selected_sticky_note'):
+            self.selected_sticky_note = None
         self._can_drag_object = None
         if hasattr(self, '_update_ui_state'):
             self._update_ui_state()
@@ -18825,21 +18882,52 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 if self.handle_synctex_backward_search(target_page, unrot_x, unrot_y) is not None:
                     return
 
+        sticky_btn_active = bool(
+            hasattr(self, 'view_sticky_note_btn')
+            and self.view_sticky_note_btn
+            and self.view_sticky_note_btn.get_active()
+        )
+        if (
+            n_press == 1
+            and is_on_page
+            and getattr(self, 'is_saving', False) is not True
+            and (getattr(self, 'view_tool_mode', None) == "add_sticky_note" or sticky_btn_active)
+        ):
+            PdfEditorWindow._maybe_auto_switch_to_select(self, modifiers=self._last_placement_modifiers)
+            self._create_sticky_note_at(page_x_unzoomed, page_y_unzoomed)
+            return
+
+        if (
+            is_on_page
+            and getattr(self, 'is_saving', False) is not True
+            and (self.view_mode or getattr(self, 'tool_mode', None) == "select")
+        ):
+            sel_note = getattr(self, 'selected_sticky_note', None)
+            if sel_note and hasattr(self, '_find_sticky_note_resize_handle_at_pos'):
+                if self._find_sticky_note_resize_handle_at_pos(x, y, sel_note):
+                    return
+            clicked_note = self._find_sticky_note_at_pos(page_x_unzoomed, page_y_unzoomed) if hasattr(self, '_find_sticky_note_at_pos') else None
+            if clicked_note:
+                if not self.view_mode:
+                    self.commit_pending_format_change()
+                    if self.inline_editor_widget is not None:
+                        self._apply_and_hide_editor()
+                    self.selected_text = None
+                    self.selected_image = None
+                    self.selected_shape = None
+                    self.selected_stroke = None
+                    self.selected_form_field = None
+                    self.selected_measurement = None
+                    self.selected_redaction_mark = None
+                self.selected_sticky_note = clicked_note
+                if n_press >= 2:
+                    self._open_sticky_note_popover(clicked_note)
+                self.pdf_view.queue_draw()
+                self._update_ui_state()
+                return
+
         if self.view_mode:
             if n_press == 1:
-                if getattr(self, 'view_tool_mode', None) == "add_sticky_note" or (hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn and self.view_sticky_note_btn.get_active()):
-                    PdfEditorWindow._maybe_auto_switch_to_select(self, modifiers=self._last_placement_modifiers)
-                    self._create_sticky_note_at(page_x_unzoomed, page_y_unzoomed)
-                    return
-
-                clicked_note = self._find_sticky_note_at_pos(page_x_unzoomed, page_y_unzoomed) if hasattr(self, '_find_sticky_note_at_pos') else None
-                if clicked_note:
-                    self.selected_sticky_note = clicked_note
-                    self._open_sticky_note_popover(clicked_note)
-                    self.pdf_view.queue_draw()
-                    self._update_ui_state()
-                    return
-
                 self.selected_sticky_note = None
                 link_info = (
                     self._get_link_at_pos(target_page, page_x_unzoomed, page_y_unzoomed)
@@ -20014,9 +20102,23 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.view_selected_text = ""
                 self.selected_word = None
                 self.word_selection_mode = False
+                self.selected_sticky_note = None
+                if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+                    self.view_tool_mode = None
+                if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn and self.view_sticky_note_btn.get_active():
+                    self.view_sticky_note_btn.set_active(False)
                 self.pdf_view.queue_draw()
                 self._update_ui_state()
                 return True
+            if keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace):
+                focus_w_vm = self.get_focus()
+                if (
+                    getattr(self, 'selected_sticky_note', None) is not None
+                    and not isinstance(focus_w_vm, (Gtk.Editable, Gtk.TextView, Gtk.DropDown))
+                    and getattr(self, 'inline_editor_widget', None) is None
+                ):
+                    self.delete_sticky_note(self.selected_sticky_note)
+                    return True
             if ctrl and keyval in (Gdk.KEY_c, Gdk.KEY_C):
                 copy_text = self.view_selected_text or getattr(self, 'selected_word', '')
                 if copy_text:
@@ -20213,6 +20315,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     return True
 
         if keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace):
+            if getattr(self, 'selected_sticky_note', None) and not is_input_focused:
+                self.delete_sticky_note(self.selected_sticky_note)
+                return True
             if getattr(self, 'selected_form_field', None) and not is_editing_entry:
                 self._delete_selected_form_field()
                 return True
@@ -20422,6 +20527,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         if tool_name == "drag":
             tool_name = "select"
         self.tool_mode = tool_name
+        if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
+            self.view_tool_mode = None
+        if hasattr(self, 'view_sticky_note_btn') and self.view_sticky_note_btn and self.view_sticky_note_btn.get_active():
+            self.view_sticky_note_btn.set_active(False)
         print(_("dbg_tool_changed", self.tool_mode))
         self.temp_calibration_line = None
         self.temp_measurement_line = None
@@ -20860,16 +20969,50 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             elif getattr(self, '_page_objects_pending_extraction', None) == target_page:
                 PdfEditorWindow._ensure_current_page_objects_loaded(self)
 
-        if self.view_mode:
-            unrot_px, unrot_py = self._visual_to_unrotated_page_coords(page_x, page_y)
-            clicked_note = self._find_sticky_note_at_pos(unrot_px, unrot_py) if hasattr(self, '_find_sticky_note_at_pos') else None
-            if clicked_note:
-                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-                self.dragged_sticky_note = clicked_note
-                self.sticky_note_start_coords = (clicked_note.x, clicked_note.y)
-                self.drag_start_pos = (unrot_px, unrot_py)
-                return
+        sticky_interact_allowed = (
+            self.view_mode
+            or (
+                getattr(self, 'tool_mode', None) == "select"
+                and getattr(self, 'view_tool_mode', None) != "add_sticky_note"
+            )
+        )
+        if sticky_interact_allowed and getattr(self, 'is_saving', False) is not True:
+            sel_note = getattr(self, 'selected_sticky_note', None)
+            if sel_note and hasattr(self, '_find_sticky_note_resize_handle_at_pos'):
+                s_handle = self._find_sticky_note_resize_handle_at_pos(start_x, start_y, sel_note)
+                if s_handle:
+                    gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                    self.resizing_sticky_note = sel_note
+                    self.sticky_note_resize_handle = s_handle
+                    self.sticky_note_start_geom = (
+                        float(sel_note.x),
+                        float(sel_note.y),
+                        float(getattr(sel_note, 'width', 24.0) or 24.0),
+                        float(getattr(sel_note, 'height', 24.0) or 24.0),
+                    )
+                    return
 
+            if getattr(self, 'view_tool_mode', None) != "add_sticky_note":
+                clicked_note = self._find_sticky_note_at_pos(page_x, page_y) if hasattr(self, '_find_sticky_note_at_pos') else None
+                if clicked_note:
+                    gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                    if not self.view_mode:
+                        self.selected_text = None
+                        self.selected_image = None
+                        self.selected_shape = None
+                        self.selected_stroke = None
+                        self.selected_form_field = None
+                        self.selected_measurement = None
+                        self.selected_redaction_mark = None
+                    self.selected_sticky_note = clicked_note
+                    self.dragged_sticky_note = clicked_note
+                    self.sticky_note_start_coords = (float(clicked_note.x), float(clicked_note.y))
+                    self._sticky_note_drag_moved = False
+                    self.drag_start_pos = (page_x, page_y)
+                    self.pdf_view.queue_draw()
+                    return
+
+        if self.view_mode:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.view_drag_active = True
             self.view_sel_start = (page_x, page_y)
@@ -21246,15 +21389,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.queue_draw()
             return
 
-        if self.view_mode:
-            if getattr(self, 'dragged_sticky_note', None) and getattr(self, 'sticky_note_start_coords', None):
-                dx, dy = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
-                sx, sy = self.sticky_note_start_coords
-                self.dragged_sticky_note.x = max(0, sx + dx)
-                self.dragged_sticky_note.y = max(0, sy + dy)
-                self.pdf_view.queue_draw()
-                return
+        if getattr(self, 'resizing_sticky_note', None) and getattr(self, 'sticky_note_start_geom', None):
+            dx, dy = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
+            nx, ny, nw, nh = self.calculate_sticky_note_resize_geometry(
+                self.sticky_note_start_geom,
+                self.sticky_note_resize_handle,
+                dx,
+                dy,
+            )
+            note = self.resizing_sticky_note
+            note.x = nx
+            note.y = ny
+            note.width = nw
+            note.height = nh
+            self.pdf_view.queue_draw()
+            return
 
+        if getattr(self, 'dragged_sticky_note', None) and getattr(self, 'sticky_note_start_coords', None):
+            if not getattr(self, '_sticky_note_drag_moved', False) and math.hypot(offset_x, offset_y) < 4.0:
+                return
+            self._sticky_note_drag_moved = True
+            dx, dy = self._visual_to_unrotated_delta(offset_x / self.zoom_level, offset_y / self.zoom_level)
+            sx, sy = self.sticky_note_start_coords
+            self.dragged_sticky_note.x = max(0.0, sx + dx)
+            self.dragged_sticky_note.y = max(0.0, sy + dy)
+            self.pdf_view.queue_draw()
+            return
+
+        if self.view_mode:
             if self.view_sel_start and self.view_drag_active:
                 sx, sy = self.view_sel_start
                 dx = offset_x / self.zoom_level
@@ -21752,20 +21914,52 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.pdf_view.queue_draw()
             return
 
-        if self.view_mode:
-            if getattr(self, 'dragged_sticky_note', None):
-                note = self.dragged_sticky_note
-                start_coords = self.sticky_note_start_coords
-                self.dragged_sticky_note = None
-                self.sticky_note_start_coords = None
-                if start_coords and (note.x != start_coords[0] or note.y != start_coords[1]):
-                    command = MoveStickyNoteCommand(self, note, start_coords, (note.x, note.y))
+        if getattr(self, 'resizing_sticky_note', None):
+            note = self.resizing_sticky_note
+            start_geom = self.sticky_note_start_geom
+            self.resizing_sticky_note = None
+            self.sticky_note_resize_handle = None
+            self.sticky_note_start_geom = None
+            new_geom = (
+                float(note.x),
+                float(note.y),
+                float(getattr(note, 'width', 24.0) or 24.0),
+                float(getattr(note, 'height', 24.0) or 24.0),
+            )
+            if start_geom and new_geom != tuple(start_geom):
+                command = ResizeStickyNoteCommand(self, note, start_geom, new_geom)
+                if self.undo_manager:
                     self.undo_manager.add_command(command)
-                    self.document_modified = True
-                    self._update_ui_state()
-                    self.pdf_view.queue_draw()
-                return
+                note.modified = True
+                self.document_modified = True
+                if hasattr(self, 'annotations_sidebar'):
+                    self.annotations_sidebar.refresh()
+                self._update_ui_state()
+                self.pdf_view.queue_draw()
+            return
 
+        if getattr(self, 'dragged_sticky_note', None):
+            note = self.dragged_sticky_note
+            start_coords = self.sticky_note_start_coords
+            was_moved = bool(getattr(self, '_sticky_note_drag_moved', False))
+            self.dragged_sticky_note = None
+            self.sticky_note_start_coords = None
+            self._sticky_note_drag_moved = False
+            if was_moved and start_coords and (note.x != start_coords[0] or note.y != start_coords[1]):
+                command = MoveStickyNoteCommand(self, note, start_coords, (note.x, note.y))
+                if self.undo_manager:
+                    self.undo_manager.add_command(command)
+                note.modified = True
+                self.document_modified = True
+                if hasattr(self, 'annotations_sidebar'):
+                    self.annotations_sidebar.refresh()
+                self._update_ui_state()
+                self.pdf_view.queue_draw()
+            else:
+                self._open_sticky_note_popover(note)
+            return
+
+        if self.view_mode:
             self.view_drag_active = False
             if self.view_sel_rect:
                 x1, y1, x2, y2 = self.view_sel_rect
@@ -23126,14 +23320,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._remove_highlight_at_region(target_rect, is_visual=is_visual)
 
     def on_view_sticky_note_toggled(self, button):
-        """Toggle sticky note placement mode in View Mode (blocked in Edit Mode)."""
-        if not getattr(self, 'view_mode', False):
+        """Toggle sticky note placement mode in both View Mode and Edit Mode."""
+        if not getattr(self, 'doc', None):
             if button.get_active():
                 button.set_active(False)
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
                 self.view_tool_mode = None
             return
         if button.get_active():
+            if not getattr(self, 'view_mode', False) and hasattr(self, 'deselect_all'):
+                self.deselect_all()
             self.view_tool_mode = "add_sticky_note"
             if hasattr(self, 'pdf_view'):
                 self._set_canvas_cursor("crosshair")
@@ -23141,11 +23337,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
                 self.view_tool_mode = None
             if hasattr(self, 'pdf_view'):
-                self._set_canvas_cursor("text")
+                if getattr(self, 'view_mode', False):
+                    self._set_canvas_cursor("text")
+                elif hasattr(self, '_update_cursor_for_tool'):
+                    self._update_cursor_for_tool()
+                else:
+                    self._set_canvas_cursor("default")
 
     def on_view_sticky_note_clicked(self, button=None):
-        """Toggle sticky note placement mode when clicked (View Mode only)."""
-        if not getattr(self, 'view_mode', False):
+        """Toggle sticky note placement mode when clicked (View Mode and Edit Mode)."""
+        if not getattr(self, 'doc', None):
             if hasattr(self, 'view_sticky_note_btn') and isinstance(self.view_sticky_note_btn, Gtk.ToggleButton):
                 self.view_sticky_note_btn.set_active(False)
             if getattr(self, 'view_tool_mode', None) == "add_sticky_note":
@@ -23155,6 +23356,97 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.view_sticky_note_btn.set_active(not self.view_sticky_note_btn.get_active())
         else:
             self.view_tool_mode = "add_sticky_note" if getattr(self, 'view_tool_mode', None) != "add_sticky_note" else None
+
+    def _find_sticky_note_resize_handle_at_pos(self, drawn_x, drawn_y, note):
+        """Hit-test the 4 aspect-ratio corner resize handles ('nw','ne','sw','se') of a sticky note."""
+        if not note:
+            return None
+        obj_page = getattr(note, 'page_number', self.current_page_index)
+        if obj_page != self.current_page_index:
+            return None
+        rect = None
+        if hasattr(self, 'get_page_canvas_rect'):
+            try:
+                rect = self.get_page_canvas_rect(obj_page)
+            except Exception:
+                rect = None
+        if isinstance(rect, (tuple, list)) and len(rect) == 4:
+            page_offset_x, page_offset_y, _, _ = rect
+        else:
+            alloc_w = self.pdf_view.get_allocated_width() if hasattr(self, 'pdf_view') and hasattr(self.pdf_view, 'get_allocated_width') else getattr(self, 'current_pdf_page_width', 0)
+            alloc_h = self.pdf_view.get_allocated_height() if hasattr(self, 'pdf_view') and hasattr(self.pdf_view, 'get_allocated_height') else getattr(self, 'current_pdf_page_height', 0)
+            page_offset_x = max(0, (alloc_w - getattr(self, 'current_pdf_page_width', 0)) / 2)
+            page_offset_y = max(0, (alloc_h - getattr(self, 'current_pdf_page_height', 0)) / 2)
+
+        zoom = max(float(getattr(self, 'zoom_level', 1.0) or 1.0), 0.001)
+        vis_x = (drawn_x - page_offset_x) / zoom
+        vis_y = (drawn_y - page_offset_y) / zoom
+        unrot_x, unrot_y = vis_x, vis_y
+        try:
+            coords = self._visual_to_unrotated_page_coords(vis_x, vis_y, page_index=obj_page)
+            if isinstance(coords, (tuple, list)) and len(coords) == 2:
+                unrot_x, unrot_y = coords
+        except Exception:
+            pass
+
+        x1, y1, x2, y2 = note.bbox
+        pad = 3.0 / zoom
+        rx = x1 - pad
+        ry = y1 - pad
+        rw = (x2 - x1) + 2.0 * pad
+        rh = (y2 - y1) + 2.0 * pad
+        tol = 6.5 / zoom
+
+        for name, hx, hy in (
+            ("nw", rx, ry),
+            ("ne", rx + rw, ry),
+            ("sw", rx, ry + rh),
+            ("se", rx + rw, ry + rh),
+        ):
+            if abs(unrot_x - hx) <= tol and abs(unrot_y - hy) <= tol:
+                return name
+        return None
+
+    def calculate_sticky_note_resize_geometry(
+        self,
+        start_geom: Tuple[float, float, float, float],
+        handle_name: str,
+        delta_x: float,
+        delta_y: float,
+    ) -> Tuple[float, float, float, float]:
+        """Compute (x, y, width, height) for a corner drag strictly preserving aspect ratio."""
+        sx, sy, orig_w, orig_h = (
+            float(start_geom[0]),
+            float(start_geom[1]),
+            max(1.0, float(start_geom[2])),
+            max(1.0, float(start_geom[3])),
+        )
+        if handle_name not in ("nw", "ne", "sw", "se"):
+            return (sx, sy, orig_w, orig_h)
+
+        min_size = float(getattr(StickyNoteObject, "MIN_SIZE", 14.0))
+        max_size = float(getattr(StickyNoteObject, "MAX_SIZE", 160.0))
+
+        dir_x = 1.0 if "e" in handle_name else -1.0
+        dir_y = 1.0 if "s" in handle_name else -1.0
+        rel_dx = (dir_x * float(delta_x)) / orig_w
+        rel_dy = (dir_y * float(delta_y)) / orig_h
+        rel_delta = rel_dx if abs(rel_dx) >= abs(rel_dy) else rel_dy
+        scale = 1.0 + rel_delta
+
+        min_scale = max(min_size / orig_w, min_size / orig_h)
+        max_scale = min(max_size / orig_w, max_size / orig_h)
+        scale = max(min_scale, min(max_scale, scale))
+
+        new_w = orig_w * scale
+        new_h = orig_h * scale
+
+        anchor_x = sx if "e" in handle_name else (sx + orig_w)
+        anchor_y = sy if "s" in handle_name else (sy + orig_h)
+
+        new_x = anchor_x if "e" in handle_name else (anchor_x - new_w)
+        new_y = anchor_y if "s" in handle_name else (anchor_y - new_h)
+        return (round(max(0.0, new_x), 2), round(max(0.0, new_y), 2), round(new_w, 2), round(new_h, 2))
 
     def _find_sticky_note_at_pos(self, page_x, page_y):
         """Find interactive sticky note at unrotated coordinates."""
@@ -23252,6 +23544,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             sess.sticky_notes[p].remove(note)
         if sess is self._active_session and self.selected_sticky_note == note:
             self.selected_sticky_note = None
+        if getattr(self, 'doc', None) is not None and getattr(note, 'native_annot', None) is not None:
+            pdf_handler.hide_native_text_annotations(self.doc, page_index=p)
         self.document_modified = True
         if hasattr(self, 'annotations_sidebar'):
             self.annotations_sidebar.refresh()
@@ -23281,6 +23575,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         note.x = float(new_x)
         note.y = float(new_y)
         note.modified = True
+        if getattr(self, 'doc', None) is not None and getattr(note, 'native_annot', None) is not None:
+            pdf_handler.hide_native_text_annotations(self.doc, page_index=note.page_number)
+        self.document_modified = True
+        if hasattr(self, 'annotations_sidebar'):
+            self.annotations_sidebar.refresh()
+        self.pdf_view.queue_draw()
+
+    def _set_sticky_note_geometry(self, note, new_x, new_y, new_w, new_h, session=None):
+        """Update sticky note position and size atomically."""
+        if not note:
+            return
+        min_s = float(getattr(StickyNoteObject, "MIN_SIZE", 14.0))
+        max_s = float(getattr(StickyNoteObject, "MAX_SIZE", 160.0))
+        note.x = max(0.0, float(new_x))
+        note.y = max(0.0, float(new_y))
+        note.width = max(min_s, min(max_s, float(new_w)))
+        note.height = max(min_s, min(max_s, float(new_h)))
+        note.modified = True
+        if getattr(self, 'doc', None) is not None and getattr(note, 'native_annot', None) is not None:
+            pdf_handler.hide_native_text_annotations(self.doc, page_index=note.page_number)
         self.document_modified = True
         if hasattr(self, 'annotations_sidebar'):
             self.annotations_sidebar.refresh()
@@ -24220,41 +24534,48 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         modifiers = Gtk.EventController.get_current_event_state(gesture)
         ctrl_pressed = bool(modifiers & Gdk.ModifierType.CONTROL_MASK)
 
-        if self.view_mode:
-            unrot_px, unrot_py = self._visual_to_unrotated_page_coords(page_x, page_y)
-            clicked_note = self._find_sticky_note_at_pos(unrot_px, unrot_py) if hasattr(self, '_find_sticky_note_at_pos') else None
-            if clicked_note:
-                self.selected_sticky_note = clicked_note
-                self.pdf_view.queue_draw()
-                popover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                popover_box.set_margin_start(6); popover_box.set_margin_end(6)
-                popover_box.set_margin_top(6); popover_box.set_margin_bottom(6)
-                
-                btn_edit = Gtk.Button(label=_("edit_sticky_note"))
-                btn_edit.connect("clicked", lambda b: (self.context_popover.popdown() if hasattr(self, 'context_popover') else None, self._open_sticky_note_popover(clicked_note)))
-                popover_box.append(btn_edit)
-                
-                btn_del = Gtk.Button(label=_("delete_sticky_note"))
-                btn_del.add_css_class("destructive-action")
-                btn_del.connect("clicked", lambda b: (self.context_popover.popdown() if hasattr(self, 'context_popover') else None, self._delete_sticky_note(clicked_note)))
-                popover_box.append(btn_del)
-                
-                if hasattr(self, 'context_popover') and self.context_popover:
-                    try:
-                        self.context_popover.popdown()
-                        self.context_popover.unparent()
-                    except Exception:
-                        pass
-                self.context_popover = Gtk.Popover(autohide=True, has_arrow=True)
-                self.context_popover.set_child(popover_box)
-                self.context_popover.set_parent(self.pdf_view)
-                note_rect = self.get_object_canvas_rect(clicked_note, page_index=getattr(clicked_note, 'page_number', target_page))
-                rect, pos = self.calculate_smart_popover_placement(note_rect, click_pos=(x, y))
-                self.context_popover.set_pointing_to(rect)
-                self.context_popover.set_position(pos)
-                self.context_popover.popup()
-                return
+        clicked_note = self._find_sticky_note_at_pos(page_x, page_y) if hasattr(self, '_find_sticky_note_at_pos') else None
+        if clicked_note:
+            if not self.view_mode:
+                self.selected_text = None
+                self.selected_image = None
+                self.selected_shape = None
+                self.selected_stroke = None
+                self.selected_form_field = None
+                self.selected_measurement = None
+                self.selected_redaction_mark = None
+            self.selected_sticky_note = clicked_note
+            self.pdf_view.queue_draw()
+            popover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            popover_box.set_margin_start(6); popover_box.set_margin_end(6)
+            popover_box.set_margin_top(6); popover_box.set_margin_bottom(6)
 
+            btn_edit = Gtk.Button(label=_("edit_sticky_note"))
+            btn_edit.connect("clicked", lambda b: (self.context_popover.popdown() if hasattr(self, 'context_popover') else None, self._open_sticky_note_popover(clicked_note)))
+            popover_box.append(btn_edit)
+
+            btn_del = Gtk.Button(label=_("delete_sticky_note"))
+            btn_del.add_css_class("destructive-action")
+            btn_del.connect("clicked", lambda b: (self.context_popover.popdown() if hasattr(self, 'context_popover') else None, self._delete_sticky_note(clicked_note)))
+            popover_box.append(btn_del)
+
+            if hasattr(self, 'context_popover') and self.context_popover:
+                try:
+                    self.context_popover.popdown()
+                    self.context_popover.unparent()
+                except Exception:
+                    pass
+            self.context_popover = Gtk.Popover(autohide=True, has_arrow=True)
+            self.context_popover.set_child(popover_box)
+            self.context_popover.set_parent(self.pdf_view)
+            note_rect = self.get_object_canvas_rect(clicked_note, page_index=getattr(clicked_note, 'page_number', target_page))
+            rect, pos = self.calculate_smart_popover_placement(note_rect, click_pos=(x, y))
+            self.context_popover.set_pointing_to(rect)
+            self.context_popover.set_position(pos)
+            self.context_popover.popup()
+            return
+
+        if self.view_mode:
             if not self.view_sel_rect or not (self.view_sel_rect[0] <= page_x <= self.view_sel_rect[2] and self.view_sel_rect[1] <= page_y <= self.view_sel_rect[3]):
                 clicked_word = pdf_handler.get_word_at_pos(self.doc, self.current_page_index, (page_x, page_y))
                 if clicked_word:
@@ -24722,6 +25043,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 btn_paste_patch = Gtk.Button(label=_("btn_paste_patch"))
                 btn_paste_patch.connect("clicked", lambda b: self._handle_context_action("paste_clone_patch", (page_x, page_y), x, y))
                 popover_box_empty.append(btn_paste_patch)
+
+            btn_add_note_edit = Gtk.Button(label=_("menu_add_sticky_note"))
+            btn_add_note_edit.connect("clicked", lambda b: (self.context_popover.popdown() if hasattr(self, 'context_popover') else None, self._create_sticky_note_at(page_x, page_y)))
+            popover_box_empty.append(btn_add_note_edit)
 
             if is_on_page and hasattr(self, '_append_synctex_context_item'):
                 self._append_synctex_context_item(popover_box_empty, target_page, page_x, page_y)
@@ -25811,11 +26136,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         )
         self._last_placement_modifiers = 0
         if should_switch:
-            if getattr(self, "view_mode", False) is True:
-                if hasattr(self, "view_sticky_note_btn") and self.view_sticky_note_btn:
-                    self.view_sticky_note_btn.set_active(False)
+            if hasattr(self, "view_sticky_note_btn") and self.view_sticky_note_btn and self.view_sticky_note_btn.get_active():
+                self.view_sticky_note_btn.set_active(False)
+            if getattr(self, "view_tool_mode", None) == "add_sticky_note":
                 self.view_tool_mode = None
-            else:
+            if getattr(self, "view_mode", False) is not True:
                 self.tool_mode = "select"
         return should_switch
 

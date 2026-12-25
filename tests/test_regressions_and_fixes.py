@@ -2789,6 +2789,10 @@ class TestPreferencesWindowGeneralAndWorkflow:
             assert set(prefs.default_color_buttons.keys()) == set(DEFAULT_TOOL_COLORS.keys())
             assert set(prefs.default_color_rows.keys()) == set(DEFAULT_TOOL_COLORS.keys())
 
+            # Every swatch must be fully opaque (regression guard for #000000 initializing transparent)
+            for key, btn in prefs.default_color_buttons.items():
+                assert btn.get_rgba().alpha == 1.0, f"{key} color swatch initialized with alpha={btn.get_rgba().alpha}"
+
             for key, hx in custom_hex.items():
                 btn = prefs.default_color_buttons[key]
                 r, g, b = hex_to_rgb_tuple(hx)

@@ -179,6 +179,7 @@ class OCRDialog(Adw.Window):
         self.scope_row = Adw.ComboRow(
             title=_("ocr_pages_label"),
             model=self.scope_model,
+            use_subtitle=True,
         )
         self.scope_row.connect("notify::selected", self._on_scope_selection_changed)
         settings_group.add(self.scope_row)
@@ -208,6 +209,7 @@ class OCRDialog(Adw.Window):
         self.dpi_row = Adw.ComboRow(
             title=_("ocr_dpi_label"),
             model=self.dpi_model,
+            use_subtitle=True,
         )
         self.dpi_row.set_selected(0)  # 200 DPI balanced default
         settings_group.add(self.dpi_row)
@@ -255,6 +257,7 @@ class OCRDialog(Adw.Window):
         self.output_mode_row = Adw.ComboRow(
             title=_safe_markup(_("ocr_output_mode_label")),
             model=self.output_mode_model,
+            use_subtitle=True,
         )
         init_out_idx = 1 if self._initial_output_mode == "export_pdf" else 0
         self.output_mode_row.set_selected(init_out_idx)

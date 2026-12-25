@@ -58,20 +58,22 @@ def _set_color_button_from_hex(
     hex_color: Any,
     fallback: str = "#000000",
 ) -> None:
-    """Update a Gtk.ColorButton RGBA from a hex string/RGB tuple only when RGB changed."""
+    """Update a Gtk.ColorButton RGBA from a hex string/RGB tuple only when RGBA changed."""
     r, g, b = hex_to_rgb_tuple(hex_color, fallback=fallback)
     cur = button.get_rgba()
-    cur_rgb = (
+    cur_rgba = (
         int(round(cur.red * 255.0)),
         int(round(cur.green * 255.0)),
         int(round(cur.blue * 255.0)),
+        int(round(cur.alpha * 255.0)),
     )
-    new_rgb = (
+    new_rgba = (
         int(round(r * 255.0)),
         int(round(g * 255.0)),
         int(round(b * 255.0)),
+        255,
     )
-    if cur_rgb != new_rgb:
+    if cur_rgba != new_rgba:
         rgba = Gdk.RGBA()
         rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
         button.set_rgba(rgba)

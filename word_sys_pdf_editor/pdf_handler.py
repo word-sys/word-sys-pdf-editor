@@ -5594,6 +5594,115 @@ def _strokes_from_drawing(drawing, page_index: int) -> List[EditableStroke]:
     return out
 
 
+def _get_sticky_note_annot_rects(page) -> List[fitz.Rect]:
+    """Return bounding rectangles of native text/sticky-note annotations on `page`."""
+    if page is None:
+        return []
+    rects: List[fitz.Rect] = []
+    try:
+        annots = page.annots()
+        if annots:
+            for a in annots:
+                if a.type[0] in (0, 1) and a.rect and not a.rect.is_empty:
+                    rects.append(a.rect)
+    except Exception:
+        pass
+    return rects
+
+
+def _is_sticky_note_drawing(drawing: dict, sticky_rects: List[fitz.Rect], tol: float = 2.0) -> bool:
+    """Return True when a drawing dict lies inside a native sticky note annotation rect."""
+    if not sticky_rects:
+        return False
+    dr = drawing.get("rect")
+    if dr is None:
+        return False
+    try:
+        if getattr(dr, "is_empty", False):
+            return False
+        dx0, dy0, dx1, dy1 = float(dr.x0), float(dr.y0), float(dr.x1), float(dr.y1)
+        for r in sticky_rects:
+            if dx0 >= r.x0 - tol and dy0 >= r.y0 - tol and dx1 <= r.x1 + tol and dy1 <= r.y1 + tol:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _extract_sticky_note_size(doc, annot) -> Tuple[float, float]:
+    """Read custom sticky note size from `WordSysSize` xref key, falling back to `annot.rect`."""
+    min_s = float(getattr(StickyNoteObject, "MIN_SIZE", 14.0))
+    max_s = float(getattr(StickyNoteObject, "MAX_SIZE", 160.0))
+    try:
+        if doc is not None and getattr(annot, "xref", 0):
+            kind, val = doc.xref_get_key(annot.xref, "WordSysSize")
+            if kind == "array" and isinstance(val, str):
+                parts = val.strip().strip("[]").split()
+                if len(parts) >= 2:
+                    w = float(parts[0])
+                    h = float(parts[1])
+                    if w > 0.0 and h > 0.0:
+                        return (max(min_s, min(max_s, w)), max(min_s, min(max_s, h)))
+    except Exception:
+        pass
+    try:
+        rw = float(annot.rect.width) if annot.rect.width > 0 else 24.0
+        rh = float(annot.rect.height) if annot.rect.height > 0 else 24.0
+        return (max(min_s, min(max_s, rw)), max(min_s, min(max_s, rh)))
+    except Exception:
+        return (24.0, 24.0)
+
+
+def _write_sticky_note_size(doc, annot, note: StickyNoteObject) -> None:
+    """Persist custom sticky note size onto `annot` rect and `WordSysSize` xref entry."""
+    min_s = float(getattr(StickyNoteObject, "MIN_SIZE", 14.0))
+    max_s = float(getattr(StickyNoteObject, "MAX_SIZE", 160.0))
+    try:
+        w = max(min_s, min(max_s, float(getattr(note, "width", 24.0) or 24.0)))
+        h = max(min_s, min(max_s, float(getattr(note, "height", 24.0) or 24.0)))
+        annot.set_rect(fitz.Rect(note.x, note.y, note.x + w, note.y + h))
+        if doc is not None and getattr(annot, "xref", 0):
+            doc.xref_set_key(annot.xref, "WordSysSize", f"[{w:.2f} {h:.2f}]")
+    except Exception:
+        pass
+
+
+def hide_native_text_annotations(doc, page_index: Optional[int] = None) -> int:
+    """Mark native PDF text/note annotations hidden so Cairo renders them without ghosting."""
+    if not doc or getattr(doc, "is_closed", False):
+        return 0
+    hidden_flag = int(getattr(fitz, "PDF_ANNOT_IS_HIDDEN", 2))
+    hidden_count = 0
+    if page_index is not None:
+        pages = [page_index] if 0 <= page_index < doc.page_count else []
+    else:
+        pages = range(doc.page_count)
+    for p in pages:
+        try:
+            try:
+                type_str, val_str = doc.xref_get_key(doc.page_xref(p), "Annots")
+                if type_str == "null" or val_str == "null":
+                    continue
+            except Exception:
+                pass
+            page = doc.load_page(p)
+            annots = page.annots()
+            changed = False
+            if annots:
+                for a in annots:
+                    if a.type[0] in (0, 1):
+                        flags = int(getattr(a, "flags", 0) or 0)
+                        if not (flags & hidden_flag):
+                            a.set_flags(flags | hidden_flag)
+                            changed = True
+                            hidden_count += 1
+            if changed:
+                invalidate_page_cache(doc, p)
+        except Exception as e:
+            print(f"Warning: could not hide native text annotations on page {p}: {e}")
+    return hidden_count
+
+
 def extract_editable_shapes(
     doc,
     page_index,
@@ -5609,15 +5718,13 @@ def extract_editable_shapes(
     if not doc or not (0 <= page_index < doc.page_count):
         return [], "Invalid document or page index for shape extraction."
     try:
-        page = None
+        page = doc.load_page(page_index)
+        sticky_rects = _get_sticky_note_annot_rects(page)
         if drawings is None:
-            page = doc.load_page(page_index)
             drawings = page.get_drawings()
         if not drawings:
             return [], None
         if baselines is None or strikelines is None:
-            if page is None:
-                page = doc.load_page(page_index)
             b_m, by_m, s_m, sy_m, tol_m = _get_page_text_lines_metrics(page)
             if baselines is None:
                 baselines, baseline_ys = b_m, by_m
@@ -5625,6 +5732,8 @@ def extract_editable_shapes(
                 strikelines, strike_ys, max_strike_tol = s_m, sy_m, tol_m
         for drawing in drawings:
             try:
+                if _is_sticky_note_drawing(drawing, sticky_rects):
+                    continue
                 if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
                     drawing, strikelines, strike_ys, max_strike_tol
                 ):
@@ -5658,15 +5767,13 @@ def extract_editable_strokes(
     if not doc or not (0 <= page_index < doc.page_count):
         return [], "Invalid document or page index for stroke extraction."
     try:
-        page = None
+        page = doc.load_page(page_index)
+        sticky_rects = _get_sticky_note_annot_rects(page)
         if drawings is None:
-            page = doc.load_page(page_index)
             drawings = page.get_drawings()
         if not drawings:
             return [], None
         if baselines is None or strikelines is None:
-            if page is None:
-                page = doc.load_page(page_index)
             b_m, by_m, s_m, sy_m, tol_m = _get_page_text_lines_metrics(page)
             if baselines is None:
                 baselines, baseline_ys = b_m, by_m
@@ -5674,6 +5781,8 @@ def extract_editable_strokes(
                 strikelines, strike_ys, max_strike_tol = s_m, sy_m, tol_m
         for drawing in drawings:
             try:
+                if _is_sticky_note_drawing(drawing, sticky_rects):
+                    continue
                 if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
                     drawing, strikelines, strike_ys, max_strike_tol
                 ):
@@ -5696,6 +5805,7 @@ def extract_editable_shapes_and_strokes(doc, page_index):
         return [], [], "Invalid document or page index for drawing extraction.", "Invalid document or page index for drawing extraction."
     try:
         page = doc.load_page(page_index)
+        sticky_rects = _get_sticky_note_annot_rects(page)
         drawings = page.get_drawings()
         if not drawings:
             return [], [], None, None
@@ -5709,6 +5819,8 @@ def extract_editable_shapes_and_strokes(doc, page_index):
     strokes: List[EditableStroke] = []
     for drawing in drawings:
         try:
+            if _is_sticky_note_drawing(drawing, sticky_rects):
+                continue
             if _is_underline_drawing(drawing, baselines, baseline_ys) or _is_strikethrough_drawing(
                 drawing, strikelines, strike_ys, max_strike_tol
             ):
@@ -11256,6 +11368,7 @@ def extract_sticky_notes(doc) -> Dict[int, List[StickyNoteObject]]:
                         info = a.info or {}
                         colors = a.colors or {}
                         stroke = colors.get("stroke") or (1.0, 0.86, 0.24)
+                        nw, nh = _extract_sticky_note_size(doc, a)
                         note = StickyNoteObject(
                             page_number=p,
                             x=a.rect.x0,
@@ -11266,8 +11379,8 @@ def extract_sticky_notes(doc) -> Dict[int, List[StickyNoteObject]]:
                             icon_type=info.get("name", "Comment"),
                             created_at=info.get("creationDate") or None,
                             modified_at=info.get("modDate") or None,
-                            width=a.rect.width if a.rect.width > 0 else 24.0,
-                            height=a.rect.height if a.rect.height > 0 else 24.0,
+                            width=nw,
+                            height=nh,
                             is_new=False,
                             native_annot=a,
                         )
@@ -11302,6 +11415,7 @@ def sync_sticky_notes(doc, sticky_notes_by_page: dict) -> bool:
                 )
                 annot.set_colors(stroke=note.color)
                 annot.update()
+                _write_sticky_note_size(doc, annot, note)
                 note.native_annot = annot
                 note.is_new = False
                 note.modified = False
@@ -11323,6 +11437,7 @@ def add_sticky_note_to_pdf(page, note: StickyNoteObject):
     )
     annot.set_colors(stroke=note.color)
     annot.update()
+    _write_sticky_note_size(getattr(page, "parent", None), annot, note)
     note.native_annot = annot
     note.is_new = False
     note.modified = False
@@ -11339,6 +11454,7 @@ def get_sticky_notes_from_pdf(page, page_number: int = 0) -> List[StickyNoteObje
                 info = a.info or {}
                 colors = a.colors or {}
                 stroke = colors.get("stroke") or (1.0, 0.86, 0.24)
+                nw, nh = _extract_sticky_note_size(getattr(page, "parent", None), a)
                 note = StickyNoteObject(
                     page_number=page_number,
                     x=a.rect.x0,
@@ -11349,8 +11465,8 @@ def get_sticky_notes_from_pdf(page, page_number: int = 0) -> List[StickyNoteObje
                     icon_type=info.get("name", "Comment"),
                     created_at=info.get("creationDate") or None,
                     modified_at=info.get("modDate") or None,
-                    width=a.rect.width if a.rect.width > 0 else 24.0,
-                    height=a.rect.height if a.rect.height > 0 else 24.0,
+                    width=nw,
+                    height=nh,
                     is_new=False,
                     native_annot=a,
                 )

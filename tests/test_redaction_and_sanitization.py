@@ -165,6 +165,7 @@ def test_edit_mode_context_menu_has_mark_for_redaction():
     window.temp_polygon_vertices = []
     window.canvas_to_page_coords = MagicMock(return_value=(0, 50.0, 100.0))
     window.is_canvas_point_on_page = MagicMock(return_value=True)
+    window._find_sticky_note_at_pos = MagicMock(return_value=None)
     window._find_measurement_at_pos = MagicMock(return_value=None)
     window._update_ui_state = MagicMock()
     window.pdf_view = Gtk.Box()
@@ -313,6 +314,7 @@ def test_word_selection_mode_context_menu_options():
     window.temp_polygon_vertices = []
     window.canvas_to_page_coords = MagicMock(return_value=(0, 50.0, 100.0))
     window.is_canvas_point_on_page = MagicMock(return_value=True)
+    window._find_sticky_note_at_pos = MagicMock(return_value=None)
     window._find_measurement_at_pos = MagicMock(return_value=None)
     window._update_ui_state = MagicMock()
     window.pdf_view = Gtk.Box()

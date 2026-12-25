@@ -2210,6 +2210,9 @@ def test_ocr_dialog_export_searchable_pdf_mode_custom_range_and_sync_export(tmp_
         )
         try:
             assert dlg.get_output_mode() == "export_pdf"
+            assert dlg.output_mode_row.get_use_subtitle() is True
+            assert dlg.scope_row.get_use_subtitle() is True
+            assert dlg.dpi_row.get_use_subtitle() is True
             assert dlg.sidecar_txt_row.get_visible() is True
             assert dlg.start_btn.get_label() == _("ocr_btn_export_pdf")
 

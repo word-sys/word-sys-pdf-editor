@@ -2003,6 +2003,31 @@ class MoveStickyNoteCommand(Command):
             self.window._set_sticky_note_pos(self.note, self.old_pos[0], self.old_pos[1])
 
 
+class ResizeStickyNoteCommand(Command):
+    """Command to resize (and reposition if anchored from top/left) a sticky note proportionally."""
+    def __init__(self, window, note, old_geom: tuple, new_geom: tuple):
+        super().__init__(window)
+        self.note = note
+        self.old_geom = tuple(old_geom)
+        self.new_geom = tuple(new_geom)
+
+    def execute(self):
+        sess = self._get_target_session()
+        ox, oy, ow, oh = self.new_geom
+        try:
+            self.window._set_sticky_note_geometry(self.note, ox, oy, ow, oh, session=sess)
+        except TypeError:
+            self.window._set_sticky_note_geometry(self.note, ox, oy, ow, oh)
+
+    def undo(self):
+        sess = self._get_target_session()
+        ox, oy, ow, oh = self.old_geom
+        try:
+            self.window._set_sticky_note_geometry(self.note, ox, oy, ow, oh, session=sess)
+        except TypeError:
+            self.window._set_sticky_note_geometry(self.note, ox, oy, ow, oh)
+
+
 class AddRedactionCommand(Command):
     """Command to add a visual staged redaction mark."""
     def __init__(self, window, mark):

@@ -705,6 +705,21 @@ class DummyWindow:
         note.y = float(new_y)
         self.document_modified = True
 
+    def _set_sticky_note_geometry(self, note, new_x, new_y, new_w, new_h):
+        note.x = float(new_x)
+        note.y = float(new_y)
+        note.width = float(new_w)
+        note.height = float(new_h)
+        self.document_modified = True
+
+    def delete_sticky_note(self, note):
+        if not note:
+            return
+        cmd = DeleteStickyNoteCommand(self, note)
+        cmd.execute()
+        if self.undo_manager:
+            self.undo_manager.record(cmd)
+
 
 class TestStickyNoteObject(unittest.TestCase):
     """Test StickyNoteObject model attributes and behavior."""
@@ -915,14 +930,14 @@ class TestSidebarStickyNoteIntegration(unittest.TestCase):
         self.sidebar.custom_filter.changed(Gtk.FilterChange.DIFFERENT)
         self.assertEqual(self.sidebar.filter_model.get_n_items(), 0)
 
-    def test_sticky_note_button_blocked_in_edit_mode_and_enabled_in_view_mode(self):
-        """Toolbar Sticky Note toggle button is disabled and deactivated in Edit Mode, enabled in View Mode."""
+    def test_sticky_note_button_enabled_in_both_view_and_edit_mode(self):
+        """Toolbar Sticky Note toggle button is enabled in both View Mode and Edit Mode when a document is open."""
         from unittest.mock import patch
         from gi.repository import Adw
         from word_sys_pdf_editor.models import DocumentSession
         from word_sys_pdf_editor.window import PdfEditorWindow
 
-        app = Adw.Application(application_id="org.word_sys.test_sticky_note_edit_block")
+        app = Adw.Application(application_id="org.word_sys.test_sticky_note_both_modes")
         with patch("word_sys_pdf_editor.i18n._save_settings"):
             win = PdfEditorWindow(application=app)
             win.font_scan_in_progress = False
@@ -930,9 +945,14 @@ class TestSidebarStickyNoteIntegration(unittest.TestCase):
         doc.new_page(width=400, height=500)
         sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
         try:
+            # With no document loaded, Sticky Note button is disabled
+            win.doc = None
+            win._update_ui_state()
+            self.assertFalse(win.view_sticky_note_btn.get_sensitive())
+
             win.set_active_session(sess)
 
-            # In View Mode with an open doc, Sticky Note button is sensitive and can be toggled on
+            # View Mode: sensitive and toggleable
             win.view_mode = True
             win._update_ui_state()
             self.assertTrue(win.view_sticky_note_btn.get_sensitive())
@@ -940,21 +960,272 @@ class TestSidebarStickyNoteIntegration(unittest.TestCase):
             self.assertTrue(win.view_sticky_note_btn.get_active())
             self.assertEqual(win.view_tool_mode, "add_sticky_note")
 
-            # Switching to Edit Mode blocks/disables Sticky Note button and resets any active toggle
+            # Switching to Edit Mode keeps Sticky Note button enabled and usable
             win.view_mode = False
             win._update_ui_state()
-            self.assertFalse(win.view_sticky_note_btn.get_sensitive())
-            self.assertFalse(win.view_sticky_note_btn.get_active())
-            self.assertIsNone(win.view_tool_mode)
+            self.assertTrue(win.view_sticky_note_btn.get_sensitive())
+            self.assertTrue(win.view_sticky_note_btn.get_active())
+            self.assertEqual(win.view_tool_mode, "add_sticky_note")
 
-            # Attempting programmatic click/toggle in Edit Mode stays blocked
+            # Toggle off and back on via click helper in Edit Mode
             win.on_view_sticky_note_clicked()
             self.assertFalse(win.view_sticky_note_btn.get_active())
             self.assertIsNone(win.view_tool_mode)
+            win.on_view_sticky_note_clicked()
+            self.assertTrue(win.view_sticky_note_btn.get_active())
+            self.assertEqual(win.view_tool_mode, "add_sticky_note")
         finally:
             win.doc = None
             sess.close()
             win.destroy()
+
+    def test_sticky_note_popover_trash_deletes_without_spurious_edit_command(self):
+        """Clicking Trash in StickyNotePopover removes the note and records only DeleteStickyNoteCommand."""
+        from gi.repository import GLib
+        from word_sys_pdf_editor.undo_manager import DeleteStickyNoteCommand, EditStickyNoteCommand
+        from word_sys_pdf_editor.window import StickyNotePopover
+
+        win = DummyWindow()
+        note = StickyNoteObject(x=40.0, y=50.0, page_number=0, content="Original", author="Tester")
+        win._active_session.sticky_notes = {0: [note]}
+
+        popover = StickyNotePopover(editor_window=win, note=note)
+        # Edit buffer before hitting Trash — closing during delete must NOT push EditStickyNoteCommand
+        popover.buffer.set_text("Modified before delete")
+        popover.delete_button.emit("clicked")
+        popover._on_popover_closed(popover)
+
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+
+        self.assertNotIn(note, win._active_session.sticky_notes.get(0, []))
+        self.assertIsNone(win.selected_sticky_note)
+        self.assertEqual(len(win.undo_manager.undo_stack), 1)
+        self.assertIsInstance(win.undo_manager.undo_stack[0], DeleteStickyNoteCommand)
+        self.assertFalse(any(isinstance(c, EditStickyNoteCommand) for c in win.undo_manager.undo_stack))
+        self.assertIsNone(popover.get_parent())
+
+        # Undo restores note; Redo removes it again
+        win.undo_manager.undo()
+        self.assertIn(note, win._active_session.sticky_notes.get(0, []))
+        win.undo_manager.redo()
+        self.assertNotIn(note, win._active_session.sticky_notes.get(0, []))
+
+    def test_sticky_note_excluded_from_edit_mode_shape_and_stroke_extraction(self):
+        """Native PDF sticky note icons must never be extracted as editable shapes or strokes."""
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=500)
+        page.draw_rect(fitz.Rect(200, 200, 280, 250), color=(1, 0, 0), width=2)
+        note = StickyNoteObject(x=80.0, y=90.0, page_number=0, content="Exclude me", author="Alice")
+        pdf_handler.add_sticky_note_to_pdf(page, note)
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        reloaded = fitz.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            shapes_both, strokes_both, err_s, err_k = pdf_handler.extract_editable_shapes_and_strokes(reloaded, 0)
+            self.assertIsNone(err_s)
+            self.assertIsNone(err_k)
+            self.assertEqual(len(shapes_both), 1)
+            self.assertEqual(len(strokes_both), 0)
+            self.assertGreaterEqual(shapes_both[0].bbox[0], 195.0)
+
+            shapes_only, err1 = pdf_handler.extract_editable_shapes(reloaded, 0)
+            self.assertIsNone(err1)
+            self.assertEqual(len(shapes_only), 1)
+            self.assertGreaterEqual(shapes_only[0].bbox[0], 195.0)
+
+            strokes_only, err2 = pdf_handler.extract_editable_strokes(reloaded, 0)
+            self.assertIsNone(err2)
+            self.assertEqual(len(strokes_only), 0)
+        finally:
+            reloaded.close()
+
+    def test_sticky_note_drag_move_and_aspect_ratio_resize_in_both_modes(self):
+        """Sticky notes support create, drag-to-move, strict aspect-ratio corner resize, and Delete in both modes."""
+        from unittest.mock import MagicMock, patch
+        from gi.repository import Adw
+        from word_sys_pdf_editor.undo_manager import ResizeStickyNoteCommand
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        app = Adw.Application(application_id="org.word_sys.test_sticky_note_move_resize")
+        with patch("word_sys_pdf_editor.i18n._save_settings"):
+            win = PdfEditorWindow(application=app)
+            win.font_scan_in_progress = False
+        doc = fitz.open()
+        doc.new_page(width=500, height=600)
+        sess = DocumentSession(doc=doc, pdf_path=None, undo_manager=UndoManager(win))
+        try:
+            win.set_active_session(sess)
+            win.set_continuous_scroll_mode(False)
+            win.current_page_index = 0
+            win.current_pdf_page_width = 500
+            win.current_pdf_page_height = 600
+            win.zoom_level = 1.0
+            win.get_page_canvas_rect = MagicMock(return_value=(0.0, 0.0, 500.0, 600.0))
+            win.is_canvas_point_on_page = MagicMock(return_value=True)
+            win.canvas_to_page_coords = lambda cx, cy: (0, cx, cy)
+            win._visual_to_unrotated_page_coords = lambda vx, vy, page_index=None: (vx, vy)
+            win._visual_to_unrotated_delta = lambda dx, dy: (dx, dy)
+
+            gesture = MagicMock()
+
+            for mode_is_view in (True, False):
+                win.view_mode = mode_is_view
+                win.tool_mode = "select"
+                sess.sticky_notes.clear()
+                win.selected_sticky_note = None
+                win.undo_manager.undo_stack.clear()
+                win.undo_manager.redo_stack.clear()
+
+                # Place sticky note in current mode
+                win.view_sticky_note_btn.set_active(True)
+                with patch.object(win, "_open_sticky_note_popover") as mock_open:
+                    win.on_pdf_view_pressed(gesture, 1, 100.0, 100.0)
+                    mock_open.assert_called_once()
+                notes = sess.sticky_notes.get(0, [])
+                self.assertEqual(len(notes), 1)
+                note = notes[0]
+                note.content = "Keep me intact"
+                note.author = "Reviewer"
+                note.color = (0.25, 0.60, 1.0)
+                note.icon_type = "Key"
+                orig_props = (note.content, note.author, note.color, note.icon_type)
+
+                # Drag to move >= 4px (popover must NOT open on drag)
+                with patch.object(win, "_open_sticky_note_popover") as mock_open:
+                    win.on_drag_begin(gesture, 112.0, 112.0)
+                    win.on_drag_update(gesture, 50.0, 40.0)
+                    win.on_drag_end(gesture, 50.0, 40.0)
+                    mock_open.assert_not_called()
+                self.assertAlmostEqual(note.x, 150.0, delta=0.1)
+                self.assertAlmostEqual(note.y, 140.0, delta=0.1)
+                self.assertEqual((note.content, note.author, note.color, note.icon_type), orig_props)
+                self.assertIsInstance(win.undo_manager.undo_stack[-1], MoveStickyNoteCommand)
+
+                # Undo/Redo move
+                win.undo_manager.undo()
+                self.assertAlmostEqual(note.x, 100.0, delta=0.1)
+                self.assertAlmostEqual(note.y, 100.0, delta=0.1)
+                win.undo_manager.redo()
+                self.assertAlmostEqual(note.x, 150.0, delta=0.1)
+                self.assertAlmostEqual(note.y, 140.0, delta=0.1)
+
+                # Drag SE corner handle with unequal dx/dy -> strict 1:1 aspect ratio preserved
+                win.selected_sticky_note = note
+                se_x = note.x + note.width + 3.0
+                se_y = note.y + note.height + 3.0
+                win.on_drag_begin(gesture, se_x, se_y)
+                self.assertEqual(win.sticky_note_resize_handle, "se")
+                win.on_drag_update(gesture, 30.0, 10.0)
+                win.on_drag_end(gesture, 30.0, 10.0)
+                self.assertAlmostEqual(note.width, 54.0, delta=0.2)
+                self.assertAlmostEqual(note.height, 54.0, delta=0.2)
+                self.assertAlmostEqual(note.x, 150.0, delta=0.1)
+                self.assertAlmostEqual(note.y, 140.0, delta=0.1)
+                self.assertEqual((note.content, note.author, note.color, note.icon_type), orig_props)
+                self.assertIsInstance(win.undo_manager.undo_stack[-1], ResizeStickyNoteCommand)
+
+                # Undo/Redo resize
+                win.undo_manager.undo()
+                self.assertAlmostEqual(note.width, 24.0, delta=0.1)
+                self.assertAlmostEqual(note.height, 24.0, delta=0.1)
+                win.undo_manager.redo()
+                self.assertAlmostEqual(note.width, 54.0, delta=0.2)
+                self.assertAlmostEqual(note.height, 54.0, delta=0.2)
+
+                # NW, NE, SW corner geometry anchors opposite corner and preserves aspect
+                nw_geom = win.calculate_sticky_note_resize_geometry((100.0, 100.0, 40.0, 20.0), "nw", -20.0, -5.0)
+                self.assertAlmostEqual(nw_geom[2] / nw_geom[3], 2.0, delta=0.01)
+                self.assertAlmostEqual(nw_geom[0] + nw_geom[2], 140.0, delta=0.1)
+                self.assertAlmostEqual(nw_geom[1] + nw_geom[3], 120.0, delta=0.1)
+
+                ne_geom = win.calculate_sticky_note_resize_geometry((100.0, 100.0, 40.0, 20.0), "ne", 20.0, -2.0)
+                self.assertAlmostEqual(ne_geom[2] / ne_geom[3], 2.0, delta=0.01)
+                self.assertAlmostEqual(ne_geom[0], 100.0, delta=0.1)
+                self.assertAlmostEqual(ne_geom[1] + ne_geom[3], 120.0, delta=0.1)
+
+                sw_geom = win.calculate_sticky_note_resize_geometry((100.0, 100.0, 40.0, 20.0), "sw", -10.0, 15.0)
+                self.assertAlmostEqual(sw_geom[2] / sw_geom[3], 2.0, delta=0.01)
+                self.assertAlmostEqual(sw_geom[0] + sw_geom[2], 140.0, delta=0.1)
+                self.assertAlmostEqual(sw_geom[1], 100.0, delta=0.1)
+
+                # Min/max size clamping preserves aspect ratio
+                min_g = win.calculate_sticky_note_resize_geometry((100.0, 100.0, 30.0, 30.0), "se", -500.0, -500.0)
+                self.assertAlmostEqual(min_g[2], StickyNoteObject.MIN_SIZE, delta=0.1)
+                self.assertAlmostEqual(min_g[3], StickyNoteObject.MIN_SIZE, delta=0.1)
+                max_g = win.calculate_sticky_note_resize_geometry((100.0, 100.0, 30.0, 30.0), "se", 500.0, 500.0)
+                self.assertAlmostEqual(max_g[2], StickyNoteObject.MAX_SIZE, delta=0.1)
+                self.assertAlmostEqual(max_g[3], StickyNoteObject.MAX_SIZE, delta=0.1)
+
+                # Plain click (no drag) opens popover
+                with patch.object(win, "_open_sticky_note_popover") as mock_open:
+                    win.on_drag_begin(gesture, note.x + 15.0, note.y + 15.0)
+                    win.on_drag_end(gesture, 1.0, 1.0)
+                    mock_open.assert_called_once_with(note)
+
+                # Delete key removes selected sticky note in both modes
+                handled = win.on_key_pressed(None, Gdk.KEY_Delete, 0, 0)
+                self.assertTrue(handled)
+                self.assertNotIn(note, sess.sticky_notes.get(0, []))
+        finally:
+            win.doc = None
+            sess.close()
+            win.destroy()
+
+    def test_sticky_note_move_resize_delete_save_reload_roundtrip(self):
+        """Syncing sticky notes persists moved position, custom size, and deletions across save/reload."""
+        doc = fitz.open()
+        doc.new_page(width=400, height=500)
+        keep_note = StickyNoteObject(
+            page_number=0,
+            x=125.0,
+            y=210.0,
+            width=48.0,
+            height=48.0,
+            content="Persisted resized note",
+            author="QA",
+            color=(0.30, 0.82, 0.45),
+            icon_type="Help",
+        )
+        drop_note = StickyNoteObject(
+            page_number=0,
+            x=20.0,
+            y=30.0,
+            content="To be deleted",
+            author="QA",
+        )
+        pdf_handler.sync_sticky_notes(doc, {0: [keep_note, drop_note]})
+        # Now delete drop_note and resync before saving
+        pdf_handler.sync_sticky_notes(doc, {0: [keep_note]})
+        raw = doc.tobytes()
+        doc.close()
+
+        reloaded = fitz.open(stream=raw, filetype="pdf")
+        try:
+            extracted = pdf_handler.extract_sticky_notes(reloaded)
+            notes = extracted.get(0, [])
+            self.assertEqual(len(notes), 1)
+            n = notes[0]
+            self.assertAlmostEqual(n.x, 125.0, delta=1.0)
+            self.assertAlmostEqual(n.y, 210.0, delta=1.0)
+            self.assertAlmostEqual(n.width, 48.0, delta=0.5)
+            self.assertAlmostEqual(n.height, 48.0, delta=0.5)
+            self.assertEqual(n.content, "Persisted resized note")
+            self.assertEqual(n.author, "QA")
+            self.assertEqual(n.icon_type, "Help")
+            self.assertAlmostEqual(n.color[0], 0.30, delta=0.02)
+            self.assertAlmostEqual(n.color[1], 0.82, delta=0.02)
+            self.assertAlmostEqual(n.color[2], 0.45, delta=0.02)
+
+            # hide_native_text_annotations marks native icon hidden without deleting data
+            hidden_count = pdf_handler.hide_native_text_annotations(reloaded)
+            self.assertEqual(hidden_count, 1)
+            self.assertEqual(pdf_handler.hide_native_text_annotations(reloaded), 0)
+            self.assertEqual(len(reloaded[0].get_drawings()), 0)
+        finally:
+            reloaded.close()
 
 
 if __name__ == "__main__":

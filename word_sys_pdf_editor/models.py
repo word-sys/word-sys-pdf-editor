@@ -1938,6 +1938,9 @@ class StickyNoteObject:
     ICON_KEY = "Key"
     ICON_NEW_PARAGRAPH = "NewParagraph"
 
+    MIN_SIZE: float = 14.0
+    MAX_SIZE: float = 160.0
+
     COLOR_YELLOW = (1.0, 0.86, 0.24)
     COLOR_BLUE = (0.25, 0.60, 1.0)
     COLOR_GREEN = (0.30, 0.82, 0.45)
@@ -1968,8 +1971,10 @@ class StickyNoteObject:
         self.page_number = int(page_number)
         self.x = float(x)
         self.y = float(y)
-        self.width = float(width)
-        self.height = float(height)
+        raw_w = float(width) if width and float(width) > 0 else 24.0
+        raw_h = float(height) if height and float(height) > 0 else 24.0
+        self.width = max(self.MIN_SIZE, min(self.MAX_SIZE, raw_w))
+        self.height = max(self.MIN_SIZE, min(self.MAX_SIZE, raw_h))
         self.content = str(content or "")
         self.author = str(author or "")
         actual_color = color_hex if color_hex else color
