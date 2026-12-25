@@ -271,6 +271,7 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:export_as", _("menu_export_as"), cat_action, "", keywords="export convert docx pptx odt odp rtf txt html markdown md epub svg typst latex json csv xlsx anyconvert", callback=lambda: _activate_action("export_as"), priority=21),
             PaletteItem("action:export_epub", _("ebook_menu_export_epub"), cat_action, "", keywords="epub ebook convert book reader", callback=lambda: _activate_action("export_epub"), priority=19),
             PaletteItem("action:export_ocr_pdf", _("menu_export_ocr_pdf"), cat_action, "", keywords="ocr export searchable pdf text layer scan recognize sidecar", callback=lambda: _activate_action("export_ocr_pdf"), priority=20),
+            PaletteItem("action:extract_tables", _("menu_extract_tables"), cat_action, "", keywords="table extract csv tsv xlsx spreadsheet grid cells data export", callback=lambda: _activate_action("extract_tables"), priority=19),
         ])
         active_sess = getattr(editor_window, "_active_session", None)
         if getattr(active_sess, "is_ebook", False):

@@ -1071,6 +1071,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._synctex_pulse_duration = 2.2
         self._synctex_pulse_timer_id = None
         self._pending_synctex_forward = {}
+        self._table_preview_overlay = []
+        self._table_preview_focused_id = None
+        self._table_extract_dialog = None
         self.redact_default_text_color = (1.0, 1.0, 1.0)
         self.redact_default_overlay = "[REDACTED]"
         self.bold_button = None
@@ -5467,6 +5470,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_export_ocr_pdf.connect('activate', self.on_export_ocr_pdf)
         self.add_action(action_export_ocr_pdf)
 
+        action_extract_tables = Gio.SimpleAction.new('extract_tables', None)
+        action_extract_tables.connect('activate', self.on_extract_tables)
+        self.add_action(action_extract_tables)
+
         action_manage_stamps = Gio.SimpleAction.new('manage_stamps', None)
         action_manage_stamps.connect('activate', self.on_manage_stamps)
         self.add_action(action_manage_stamps)
@@ -5807,6 +5814,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(has_doc)
+        extract_tbl_act = self.lookup_action("extract_tables")
+        if extract_tbl_act:
+            is_eb = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+            extract_tbl_act.set_enabled(bool(has_doc and not is_eb))
         conv_eb_act = self.lookup_action("convert_ebook_to_pdf")
         if conv_eb_act:
             conv_eb_act.set_enabled(bool(has_doc and getattr(self._active_session, "is_ebook", False)))
@@ -6479,6 +6490,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         for act_name in (
             "export_as",
             "export_ocr_pdf",
+            "extract_tables",
             "export_docx", "export_pptx", "export_odt", "export_odp", "export_rtf", "export_txt",
             "export_html", "export_md", "export_epub", "export_svg",
             "export_typst", "export_latex", "export_json",
@@ -6487,6 +6499,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             act = self.lookup_action(act_name)
             if act:
                 act.set_enabled(False)
+        self._table_preview_overlay = []
+        self._table_preview_focused_id = None
         for act_name in (
             "compress_document",
             "protect_document",
@@ -11293,6 +11307,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         # SyncTeX forward-search animated highlight pulse
         if getattr(self, 'synctex_highlight_boxes', None):
             self._draw_synctex_highlights(cr, page_index, page_offset_x, page_offset_y)
+
+        # Smart Table Extraction live detection overlay
+        if getattr(self, '_table_preview_overlay', None):
+            self._draw_table_preview_overlay(cr, page_index, page_offset_x, page_offset_y)
 
         if self.view_mode and self.view_sel_rect and getattr(self, 'drag_start_page_index', self.current_page_index) == page_index:
             sx1, sy1, sx2, sy2 = self.view_sel_rect
@@ -16858,6 +16876,120 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             initial_output_mode="export_pdf",
         )
         self._ocr_dialog.connect("close-request", self._on_ocr_dialog_closed)
+
+    def set_table_preview_overlay(self, tables, focused_table_id=None):
+        """Show detected table bounding boxes and cell grids on the canvas."""
+        self._table_preview_overlay = list(tables or [])
+        self._table_preview_focused_id = focused_table_id
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+
+    def clear_table_preview_overlay(self):
+        """Remove any active detected-table preview overlay from the canvas."""
+        self._table_preview_overlay = []
+        self._table_preview_focused_id = None
+        if hasattr(self, "pdf_view") and self.pdf_view is not None:
+            self.pdf_view.queue_draw()
+
+    def _draw_table_preview_overlay(self, cr, page_index, page_offset_x, page_offset_y):
+        """Render detected table boxes, interior cell grids, and compact badges on the canvas."""
+        tables = getattr(self, "_table_preview_overlay", None)
+        if not tables:
+            return
+        focused_id = getattr(self, "_table_preview_focused_id", None)
+        zoom = max(float(getattr(self, "zoom_level", 1.0) or 1.0), 0.001)
+        for tbl in tables:
+            if getattr(tbl, "page_index", -1) != page_index:
+                continue
+            bbox = getattr(tbl, "bbox", None)
+            if not bbox or len(bbox) != 4:
+                continue
+            x0, y0, x1, y1 = [float(v) for v in bbox]
+            dx = page_offset_x + x0 * zoom
+            dy = page_offset_y + y0 * zoom
+            dw = max(1.0, (x1 - x0) * zoom)
+            dh = max(1.0, (y1 - y0) * zoom)
+            is_included = bool(getattr(tbl, "included", True))
+            is_focused = (focused_id is not None and getattr(tbl, "table_id", None) == focused_id)
+
+            cr.save()
+            if is_included:
+                fill_alpha = 0.14 if is_focused else 0.08
+                cr.set_source_rgba(0.10, 0.62, 0.56, fill_alpha)
+                cr.rectangle(dx, dy, dw, dh)
+                cr.fill()
+
+                # Interior cell grid preview
+                cells = getattr(tbl, "cells", None) or []
+                if cells:
+                    cr.set_source_rgba(0.10, 0.62, 0.56, 0.45 if is_focused else 0.28)
+                    cr.set_line_width(0.8)
+                    for cell in cells:
+                        if isinstance(cell, (list, tuple)) and len(cell) == 4:
+                            cx0, cy0, cx1, cy1 = [float(v) for v in cell]
+                            cr.rectangle(
+                                page_offset_x + cx0 * zoom,
+                                page_offset_y + cy0 * zoom,
+                                max(0.5, (cx1 - cx0) * zoom),
+                                max(0.5, (cy1 - cy0) * zoom),
+                            )
+                    cr.stroke()
+
+                # Outer border
+                cr.set_source_rgba(0.08, 0.52, 0.48, 0.95)
+                cr.set_line_width(2.5 if is_focused else 1.5)
+                cr.rectangle(dx, dy, dw, dh)
+                cr.stroke()
+            else:
+                cr.set_source_rgba(0.45, 0.45, 0.45, 0.65)
+                cr.set_line_width(1.2)
+                cr.set_dash([5.0, 4.0])
+                cr.rectangle(dx, dy, dw, dh)
+                cr.stroke()
+                cr.set_dash([])
+
+            # Compact top-left badge
+            badge_text = f"T{int(getattr(tbl, 'table_index_on_page', 0)) + 1} · {int(getattr(tbl, 'row_count', 0))}×{int(getattr(tbl, 'col_count', 0))}"
+            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(10.0)
+            ext = cr.text_extents(badge_text)
+            bw = ext.width + 10.0
+            bh = 16.0
+            by = max(0.0, dy - bh - 2.0)
+            if is_included:
+                cr.set_source_rgba(0.08, 0.52, 0.48, 0.92)
+            else:
+                cr.set_source_rgba(0.45, 0.45, 0.45, 0.80)
+            cr.rectangle(dx, by, bw, bh)
+            cr.fill()
+            cr.set_source_rgb(1.0, 1.0, 1.0)
+            cr.move_to(dx + 5.0, by + 11.5)
+            cr.show_text(badge_text)
+            cr.restore()
+
+    def on_extract_tables(self, _action=None, _param=None):
+        """Show the non-modal Smart Table Extraction dialog."""
+        if not self.doc or getattr(self._active_session, "is_ebook", False) is True:
+            return
+        from .table_extract_dialog import TableExtractDialog
+        existing = getattr(self, "_table_extract_dialog", None)
+        if existing is not None:
+            try:
+                if existing.get_visible():
+                    existing.present()
+                    return
+            except Exception:
+                pass
+            self._table_extract_dialog = None
+
+        dlg = TableExtractDialog(
+            parent_window=self,
+            doc=self.doc,
+            current_page_num=int(getattr(self, "current_page_index", 0) or 0),
+            filepath=getattr(self, "current_file_path", None),
+        )
+        self._table_extract_dialog = dlg
+        dlg.present()
         self._ocr_dialog.connect("destroy", self._on_ocr_dialog_closed)
         self._ocr_dialog.present()
 
@@ -22727,6 +22859,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 export_menu = Gio.Menu()
                 export_menu.append(_("menu_export_as"), "win.export_as")
                 export_menu.append(_("menu_export_ocr_pdf"), "win.export_ocr_pdf")
+                export_menu.append(_("menu_extract_tables"), "win.extract_tables")
                 export_office_section = Gio.Menu()
                 export_office_section.append(_("export_format_docx"), "win.export_docx")
                 export_office_section.append(_("export_format_pptx"), "win.export_pptx")

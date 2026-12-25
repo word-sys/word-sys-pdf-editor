@@ -2789,9 +2789,27 @@ class TestPreferencesWindowGeneralAndWorkflow:
             assert set(prefs.default_color_buttons.keys()) == set(DEFAULT_TOOL_COLORS.keys())
             assert set(prefs.default_color_rows.keys()) == set(DEFAULT_TOOL_COLORS.keys())
 
-            # Every swatch must be fully opaque (regression guard for #000000 initializing transparent)
+            # Every swatch must be fully opaque AND its internal GtkColorSwatch must match the stored hex
+            def _find_swatch_rgba(btn):
+                stack = [btn]
+                while stack:
+                    w = stack.pop()
+                    if (w.get_css_name() or "") == "colorswatch":
+                        return w.get_property("rgba")
+                    ch = w.get_first_child()
+                    while ch is not None:
+                        stack.append(ch)
+                        ch = ch.get_next_sibling()
+                return None
+
             for key, btn in prefs.default_color_buttons.items():
                 assert btn.get_rgba().alpha == 1.0, f"{key} color swatch initialized with alpha={btn.get_rgba().alpha}"
+                sw_rgba = _find_swatch_rgba(btn)
+                assert sw_rgba is not None, f"{key} missing internal GtkColorSwatch"
+                assert rgb_tuple_to_hex((sw_rgba.red, sw_rgba.green, sw_rgba.blue)) == DEFAULT_TOOL_COLORS[key], (
+                    f"{key} internal GtkColorSwatch mismatch: got {sw_rgba.to_string()}, "
+                    f"expected {DEFAULT_TOOL_COLORS[key]}"
+                )
 
             for key, hx in custom_hex.items():
                 btn = prefs.default_color_buttons[key]

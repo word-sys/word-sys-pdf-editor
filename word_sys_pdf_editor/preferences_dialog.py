@@ -58,25 +58,11 @@ def _set_color_button_from_hex(
     hex_color: Any,
     fallback: str = "#000000",
 ) -> None:
-    """Update a Gtk.ColorButton RGBA from a hex string/RGB tuple only when RGBA changed."""
+    """Update a Gtk.ColorButton RGBA unconditionally so its internal GtkColorSwatch stays synced."""
     r, g, b = hex_to_rgb_tuple(hex_color, fallback=fallback)
-    cur = button.get_rgba()
-    cur_rgba = (
-        int(round(cur.red * 255.0)),
-        int(round(cur.green * 255.0)),
-        int(round(cur.blue * 255.0)),
-        int(round(cur.alpha * 255.0)),
-    )
-    new_rgba = (
-        int(round(r * 255.0)),
-        int(round(g * 255.0)),
-        int(round(b * 255.0)),
-        255,
-    )
-    if cur_rgba != new_rgba:
-        rgba = Gdk.RGBA()
-        rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
-        button.set_rgba(rgba)
+    rgba = Gdk.RGBA()
+    rgba.red, rgba.green, rgba.blue, rgba.alpha = r, g, b, 1.0
+    button.set_rgba(rgba)
 
 
 def _create_compact_dropdown(
@@ -421,15 +407,17 @@ class PreferencesWindow(Adw.PreferencesWindow):
                 title=_escape_markup(_(title_key)),
                 subtitle=_escape_markup(_(subtitle_key)),
             )
-            btn = Gtk.ColorButton()
-            btn.set_use_alpha(False)
-            btn.set_valign(Gtk.Align.CENTER)
-            btn.set_title(_("prefs_color_chooser_title"))
             saved_hex = normalize_hex_color(
                 self.settings.get(setting_key, DEFAULT_TOOL_COLORS[setting_key]),
                 fallback=DEFAULT_TOOL_COLORS[setting_key],
             )
-            _set_color_button_from_hex(btn, saved_hex, DEFAULT_TOOL_COLORS[setting_key])
+            r, g, b = hex_to_rgb_tuple(saved_hex, fallback=DEFAULT_TOOL_COLORS[setting_key])
+            init_rgba = Gdk.RGBA()
+            init_rgba.red, init_rgba.green, init_rgba.blue, init_rgba.alpha = r, g, b, 1.0
+            btn = Gtk.ColorButton.new_with_rgba(init_rgba)
+            btn.set_use_alpha(False)
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.set_title(_("prefs_color_chooser_title"))
             btn.connect("color-set", self._on_default_color_changed, setting_key)
             row.add_suffix(btn)
             row.set_activatable_widget(btn)
