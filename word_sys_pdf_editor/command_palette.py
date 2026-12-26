@@ -276,6 +276,18 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
         ])
         active_sess = getattr(editor_window, "_active_session", None)
         is_eb = bool(getattr(active_sess, "is_ebook", False) is True)
+        if not is_eb:
+            items.append(
+                PaletteItem(
+                    "action:pdfa_preflight",
+                    _("menu_pdfa_preflight"),
+                    cat_action,
+                    "",
+                    keywords="pdfa pdf/a archival preflight compliance xmp fonts export 2b 3b",
+                    callback=lambda: _activate_action("pdfa_preflight"),
+                    priority=18,
+                )
+            )
         if is_eb:
             items.append(
                 PaletteItem(

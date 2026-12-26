@@ -5640,6 +5640,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_batch.connect('activate', self.on_batch_processing)
         self.add_action(action_batch)
 
+        action_pdfa = Gio.SimpleAction.new('pdfa_preflight', None)
+        action_pdfa.connect('activate', self.on_pdfa_preflight)
+        self.add_action(action_pdfa)
+
         action_export_ocr_pdf = Gio.SimpleAction.new('export_ocr_pdf', None)
         action_export_ocr_pdf.connect('activate', self.on_export_ocr_pdf)
         self.add_action(action_export_ocr_pdf)
@@ -6018,6 +6022,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         pres_act = self.lookup_action("presentation_mode")
         if pres_act:
             pres_act.set_enabled(bool(has_doc and has_pages))
+        pdfa_act = self.lookup_action("pdfa_preflight")
+        if pdfa_act:
+            is_eb_p = bool(has_doc and getattr(self._active_session, "is_ebook", False) is True)
+            pdfa_act.set_enabled(bool(has_doc and not is_eb_p))
         conv_eb_act = self.lookup_action("convert_ebook_to_pdf")
         if conv_eb_act:
             conv_eb_act.set_enabled(bool(has_doc and getattr(self._active_session, "is_ebook", False)))
@@ -6739,6 +6747,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.lookup_action("toggle_page_organizer").set_enabled(False)
         if self.lookup_action("presentation_mode"):
             self.lookup_action("presentation_mode").set_enabled(False)
+        if self.lookup_action("pdfa_preflight"):
+            self.lookup_action("pdfa_preflight").set_enabled(False)
         if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
             self.exit_presentation_mode(sync_page=False)
         if getattr(self, "workspace_view_stack", None) is not None:
@@ -17880,6 +17890,39 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._batch_dialog = None
         return False
 
+    def on_pdfa_preflight(self, _action=None, _param=None, present: bool = True):
+        """Show the PDF/A Archival Preflight & Export dialog."""
+        if not self.doc or getattr(self._active_session, "is_ebook", False) is True:
+            return None
+        from .pdfa_dialog import PdfAPreflightDialog
+
+        existing = getattr(self, "_pdfa_dialog", None)
+        if existing is not None:
+            try:
+                if existing.get_visible():
+                    if present:
+                        existing.present()
+                    return existing
+            except Exception:
+                pass
+            self._pdfa_dialog = None
+
+        dlg = PdfAPreflightDialog(
+            parent_window=self,
+            doc=self.doc,
+            current_file_path=getattr(self, "current_file_path", None),
+        )
+        dlg.connect("close-request", self._on_pdfa_dialog_closed)
+        dlg.connect("destroy", self._on_pdfa_dialog_closed)
+        self._pdfa_dialog = dlg
+        if present:
+            dlg.present()
+        return dlg
+
+    def _on_pdfa_dialog_closed(self, dialog=None):
+        self._pdfa_dialog = None
+        return False
+
     # ------------------------------------------------------------------
     # Crash Recovery Snapshots & Session Restore
     # ------------------------------------------------------------------
@@ -24094,6 +24137,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 export_menu.append(_("menu_export_as"), "win.export_as")
                 export_menu.append(_("menu_export_ocr_pdf"), "win.export_ocr_pdf")
                 export_menu.append(_("menu_extract_tables"), "win.extract_tables")
+                export_menu.append(_("menu_pdfa_preflight"), "win.pdfa_preflight")
                 export_office_section = Gio.Menu()
                 export_office_section.append(_("export_format_docx"), "win.export_docx")
                 export_office_section.append(_("export_format_pptx"), "win.export_pptx")
@@ -24578,6 +24622,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
             self._batch_dialog = None
+        if getattr(self, "_pdfa_dialog", None) is not None:
+            try:
+                self._pdfa_dialog.close()
+            except Exception:
+                pass
+            self._pdfa_dialog = None
         if getattr(self, "_recovery_dialog", None) is not None:
             try:
                 self._recovery_dialog.close()
