@@ -1,161 +1,198 @@
-**Languages:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+**اللغات:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" alt="word-sys's PDF Editor Logo" width="160" height="160"/>
 
 # word-sys's PDF Editor
-<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
 
+**محرر PDF وقارئ كتب إلكترونية سريع ومفتوح المصدر مبني بـ GTK4 وLibadwaita لنظام لينكس**
+
+[![GitHub Release](https://img.shields.io/github/v/release/word-sys/word-sys-pdf-editor?label=release)](https://github.com/word-sys/word-sys-pdf-editor/releases)
+[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPLv3+-blue.svg)](LICENSE)
-[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 
-**word-sys's PDF Editor** أداة بسيطة وسهلة الاستخدام طُوّرت لأنظمة Pardus وDebian وغيرها من توزيعات Linux، وتركّز على تحرير محتوى النصوص والصور والكائنات داخل ملفات PDF. طُوّر هذا البرنامج من الصفر بروح مبادرة #MilliTeknolojiHamlesi وبطولة TEKNOFEST 2025 تلبيةً للحاجة إلى محرر PDF بسيط ومجاني ومفتوح المصدر في بيئة Linux، وهو يخدم المستخدمين المؤسسيين والأفراد على حدٍّ سواء، وينجز معظم المهام المهمة والشائعة التي تقدمها محررات PDF المدفوعة، كما يضم مجموعة واسعة من الميزات سهلة الاستخدام، بما في ذلك دعم واجهة اللغة التركية لمفضّليها — وقد فاز **بالمركز الأول** في مسابقة تطوير Pardus ضمن TEKNOFEST 2025.
+[أبرز المزايا](#highlights) · [لقطات الشاشة](#screenshots) · [الميزات الرئيسية](#key-features) · [التصدير والكتب الإلكترونية](#export) · [واجهة سطر الأوامر (CLI)](#headless-cli) · [التثبيت](#installation) · [المساهمة](#contributing)
 
-المطور: **Barın Güzeldemirci (word-sys)**  
-الرخصة: **GPL-3.0-or-later**
+</div>
 
 ---
+
+**word-sys's PDF Editor** هو محرر PDF عصري وسهل الاستخدام مصمم لأسطح مكتب Pardus وDebian وLinux. طُوّر من الصفر بروح مبادرة **#MilliTeknolojiHamlesi** وفعاليات **TEKNOFEST 2025** لتقديم بديل قوي ومجاني ومفتوح المصدر لبرامج PDF المدفوعة على لينكس، وهو يخدم سير العمل الفردي والمؤسسي على حد سواء — وقد فاز بـ **المركز الأول** في **مسابقة TEKNOFEST 2025 لتطوير Pardus**.
+
+**المطور:** Barın Güzeldemirci (word-sys) · **الترخيص:** [GPL-3.0-or-later](LICENSE) · **اللغات:** 20 لغة لواجهة المستخدم وملف README (بما في ذلك العربية من اليمين إلى اليسار RTL)
 
 > [!TIP]
-> **الإصدار المستقر الموصى به: v1.13.0** — للحصول على التجربة الأكثر استقرارًا، يُوصى بشدة باستخدام الإصدار **1.13.0**. راجع أقسام التثبيت أدناه للاطلاع على تفاصيل تثبيت هذا الإصدار.
+> **الإصدار المستقر الموصى به: v1.14.0** — للحصول على أفضل تجربة مستقرة، قم بتثبيت **v1.14.0** عبر Flathub أو حزمة `.deb` أو AppImage. راجع قسم [التثبيت](#installation) أدناه.
 
 ---
+
+<a id="highlights"></a>
+
+## أبرز المزايا
+
+| التحرير والقراءة | هندسة المستندات | الأتمتة والأمان واللغات |
+| :--- | :--- | :--- |
+| تحرير مربعات النص المنسق في الموضع نفسه مع إعادة التدفق الفوري | منظم صفحات كامل اللوحة (`Arranger Mode`) | واجهة سطر أوامر (CLI) دون واجهة رسومية وإجراءات سريعة لمدير الملفات |
+| قارئ كتب إلكترونية (EPUB 3 وFB2 وMOBI وMD وDOCX وODT وRTF وCBZ) | تصدير أصلي بـ 15 تنسيقاً عبر `anyconvert` (دون الحاجة إلى LibreOffice) | طابور المعالجة المجمعة والاسترداد بعد الأعطال |
+| تحرير الصور في الموضع نفسه (قص، تدوير، قلب، شفافية، تدرج رمادي) | استخراج الجداول الذكي (`CSV` و`TSV` و`XLSX`) | فحص مسبق لمعيار PDF/A-2b/3b وتصدير الأرشفة |
+| وضع العرض التقديمي / الشرائح (`F5`) مع مؤشر ليزر | تنظيف الممسوحات الضوئية وتعديل الميل التلقائي + تصدير OCR إلى PDF قابل للبحث | توقيع PAdES وأجهزة PKCS#11 HSM وتشفير AES-256 والطمس الدائم |
+| ألوان أدوات افتراضية وملاحظات لاصقة قابلة للنقل وتغيير الحجم | مقارنة ملفات PDF جنباً إلى جنب وتنضيد الصفحات N-Up / الكتيّب | إعادة تعيين اختصارات لوحة المفاتيح و20 لغة (تشمل العربية RTL) |
+
+---
+
+<a id="screenshots"></a>
 
 ## لقطات الشاشة
 
-| **تحرير النص المنسّق في موضعه وتبويبات المستندات المتعددة** | **شاشة الترحيب ومركز المستندات** |
+| **تحرير النص المنسق في الموضع نفسه وألسنة المستندات المتعددة** | **شاشة الترحيب ومركز المستندات** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="تحرير النص المنسّق في موضعه وتبويبات المستندات المتعددة" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="شاشة الترحيب ومركز المستندات" width="450"/></a> |
-| **عرض الصفحتين المتقابلتين (تخطيط الكتاب)** | **عرض التقسيم المزدوج المستقل** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="عرض الصفحتين المتقابلتين (تخطيط الكتاب)" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="عرض التقسيم المزدوج المستقل" width="450"/></a> |
-| **وضع القراءة الداكن الذكي** | **طبقة نص OCR ومفتّش نسبة الثقة** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="وضع القراءة الداكن الذكي" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="طبقة نص OCR ومفتّش نسبة الثقة" width="450"/></a> |
-| **مقارنة ملفات PDF جنبًا إلى جنب (فرق بصري ونصي)** | **لوحة الأوامر الضبابية (`Ctrl+K`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="مقارنة ملفات PDF جنبًا إلى جنب" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="لوحة الأوامر الضبابية" width="450"/></a> |
-| **مربع حوار التقسيم والاستخراج وتخطيط الطباعة** | **العلامات المائية والرؤوس والتذييلات وترقيم Bates بالدفعات** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="مربع حوار التقسيم والاستخراج وتخطيط الطباعة" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="العلامات المائية والرؤوس والتذييلات وترقيم Bates بالدفعات" width="450"/></a> |
-| **خصائص المستند وتوزيع الحجم ومفتّش الخطوط** | **مربع حوار تصدير المستند الأصلي (`anyconvert`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="خصائص المستند وتوزيع الحجم ومفتّش الخطوط" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="مربع حوار تصدير المستند الأصلي" width="450"/></a> |
-| **مربع حوار التوقيع الرقمي PAdES والرمز العتادي** | **التحقق التشفيري من التوقيع وتفاصيل RFC 3161** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="مربع حوار التوقيع الرقمي PAdES والرمز العتادي" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="التحقق التشفيري من التوقيع وتفاصيل RFC 3161" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="تحرير النص المنسق في الموضع نفسه وألسنة المستندات المتعددة" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="شاشة الترحيب ومركز المستندات" width="450"/></a> |
+| **عرض الصفحتين المتقابلتين (وضع الكتاب المفتوح)** | **العرض المقسّم المستقل ذو اللوحين** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="عرض الصفحتين المتقابلتين وضع الكتاب المفتوح" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="العرض المقسّم المستقل ذو اللوحين" width="450"/></a> |
+
+<details>
+<summary><strong>عرض جميع لقطات الشاشة الـ 16</strong> (القراءة الداكنة، التعرف الضوئي OCR، المقارنة، لوحة الأوامر، التنضيد، العلامات المائية، التصدير، التوقيعات، الدليل السريع)</summary>
+
+<br/>
+
+| **وضع القراءة الداكن الذكي** | **طبقة نص OCR وفاحص مستوى الثقة** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="وضع القراءة الداكن الذكي" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="طبقة نص OCR وفاحص مستوى الثقة" width="450"/></a> |
+| **مقارنة ملفات PDF جنباً إلى جنب (فروقات مرئية ونصية)** | **لوحة الأوامر الضبابية (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="مقارنة ملفات PDF جنباً إلى جنب" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="لوحة الأوامر الضبابية" width="450"/></a> |
+| **مربع حوار التقسيم والاستخراج والتنضيد** | **العلامات المائية والرؤوس والتذييلات وترقيم Bates بالجملة** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="مربع حوار التقسيم والاستخراج والتنضيد" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="العلامات المائية والرؤوس والتذييلات وترقيم Bates بالجملة" width="450"/></a> |
+| **خصائص المستند وتفصيل الحجم وفاحص الخطوط** | **مربع حوار التصدير الأصلي للمستندات (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="خصائص المستند وتفصيل الحجم وفاحص الخطوط" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="مربع حوار التصدير الأصلي للمستندات" width="450"/></a> |
+| **مربع حوار التوقيع الرقمي PAdES والرموز المادية** | **التحقق التشفيري من التوقيع وتفاصيل RFC 3161** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="مربع حوار التوقيع الرقمي PAdES والرموز المادية" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="التحقق التشفيري من التوقيع وتفاصيل RFC 3161" width="450"/></a> |
 | **مربع حوار إنشاء مستند جديد قابل للتخصيص** | **دليل البدء السريع التفاعلي والاختصارات (`F1`)** |
 | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="مربع حوار إنشاء مستند جديد قابل للتخصيص" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="دليل البدء السريع التفاعلي والاختصارات" width="450"/></a> |
 
+</details>
+
 ---
+
+<a id="key-features"></a>
 
 ## الميزات الرئيسية
 
-### تحرير النص والتخطيط والتصميم
-*   **تحرير سلس لمربعات النص المنسّق وإعادة التدفق**: محرر شفاف في موضعه مزوّد بـ 8 مقابض لتغيير الحجم على الزوايا والحواف، وإعادة تدفق فورية للنص حسب عرض الحاوية، وتنسيق للأجزاء المحددة فقط (تغيير الخط والحجم واللون لكل كلمة، عريض، مائل، تسطير، يتوسطه خط، روابط تشعبية، نص مرتفع ومنخفض، تباعد الأحرف، التحجيم الأفقي)، وقائمة **المزيد من التنسيق** المنبثقة (قوائم نقطية ومرقّمة، محاذاة ضبط، تباعد الأسطر والفقرات)، ودمج أصلي متعدد المقاطع في PDF عبر PyMuPDF
-*   **تحرير الكائنات والمحتوى**: تحديد كتل النص وتحريرها وحذفها وإضافتها، وتحديد دقيق للكلمات مع إبرازها بوضوح، وإعادة تموضع الكائنات أو تعديل نمطها بحرية على الصفحة
-*   **محرك الخطوط**: مطابقة عائلة الخط وعرضه بالاعتماد على Fontconfig في Linux (`fc-match`)
-*   **الصور والرسومات المتجهية**: إدراج الصور مع الحفاظ على شفافية ألفا، وإضافة الأشكال (مستطيلات، أشكال بيضوية، علامات صح، علامات خطأ)، والرسم الحر بأدوات القلم وأداة التمييز مع تنعيم Bézier والتحجيم المتجهي
-*   **أداة الاستنساخ والترقيع (`C`)**: أخذ عينات نظيفة من الخلفية مع إمكانية الكتابة الفورية فوقها (`Enter` / `T`)
-*   **الرموز والأحرف الخاصة**: إدراج مدمج للأحرف الخاصة والرموز والرموز التعبيرية
+### تحرير النصوص والصور والتصميم
+* **تحرير سلس لمربعات النص المنسق وإعادة التدفق**: محرر شفاف في الموضع نفسه مع 8 مقابض لتغيير الحجم، وإعادة تدفق فورية حسب عرض الحاوية، وتنسيق للتحديد الجزئي (تعيين الخط والحجم واللون لكل كلمة، والعريض، والمائل، والتسطير، ويتوسطه خط، والروابط التشعبية، والمرتفع، والمنخفض، وتباعد الأحرف، والتحجيم الأفقي)، وقائمة **المزيد من التنسيق** (القوائم، والضبط، وتباعد الأسطر والفقرات)، وتضمين أصلي متعدد المقاطع في PDF عبر PyMuPDF.
+* **تحرير الصور في الموضع نفسه**: قص تفاعلي غير متلف، وتدوير 90 درجة مع أو عكس عقارب الساعة، وقلب أفقي/عمودي، وضبط التعتيم، والتحويل إلى تدرج رمادي، والاستبدال في الموضع نفسه، وخيار **حفظ الصورة باسم** (`PNG`/`JPEG` مع الحفاظ على قناة الشفافية ألفا).
+* **محرك الخطوط وتشكيل النصوص متعددة الأبجديات**: مطابقة عبر Fontconfig في لينكس (`fc-match`) مع تشكيل كامل عبر HarfBuzz/FriBidi وخطوط احتياطية للأبجديات اللاتينية والسيريلية والصينية-اليابانية-الكورية (CJK) والفيتنامية والديفاناغارية والعربية.
+* **الرسوم المتجهة وأداة الترقيع والرموز**: مستطيلات، وأشكال بيضاوية، وعلامات صح وخطأ، وقلم حبر وقلم تمييز حرّان منعّمان بمنحنيات بيزييه، و**أداة النسخ والترقيع (`C`)** مع الكتابة الفورية فوق المحتوى، ومنتقي مدمج للرموز والمحارف الخاصة.
+* **ألوان افتراضية قابلة للتهيئة**: حدد الألوان الافتراضية للخط والقلم والمميّز والأشكال والملاحظات اللاصقة في التفضيلات لتسريع تعبئة النماذج والتعليق التوضيحي.
 
-### القراءة والتنقل ومساحة العمل
-*   **عرض المستندات والتكبير/التصغير**: فتح ملفات PDF وعرضها وحفظها والحفظ السريع (`Ctrl+S`) مع تمرير عمودي متصل، وتصيير مقتصر على منطقة العرض، وجلب مسبق اتجاهي، وتكبير/تصغير بؤري دقيق متمركز حول المؤشر (`Ctrl+Scroll` و`Ctrl+ + / - / 0`)
-*   **وضع القراءة المتقدم والعرض المقسّم (`F8`)**: مرشحات راحة بصرية تشمل الوضع الداكن العكسي الذكي، والبني الداكن (Sepia)، والتباين العالي، وتخطيط الصفحتين المتقابلتين ككتاب، وعرض التقسيم المزدوج المستقل
-*   **شريط جانبي أيسر قابل للطي (`F9` / `Ctrl+\`)**: مبدّل موحّد يجمع بين مصغّرات الصفحات، ومحرر الإشارات المرجعية / جدول المحتويات التفاعلي (إضافة، إعادة تسمية، زيادة/تقليل المسافة البادئة، إعادة ترتيب، حذف، توليد تلقائي من العناوين)، ونتائج بحث **النصوص المُعثر عليها** القابلة للنقر مع مقتطفات سياقية
-*   **البحث والروابط ولوحة الأوامر**: بحث فوري بالتعبيرات النمطية (`.*`)، ولوحة أوامر ضبابية (`Ctrl+K`)، وروابط `LINK_GOTO` و`LINK_NAMED` وURI التفاعلية، واكتشاف بصري ذكي لروابط جدول المحتويات داخل الصفحة مع ميزة **ربط جدول المحتويات داخل الصفحة**، وسجل تنقل عبر `Alt+Left` / `Alt+Right`
-*   **التبويبات المتعددة واللوحات العائمة**: تبويبات لعدة مستندات ولوحات عائمة مدمجة قابلة للفصل (شبكة الأدوات، شريط التنسيق/الخصائص العلوي، الشريط الجانبي الأيسر للتنقل، الشريط الجانبي الأيمن للتعليقات التوضيحية) مع خيار **إرساء الكل**
+### القراءة والكتب الإلكترونية والعروض التقديمية ومساحة العمل
+* **عرض سلس وقراءة مركّزة (`F8`)**: تمرير عمودي مستمر، وتصيير مقتصر على نطاق الرؤية، وتكبير بؤري (`Ctrl+Scroll` / `Ctrl+ + - 0`)، ومرشحات العكس الداكن الذكي، والسيبيا، والتباين العالي، وعرض صفحتين ككتاب مفتوح، والعرض المقسّم المزدوج.
+* **قارئ الكتب الإلكترونية وإعادة التدفق**: افتح ملفات `EPUB 3` و`FB2` و`MOBI` و`HTML` و`CBZ` و`XPS` و`SVG` و`Markdown` و`TXT` و`DOCX` و`ODT` و`RTF` مباشرة مع ضبط عائلة الخط وحجمه وارتفاع السطر والهوامش، ونسبة التقدم الفورية في القراءة، والتنقل عبر جدول المحتويات، واستعادة موضع القراءة، والتحويل بنقرة واحدة من وإلى PDF.
+* **وضع العرض التقديمي / الشرائح (`F5`)**: عرض ملء الشاشة بلا حواف مع التنقل بلوحة المفاتيح أو عجلة التمرير، وتبديل الشاشة الفارغة (`B`/`W`)، ومؤقت زمني منقضٍ، ومؤشر ليزر، وتعليقات حبرية مؤقتة.
+* **الشريط الجانبي والبحث ولوحة الأوامر**: شريط جانبي أيسر قابل للطي (`F9` / `Ctrl+\`) للمصغّرات، ومحرر الإشارات المرجعية وجدول المحتويات (مع التوليد التلقائي من العناوين واكتشاف روابط جدول المحتويات داخل الصفحة)، ونتائج بحث التعبيرات النمطية (Regex) القابلة للنقر؛ ولوحة أوامر ضبابية (`Ctrl+K`) مع انتقال مباشر إلى **الملاحظات اللاصقة** و**الاختصارات**، ولوحات أدوات عائمة قابلة للفصل مع زر **إرساء الكل**.
+* **الاسترداد بعد الأعطال واستعادة الجلسة**: لقطات استرداد ذرية في الخلفية للألسنة المعدّلة مع موجه استعادة عند الإغلاق غير النظيف وخيار إعادة فتح الجلسة السابقة.
 
-### الصفحات وهندسة المستندات
-*   **إنشاء الصفحات وتنظيمها**: إنشاء ملفات PDF مخصصة مع تحويل تلقائي للوحدات (`mm`، `cm`، `in`، `pt`، `px`)، وإضافة الصفحات وإزالتها وتدويرها وقصّها بصريًا أو تشذيب الهوامش
-*   **الدمج والنقل بين التبويبات**: دمج ملفات PDF بترتيب السحب والإفلات، وسحب الصفحات وإفلاتها بين التبويبات (مع تبديل التبويب بعد التمرير لمدة 350 ms)، وحافظة صفحات دائمة (`Ctrl+Shift+C` / `V` / `D`)، ونقل نطاقات متعددة من الصفحات مع دعم كامل للتراجع والإعادة
-*   **التقسيم والتخطيط والمعالجة بالدفعات**: تقسيم PDF، ومستخرج الصفحات، وتغيير حجم الصفحات / تخطيط عدة صفحات في ورقة واحدة (N-Up) / تخطيط الكتيّب، وإضافة العلامات المائية والرؤوس والتذييلات وأرقام الصفحات وترقيم Bates بالدفعات
-*   **مقارنة ملفات PDF جنبًا إلى جنب**: إظهار الفروقات البصرية والنصية مع تصدير تقرير منظم
+### الصفحات والجداول وهندسة المستندات
+* **منظم صفحات كامل اللوحة (Arranger Mode)**: شبكة مصغّرات متعددة التحديد مع التحديد بالسحب المطاطي، وإعادة الترتيب الجماعي بالسحب والإفلات، وعكس الترتيب، والتدوير، والتكرار، والحذف، والاستخراج، وإدراج صفحات فارغة أو من ملف PDF خارجي، و**تداخل الصفحات الفردية والزوجية** لعمليات المسح المزدوج.
+* **الإنشاء والدمج والتقسيم والتنضيد**: إنشاء ملفات PDF مخصصة (`mm`، `cm`، `in`، `pt`، `px`)، والدمج بالسحب والإفلات مع موجه إفلات الملفات المتعددة («الفتح في ألسنة منفصلة» مقابل «الدمج في ملف PDF واحد»)، وسحب الصفحات بين الألسنة وحافظة الصفحات (`Ctrl+Shift+C`/`V`/`D`)، والتقسيم والاستخراج، وتغيير الحجم، وتنضيد N-Up، وتنضيد الكتيّبات، والقص المرئي للهوامش.
+* **استخراج الجداول الذكي**: اكتشاف شبكات الجداول باستخدام PyMuPDF (`find_tables()`)، ومعاينة الجداول وتبديل تحديدها على اللوحة، وتصديرها إلى `CSV` أو `TSV` أو `XLSX`.
+* **العلامات المائية والرؤوس والتذييلات وترقيم Bates**: إضافة علامات مائية نصية أو صورية بالجملة (موسّطة أو مكررة كالبلاط) ورؤوس وتذييلات من 6 مناطق مع لوحة معاينة حية، وأرقام الصفحات، وترقيم Bates، و**مقارنة PDF** جنباً إلى جنب (تقرير الفروقات المرئية والنصية).
 
-### النماذج والتوقيعات والأمان
-*   **نماذج AcroForms التفاعلية والنص المنسّق**: تعبئة حقول النص ومربعات الاختيار وأزرار الاختيار والقوائم المنسدلة مباشرةً في وضع العرض، مع دعم النص المنسّق وفق ISO 32000 (`/RV`، `/DS`، وتوليف `/AP /N`)، وشريط أدوات تنسيق عائم مصغّر (`Ctrl+B` / `I` / `U`)، وتسطيح متجهي للنماذج
-*   **منشئ النماذج التفاعلي (`B`)**: إنشاء حقول AcroForm جديدة ومحاذاتها وتنسيقها وتهيئة خصائصها
-*   **التوقيعات الرقمية PAdES والطابع الزمني**: توقيع PAdES Baseline عبر شهادات برمجية بصيغة PKCS#12 ورموز عتادية / بطاقات ذكية PKCS#11 (HSM)، وطابع زمني تشفيري وفق RFC 3161 مع مصادقة مخصصة لخادم TSA، وتحقق غير حاجز عند الفتح مع شريط حالة ومفتّش شهادات X.509
-*   **الحجب والتنقية والتشفير**: حجب تشفيري دائم (`Shift+R`) مع بحث تلقائي عن البيانات الشخصية الحساسة (SSN، بطاقات الائتمان، عناوين البريد الإلكتروني، أرقام الهواتف، التعبيرات النمطية)، وتنقية عميقة للمستند، وتشفير بكلمة مرور AES-256 مع خزنة محلية آمنة، وحفظ آمن / وضع مقيّد (الوضع الآمن)
+### النماذج والتوقيعات والأرشفة والأمان
+* **نماذج AcroForms التفاعلية ومنشئ النماذج (`B`)**: تعبئة حقول النص ومربعات الاختيار وأزرار الراديو والقوائم المنسدلة مع دعم النص المنسق وفق ISO 32000 (`/RV`، `/DS`، `/AP /N`) وشريط تنسيق مصغر، وإنشاء حقول جديدة وتنسيقها، أو تسوية الرسوم المتجهة.
+* **التوقيعات الرقمية PAdES والطوابع الزمنية**: التوقيع باستخدام شهادات PKCS#12 أو رموز الأجهزة PKCS#11 (HSMs)، وختم الوقت RFC 3161 TSA، والتحقق غير المعطّل عند الفتح مع فاحص شهادات X.509.
+* **الفحص المسبق PDF/A وتصدير الأرشفة**: فحص الخطوط والتشفير وبيانات XMP الوصفية ومساحات الألوان والشفافية والتعليقات التوضيحية وJavaScript، ثم توليد نسخ أرشيفية نظيفة بمعيار `PDF/A-2b` / `PDF/A-3b`.
+* **الطمس الدائم والتعقيم والتشفير**: طمس تشفيري دائم (`Shift+R`) مع البحث عن المعلومات الشخصية الحساسة PII (أرقام الضمان الاجتماعي، البطاقات، البريد الإلكتروني، الهواتف، التعبيرات النمطية)، وتعقيم عميق للمستند، وتشفير AES-256 مع خزينة محلية، والوضع الآمن.
 
-### التعرف الضوئي على الحروف والتعليقات التوضيحية والقياس
-*   **محرك OCR متدفّق**: تعرف ضوئي على الحروف متعدد الخيوط مع شريط تقدم مباشر وإمكانية الإيقاف المؤقت/الاستئناف و7 نماذج لغوية عصبية
-*   **أداة منطقة OCR (`O`)**: استخراج فوري للنص من منطقة محددة ومفتّش طبقة الثقة (`Ctrl+Alt+O`)
-*   **الملاحظات اللاصقة والأختام**: ملاحظات قابلة للتخصيص مع بيانات المؤلف وردود متسلسلة وشريط جانبي للتعليقات التوضيحية، وأختام اعتماد متجهية (معتمد، سري، مسودة، وأختام ديناميكية بالمستخدم والتاريخ)
-*   **القياس الدقيق**: مسطرة قياس المسافات (`U`) مع معايرة المقياس وقياس مساحة المضلعات (`A`)
+### التعرف الضوئي على الحروف (OCR) وتنظيف الممسوحات والتعليقات والقياس
+* **التعرف الضوئي المتدفق وتصدير PDF قابل للبحث**: محرك OCR متعدد الخيوط يغطي نماذج لغات الواجهة الـ 20 جميعها مع مؤشر تقدم فوري وإمكانية الإيقاف المؤقت والاستئناف، و**أداة منطقة OCR (`O`)**، وفاحص مستوى الثقة (`Ctrl+Alt+O`)، وخيار مخصص لـ **تصدير OCR إلى PDF قابل للبحث** مع ملف نصي جانبي اختياري.
+* **تنظيف الممسوحات الضوئية وتعديل الميل التلقائي**: تصحيح الميل التلقائي، وإزالة الحواف السوداء، وتبييض الخلفية، وتحسين التباين، وإزالة النقاط الشائبة، وأنماط التدرج الرمادي التكيفي والأبيض والأسود مع معاينة حية قبل وبعد.
+* **الملاحظات اللاصقة والأختام وأدوات القياس**: ملاحظات لاصقة قابلة للنقل وتغيير الحجم مع الحفاظ على نسبة العرض إلى الارتفاع متاحة في **وضعي العرض والتحرير معاً** مع دعم الحذف وبيانات المؤلف والردود؛ وأختام اعتماد متجهة؛ وأداتي مسطرة المسافة (`U`) ومساحة المضلع (`A`).
 
-### الفحص والتصدير وسير عمل المطورين
-*   **مفتّش المستند (`Ctrl+I`) والطبقات**: خصائص المستند وتوزيع الحجم ومفتّش الخطوط والمرفقات المدمجة ومفتّش Xref الخام ولوحة تبديل طبقات PDF (OCG)
-*   **الضغط وفحص الجودة**: ضغط ملفات PDF مع محدّد الحجم المستهدف والمقارنة البصرية جنبًا إلى جنب
-*   **التصدير الأصلي (`anyconvert`)**: تصدير ملفات PDF إلى صيغ DOCX وPPTX وODT وODP وTXT دون الحاجة إلى LibreOffice
-*   **دعم SyncTeX ثنائي الاتجاه**: آلية IPC بنسخة واحدة عبر `--synctex-forward` مع نبضة تمييز، وبحث عكسي عبر `Ctrl+Click` وقائمة السياق مع إعدادات مسبقة لمحررات خارجية، وإعادة تحميل تلقائية فورية لملف PDF بتأخير ارتداد قدره 400 ms
-*   **التراجع والإعادة متعدد المستويات**: سجل شامل للتراجع والإعادة (`Ctrl+Z` / `Ctrl+Y`)
+### الأتمتة والأداء والتوطين والمنصة
+* **طابور المعالجة المجمعة**: معالجة مجلدات أو ملفات PDF محددة خارج خيط الواجهة للضغط أو OCR أو العلامات المائية/Bates أو الحماية بـ AES-256 أو التسوية أو تنظيف الممسوحات أو التصدير عبر `anyconvert` مع حالة لكل ملف وعزل للأخطاء واستهلاك محدود للذاكرة.
+* **فاحص المستند (`Ctrl+I`) والضغط وSyncTeX**: تفصيل الحجم، وفاحص الخطوط والمرفقات وجداول xref الخام، وطبقات PDF (OCG)، ومُحلِّل الضغط للحجم المستهدف مع المقارنة المرئية، ودعم SyncTeX ثنائي الاتجاه (`--synctex-forward` + إعادة التحميل التلقائي الفوري).
+* **إعادة تعيين اختصارات لوحة المفاتيح والتفضيلات (`Ctrl+,`)**: تبويب اختصارات مخصص قابل للبحث مع اكتشاف التعارضات وإعادة الربط الفوري، وشريط أدوات جانبي وتخطيطات قوائم قابلة للتخصيص، ودليل البدء السريع (`F1`)، والوضع الاقتصادي، وتدرج HiDPI/4K.
+* **توطين لـ 20 لغة ودعم الكتابة من اليمين إلى اليسار (RTL)**: تكافؤ تام في الواجهة وملف README عبر اللغات الإنجليزية والتركية والفرنسية والألمانية والإسبانية والإيطالية والروسية واليابانية والصينية المبسطة والصينية التقليدية والكورية والبرتغالية (البرازيل) والبولندية والأوكرانية والهولندية والتشيكية والإندونيسية والفيتنامية والهندية والعربية (مع عكس اتجاه الواجهة RTL في GTK4 وتشكيل الأحرف).
+* **محرك أداء الملفات الضخمة**: مسار سريع دون استخراج في وضع العرض لملفات PDF الممسوحة ضوئياً أو المزودة بـ OCR الضخمة، ومقابض عمال خالية من الأقفال، وفك ترميز كسول للصور، وذاكرات تخزين مؤقت LRU محدودة السعة، وتصيير عبر جداول البحث المتجهة (LUT).
 
-### الأداء والتوطين والمنصة
-*   **محرك الأداء والذاكرة للملفات الكبيرة**: مسار سريع دون استخراج في وضع العرض لملفات PDF الممسوحة ضوئيًا / المعالجة بـ OCR بحجم 30 MB إلى 247 MB، ومقابض عمال خالية من الأقفال، ومجمع تصيير متعدد الأنوية، وتحميل كسول للصور، وذاكرات تخزين مؤقت LRU محدودة، ومرشحات ألوان وتحويل طباعة متجهية عبر LUT، ومربعات حوار ثقيلة غير حاجزة
-*   **توطين بعشر لغات**: تكافؤ كامل في الواجهة وملف README عبر اللغات الإنجليزية والتركية والفرنسية والألمانية والإسبانية والإيطالية والروسية واليابانية والصينية والكورية
-*   **التفضيلات والإرشاد**: نافذة تفضيلات Libadwaita مخصصة (`Ctrl+,`) مع ترتيب ورؤية قابلة للتخصيص لشريط الأدوات الجانبي، وإعدادات مسبقة لسير العمل، وتخطيطات لقائمة الهامبرغر، وتبويبات رأس علوية متناسقة عبر جميع اللغات، وتبديل تلقائي إلى أداة التحديد (مع تجاوز عبر `Shift`)، ودليل بدء سريع تفاعلي من 4 تبويبات (`F1` / `Ctrl+F`)
-*   **التكامل مع سطح المكتب والوضع الاقتصادي**: وضع اقتصادي / للأجهزة منخفضة الموارد، وتحجيم كسري HiDPI / 4K / Retina، وبيانات تحديث تلقائي `gh-releases-zsync` لحزمة AppImage مع ملفات `.zsync`، وأيقونة `.DirIcon` مدمجة لمصغّرات مدير الملفات
+---
 
-### تصدير المستند الأصلي (anyconvert)
+<a id="export"></a>
 
-يتضمن word-sys's PDF Editor محرك المستندات المكتوب بالكامل بلغة Python [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) لتصدير ملفات PDF دون الاعتماد على برامج خارجية مثل LibreOffice.
+## التصدير الأصلي للمستندات (`anyconvert`)
 
-الصيغ المدعومة:
-*   **Microsoft Word (`.docx`)**
-*   **Microsoft PowerPoint (`.pptx`)**
-*   **OpenDocument Text (`.odt`)**
-*   **OpenDocument Presentation (`.odp`)**
-*   **نص عادي (`.txt`)**
+يتضمن محرر word-sys's PDF Editor محرك [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) المكتوب بلغة بايثون الخالصة لتصدير ملفات PDF إلى **15 تنسيقاً** دون أي اعتماد خارجي على LibreOffice.
 
-أوضاع التحويل:
-*   **لوحة دقيقة بالبكسل (`mode='canvas'`)**: تحافظ على المواضع البصرية الدقيقة بنسبة 1:1 للنصوص والأشكال والصور. يُوصى بها لملفات PDF المُحرّرة.
-*   **التدفق الدلالي (`mode='flow'`)**: يعيد بناء العناوين والفقرات وبنية النص القابلة لإعادة التدفق.
+| الفئة | التنسيقات |
+| :--- | :--- |
+| **المكتبية والمستندات** | Microsoft Word (`.docx`)، PowerPoint (`.pptx`)، OpenDocument Text (`.odt`)، Presentation (`.odp`)، Rich Text (`.rtf`)، نص عادي (`.txt`) |
+| **الويب والنشر** | HTML5 (`.html`)، Markdown GFM (`.md`)، EPUB 3 (`.epub`)، رسوم متجهة قابلة للتحجيم (`.svg`) |
+| **التنضيد الطباعي والمهيكل** | Typst (`.typ`)، LaTeX (`.tex`)، JSON AST (`.json`) |
+| **الجداول والبيانات** | CSV (`.csv`)، جداول Excel (`.xlsx`) |
 
-يمكن أيضًا تشغيل anyconvert بصورة مستقلة من سطر الأوامر:
+**أوضاع التحويل:**
+* **لوحة دقيقة البكسل (`mode='canvas'`)**: تحافظ على التموضع البصري الدقيق بنسبة 1:1 للنصوص والأشكال والصور. يُنصح به لملفات PDF المحررة والتخطيطات الثابتة.
+* **تدفق دلالي (`mode='flow'`)**: يعيد بناء العناوين والفقرات والجداول والبنية القابلة لإعادة التدفق. يُنصح به لتنسيقات Word وMarkdown وHTML5 وEPUB 3.
+
+**الاستخدام المستقل من سطر الأوامر:**
 ```bash
 anyconvert input.pdf -f docx -m canvas -o output.docx
+anyconvert input.pdf -f epub -m flow -o book.epub
+anyconvert input.pdf -f xlsx -o tables.xlsx
 ```
 
 ---
 
+<a id="headless-cli"></a>
+
+## واجهة سطر الأوامر (Headless CLI)
+
+نفّذ مهام سير عمل PDF مباشرة من السكربتات أو بيئات التكامل المستمر (CI) أو الطرفية دون تشغيل واجهة GTK الرسومية. يتطلب الكتابة فوق ملف موجود تمرير الخيار `--force`؛ مرّر `--json` للحصول على مخرجات مقروءة آلياً.
+
+```bash
+word-sys-pdf-editor --info input.pdf --json
+word-sys-pdf-editor --merge a.pdf b.pdf -o combined.pdf
+word-sys-pdf-editor --split input.pdf --ranges "1-3,4-6" -o out_dir/
+word-sys-pdf-editor --compress input.pdf --preset balanced -o compact.pdf
+word-sys-pdf-editor --ocr scan.pdf --lang eng -o searchable.pdf
+word-sys-pdf-editor --export input.pdf --format md --mode flow -o output.md
+word-sys-pdf-editor --pdfa input.pdf --profile 2b -o archival.pdf
+word-sys-pdf-editor --watermark input.pdf --text "CONFIDENTIAL" --tiled -o stamped.pdf
+word-sys-pdf-editor --extract-tables report.pdf -o tables.xlsx
+```
+
+---
+
+<a id="installation"></a>
+
 ## التثبيت
 
-توجد عدة طرق لتثبيت word-sys's PDF Editor على نظامك:
-
-### 1. Flatpak / Flathub (الطريقة الموصى بها)
-
-يتوفر word-sys's PDF Editor رسميًا على [Flathub](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor).
+### 1. Flatpak / Flathub (موصى به)
 
 <a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="التنزيل من Flathub" width="190"/></a>
 
-التثبيت باستخدام Flatpak:
 ```bash
 flatpak install flathub io.github.word_sys.word-sys-pdf-editor
-```
-
-تشغيل التطبيق:
-```bash
 flatpak run io.github.word_sys.word-sys-pdf-editor
 ```
 
 ---
 
-### 2. حزمة Debian / Ubuntu / Pardus (.deb)
+### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-تُعد هذه الطريقة أسهل مسار للتثبيت على توزيعات Debian وUbuntu وPardus.
+نزّل `word-sys-pdf-editor_1.14.0_amd64.deb` (أو `_arm64.deb`) من [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases)، ثم نفّذ:
 
-1.  نزّل أحدث حزمة `.deb` من صفحة [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). يكون اسم الملف عادةً `word-sys-pdf-editor_1.13.0_amd64.deb` (أو `_arm64.deb` لمعمارية ARM64).
+```bash
+sudo apt update
+sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+```
 
-    > [!TIP]
-    > **استخدم الإصدار 1.13.0** للحصول على التجربة الأكثر استقرارًا: ابحث عن `word-sys-pdf-editor_1.13.0_amd64.deb` في صفحة الإصدارات.
+إذا أبلغ `apt` عن اعتماديات نظام مفقودة، فنفّذ `sudo apt --fix-broken install`.
 
-2.  افتح الطرفية في المجلد الذي نزّلت فيه ملف `.deb`.
-3.  شغّل الأمر التالي لتثبيت الحزمة:
-    ```bash
-    sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
-    ```
-    *(ملاحظة: استبدل `word-sys-pdf-editor_1.13.0_amd64.deb` بالاسم الدقيق للملف الذي نزّلته إذا كان مختلفًا، مثل نسخة `arm64`.)*
-4.  إذا واجهت خطأ في الاعتماديات أثناء التثبيت، فقد يكون ذلك بسبب خلل موجود مسبقًا في حزم النظام؛ جرّب أولًا تشغيل الأمر التالي لإصلاح الاعتماديات المفقودة أو المشكلات في الحزم الأخرى:
-    ```bash
-    sudo apt --fix-broken install
-    ```
-5.  بعد اكتمال التثبيت، يمكنك تشغيل word-sys's PDF Editor من قائمة التطبيقات لديك.
-
-#### 2.1. بناء حزمة `.deb` بنفسك
+<details>
+<summary>بناء حزمة <code>.deb</code> من المصدر</summary>
 
 ```sh
 sudo apt install build-essential debhelper
@@ -168,261 +205,136 @@ git archive HEAD | tar -x -C "$build_dir/src"
 ls -lh "$build_dir"/*.deb
 ```
 
----
-
-### 3. حزمة AppImage والإصدار الثنائي
-
-تُعد هذه الطريقة أسهل مسار قابل للاستخدام على جميع توزيعات Linux.
-
-1.  نزّل أحدث ملف `.AppImage` (مع ملف البيانات الوصفية المرافق `.AppImage.zsync` للتحديثات التفاضلية التلقائية في AppManager / AppImageUpdate) أو حزمة `*-linux-*.tar.gz` من صفحة [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). يكون اسم الملف عادةً `word-sys-pdf-editor-x86_64.AppImage` (أو `-aarch64.AppImage`) أو `word-sys-pdf-editor-linux-x86_64.tar.gz`.
-
-    > **استخدم الإصدار 1.13.0** للحصول على التجربة الأكثر استقرارًا: ابحث عن الوسم `v1.13.0` في صفحة الإصدارات.
-
-#### أ. تثبيت AppImage
-
-1. افتح الطرفية في المجلد الذي نزّلت فيه ملف `word-sys-pdf-editor-x86_64.AppImage`.
-
-2. شغّل هذا الأمر لجعله قابلًا للتنفيذ:
-    ```bash
-    chmod +x word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-3. انقر نقرًا مزدوجًا على ملف AppImage أو شغّله من الطرفية:
-    ```bash
-    ./word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-#### ب. تثبيت الإصدار الثنائي (tar.gz)
-
-1. افتح الطرفية في المجلد الذي نزّلت فيه ملف `word-sys-pdf-editor-linux-x86_64.tar.gz`.
-
-2. فك ضغط الأرشيف:
-    ```bash
-    tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
-    ```
-
-3. انتقل إلى المجلد المُستخرج:
-    ```bash
-    cd AppDir
-    ```
-
-4. اجعل ملف AppRun قابلًا للتنفيذ:
-    ```bash
-    chmod +x AppRun
-    ```
-
-5. شغّل التطبيق:
-    ```bash
-    ./AppRun
-    ```
+</details>
 
 ---
 
-### 4. التثبيت اليدوي (للمطورين أو لمن يرغب في البناء من المصدر)
+### 3. AppImage والأرشيف الثنائي (`tar.gz`)
 
-تناسب هذه الطريقة المستخدمين الذين يرغبون في تشغيل التطبيق مباشرةً من الشيفرة المصدرية أو المساهمة في تطويره.
+نزّل `word-sys-pdf-editor-x86_64.AppImage` (أو `-aarch64.AppImage`) من [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases). تتيح ملفات `.AppImage.zsync` المرفقة التحديث التلقائي بالفروقات في AppManager / AppImageUpdate.
 
-> [!TIP]
-> للحصول على تجربة مستقرة، استخدم الوسم **v1.13.0** عند الاستنساخ. إذا كنت ترغب في اختبار أحدث تغييرات التطوير، يمكنك استنساخ الفرع `main` مباشرةً — لكن لاحظ أنه قد يكون أقل استقرارًا.
+```bash
+chmod +x word-sys-pdf-editor-x86_64.AppImage
+./word-sys-pdf-editor-x86_64.AppImage
+```
 
----
+<details>
+<summary>استخدام الأرشيف الثنائي المحمول (<code>tar.gz</code>)</summary>
 
-#### Pardus 23.4 وDebian 12 وUbuntu < 24.04 — التثبيت اليدوي
+```bash
+tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
+cd AppDir
+chmod +x AppRun
+./AppRun
+```
 
-1.  **تثبيت الاعتماديات المطلوبة:**
-    تأكد من تثبيت الحزم التالية على نظامك عبر تشغيل هذا الأمر في الطرفية:
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
-
-2.  **تنزيل الشيفرة المصدرية:**
-
-    **موصى به (الإصدار المستقر v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-    **للاختبار / أحدث نسخة تطوير (قد تكون غير مستقرة):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-3.  **إنشاء بيئة افتراضية وتفعيلها (موصى به):**
-    يساعد إنشاء بيئة افتراضية داخل مجلد المشروع على عزل اعتماديات Python عن التثبيتات على مستوى النظام.
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(يمكنك استخدام `deactivate` لاحقًا للخروج من البيئة الافتراضية.)*
-
-4.  **تثبيت اعتماديات Python:**
-    ثبّت اعتماديات Python الأساسية (PyMuPDF وnumpy وanyconvert وcryptography وPillow وpyhanko وpython-pkcs11 وcertifi):
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
-    ```
-
-5.  **تشغيل التطبيق:**
-    من المجلد الجذري للمشروع (حيث استخرجت الشيفرة المصدرية أو استنسختها)، شغّل:
-    ```bash
-    python3 run-editor.py
-    ```
+</details>
 
 ---
 
-#### Ubuntu 24.04+ وDebian 13 Trixie — التثبيت اليدوي
+### 4. التثبيت اليدوي (من المصدر)
 
-1.  **تثبيت الاعتماديات المطلوبة:**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
+> [!NOTE]
+> استخدم `--branch v1.14.0` للإصدار المستقر، أو احذف `--branch` لمتابعة أحدث فرع تطويري `main`.
 
-2.  **تنزيل الشيفرة المصدرية:**
+<details>
+<summary><strong>Pardus 23.4 وDebian 12 وUbuntu أقدم من 24.04</strong></summary>
 
-    **موصى به (الإصدار المستقر v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-    **للاختبار / أحدث نسخة تطوير (قد تكون غير مستقرة):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-3.  **إنشاء بيئة افتراضية وتفعيلها:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(يمكنك استخدام `deactivate` لاحقًا للخروج من البيئة الافتراضية.)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
+python3 run-editor.py
+```
 
-4.  **تثبيت اعتماديات Python:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-5.  **تشغيل التطبيق:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Ubuntu 24.04+ وDebian 13 Trixie</strong></summary>
 
----
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-#### Arch Linux ومشتقاته — التثبيت اليدوي
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-1.  **تنزيل الشيفرة المصدرية:**
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-    **موصى به (الإصدار المستقر v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+</details>
 
-    **للاختبار / أحدث نسخة تطوير (قد تكون غير مستقرة):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+<details>
+<summary><strong>Arch Linux وتوزيعاته المشتقة (من المصدر)</strong></summary>
 
+```bash
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-2.  **إنشاء بيئة افتراضية وتفعيلها:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(يمكنك استخدام `deactivate` لاحقًا للخروج من البيئة الافتراضية.)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-3.  **تثبيت اعتماديات Python:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-4.  **تشغيل التطبيق:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Arch Linux وتوزيعاته المشتقة (مستودع AUR غير الرسمي)</strong></summary>
 
-**تهانينا! لقد شغّلت word-sys's PDF Editor بنجاح!**
+> [!CAUTION]
+> **حزم طرف ثالث غير رسمية**: لم يتم إنشاء حزم AUR هذه أو اختبارها أو صيانتها من قِبل مؤلف word-sys's PDF Editor. افحص ملف `PKGBUILD` الخاص بها قبل التثبيت، وأبلغ عن مشكلات حزم AUR لمشرفي AUR المعنيين. تُبنى الإصدارات الرسمية حصرياً عبر GitHub Actions في صفحة الإصدارات (Releases).
 
----
+```bash
+# حزمة المصدر
+yay -S word-sys-pdf-editor      # أو: paru -S word-sys-pdf-editor
+# الحزمة الثنائية
+yay -S word-sys-pdf-editor-bin  # أو: paru -S word-sys-pdf-editor-bin
+```
 
-#### Arch Linux ومشتقاته — من AUR
+أو قم بالبناء يدوياً باستخدام `makepkg`:
+```bash
+git clone https://aur.archlinux.org/word-sys-pdf-editor
+cd word-sys-pdf-editor && makepkg -sfi
+```
 
-#### هذه الحزم لم أنشئها أنا ولا أتولى صيانتها! يُرجى التحقق منها على AUR للتأكد من سلامتها، فأنا غير مسؤول عن أي شيء يحدث أو قد يحدث بعد التثبيت من AUR لأنني لست منشئ تلك الحزم ولا مشرفًا عليها، ولم أختبرها بنفسي، لذا توخَّ الحذر! تواصل مع مشرفي الحزم لأي مشكلة متعلقة بـ AUR وليس معي! أنا لست مستخدمًا لـ Arch، لذا لا تتوقع أنني أنشئ حزم AUR أو أصونها! جميع الحزم الرسمية تُبنى بواسطة GitHub Actions في صفحة الإصدارات!
-
-1.  **التنزيل والبناء والتثبيت:**
-
-    ```bash
-    git clone https://aur.archlinux.org/word-sys-pdf-editor
-    makepkg -sfi
-    ```
-
-    يمكن لمستخدمي أداة yay المساعدة لـ AUR بناؤه وتثبيته باستخدام:
-    
-    ```bash
-    yay -S word-sys-pdf-editor
-    ```
-    
-    أو إذا كنت تفضل استخدام paru:
-    
-    ```bash
-    paru -S word-sys-pdf-editor
-    ```
-    أو يمكنك استخدام حزمة -bin على AUR:
-    
-    ```bash
-    yay -S word-sys-pdf-editor-bin
-    ```
-    
-    أو إذا كنت تفضل استخدام paru:
-    
-    ```bash
-    paru -S word-sys-pdf-editor-bin
-    ```
-
-
-2.  **تشغيل التطبيق:**
-    ```bash
-    word-sys-pdf-editor
-    ```
-
-    *يمكنك أيضًا استخدام مشغّل التطبيقات لديك لتشغيل word-sys's PDF Editor*
+</details>
 
 ---
 
 ## الإبلاغ عن الأخطاء والملاحظات
 
-إذا واجهت أي أخطاء، أو كان لديك طلب لميزة جديدة، أو أردت إرسال ملاحظات عامة، فيُرجى استخدام قسم [**مشكلات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/issues).
+أبلغ عن الأخطاء أو اطلب ميزات جديدة أو شارك ملاحظاتك عبر [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues).
 
----
+<a id="contributing"></a>
 
 ## المساهمة
 
-word-sys's PDF Editor مشروع مفتوح المصدر ويرحّب بالمساهمات! إذا كنت ترغب في المساهمة، فاتبع الخطوات التالية:
+المساهمات مرحب بها!
 
-1.  انسخ هذا المستودع (Fork).
-2.  أنشئ فرعك الخاص لميزة جديدة أو لإصلاح خطأ (`git checkout -b feature/new-feature` أو `git checkout -b fix/bug-name`).
-3.  أجرِ تعديلاتك وأودِعها (`git commit -am 'Added new feature'`).
-4.  ادفع فرعك إلى GitHub (`git push origin feature/new-feature`).
-5.  افتح طلب سحب (Pull Request).
+1. أنشئ نسخة متفرعة (Fork) من هذا المستودع.
+2. أنشئ فرعاً للميزة أو لإصلاح الخطأ (`git checkout -b feature/my-feature`).
+3. اعتمد تغييراتك (`git commit -am "Add my feature"`).
+4. ادفع التغييرات إلى نسختك المتفرعة (`git push origin feature/my-feature`).
+5. افتح طلب سحب (Pull Request).
 
----
+## الترخيص
 
-## الرخصة
-
-يخضع هذا المشروع لرخصة [**GNU General Public License v3.0 or later**](LICENSE).
-
----
+مرخّص بموجب [**رخصة جنو العمومية الإصدار 3.0 أو أحدث (GPL-3.0-or-later)**](LICENSE).

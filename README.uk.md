@@ -1,161 +1,198 @@
-**Languages:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+**Мови:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" alt="word-sys's PDF Editor Logo" width="160" height="160"/>
 
 # word-sys's PDF Editor
-<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
 
+**Швидкий редактор PDF і програма для читання електронних книг із відкритим кодом на GTK4 і Libadwaita для Linux**
+
+[![GitHub Release](https://img.shields.io/github/v/release/word-sys/word-sys-pdf-editor?label=release)](https://github.com/word-sys/word-sys-pdf-editor/releases)
+[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPLv3+-blue.svg)](LICENSE)
-[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 
-**word-sys's PDF Editor** — це простий і зручний інструмент, розроблений для Pardus, Debian та інших дистрибутивів Linux, зосереджений на редагуванні тексту, зображень та об'єктів у PDF-файлах. Створений з нуля в дусі #MilliTeknolojiHamlesi та TEKNOFEST 2025, щоб задовольнити потребу в простому, безкоштовному PDF-редакторі з відкритим вихідним кодом в екосистемі Linux, word-sys's PDF Editor підходить як корпоративним, так і індивідуальним користувачам, виконує більшість важливих і повсякденних завдань, доступних у платних PDF-редакторах, і пропонує багато простих у використанні функцій, зокрема підтримку інтерфейсу турецькою мовою — а також здобув **ПЕРШЕ МІСЦЕ** на конкурсі розробки TEKNOFEST 2025 Pardus.
+[Основне](#highlights) · [Знімки екрана](#screenshots) · [Ключові можливості](#key-features) · [Експорт і електронні книги](#export) · [Автономний CLI](#headless-cli) · [Встановлення](#installation) · [Участь у розробці](#contributing)
 
-Розробник: **Barın Güzeldemirci (word-sys)**  
-Ліцензія: **GPL-3.0-or-later**
+</div>
 
 ---
+
+**word-sys's PDF Editor** — це сучасний і зручний редактор PDF, створений для робочих столів Pardus, Debian та Linux. Розроблений з нуля в дусі **#MilliTeknolojiHamlesi** та **TEKNOFEST 2025**, щоб запропонувати потужну, безкоштовну альтернативу з відкритим вихідним кодом платним пакетам для роботи з PDF у Linux, він підходить як для особистого, так і для корпоративного використання — і здобув **ПЕРШЕ МІСЦЕ** на конкурсі розробки **TEKNOFEST 2025 Pardus Development Competition**.
+
+**Розробник:** Barın Güzeldemirci (word-sys) · **Ліцензія:** [GPL-3.0-or-later](LICENSE) · **Мови:** 20 локалізацій інтерфейсу та README (включно з арабською RTL)
 
 > [!TIP]
-> **Рекомендований стабільний випуск: v1.13.0** — для максимально стабільної роботи наполегливо рекомендується використовувати версію **1.13.0**. Подробиці щодо встановлення цієї версії дивіться в розділах нижче.
+> **Рекомендований стабільний випуск: v1.14.0** — Для найстабільнішої роботи встановіть **v1.14.0** через Flathub, `.deb` або AppImage. Див. розділ [Встановлення](#installation) нижче.
 
 ---
 
-## Скриншоти
+<a id="highlights"></a>
 
-| **Редагування форматованого тексту на місці та вкладки документів** | **Екран привітання та центр керування документами** |
+## Основне
+
+| Редагування та читання | Робота з документами | Автоматизація, безпека та мови |
+| :--- | :--- | :--- |
+| Вбудоване редагування форматованих текстових блоків і переформатування наживо | Повноекранний органайзер сторінок (`Arranger Mode`) | Автономний CLI та швидкі дії файлового менеджера |
+| Читалка електронних книг (EPUB 3, FB2, MOBI, MD, DOCX, ODT, RTF, CBZ) | Нативний експорт у 15 форматів через `anyconvert` (без LibreOffice) | Черга пакетної обробки та відновлення після збоїв |
+| Вбудоване редагування зображень (обрізання, поворот, віддзеркалення, прозорість, відтінки сірого) | Інтелектуальне видобування таблиць (`CSV`, `TSV`, `XLSX`) | Перевірка відповідності та архівний експорт PDF/A-2b/3b |
+| Режим презентації / слайд-шоу (`F5`) із лазерною указкою | Очищення сканів, автовирівнювання та експорт OCR у PDF із можливістю пошуку | Підписання PAdES, апаратні токени PKCS#11 HSM, AES-256 і цензурування |
+| Стандартні кольори інструментів і рухомі/змінювані за розміром нотатки | Порівняння PDF поруч та спуск смуг N-Up / буклет | Перепризначення гарячих клавіш і 20 мов (вкл. арабську RTL) |
+
+---
+
+<a id="screenshots"></a>
+
+## Знімки екрана
+
+| **Вбудоване форматоване редагування тексту та вкладки кількох документів** | **Вітальний екран і центр документів** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Редагування форматованого тексту на місці та вкладки документів" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Екран привітання та центр керування документами" width="450"/></a> |
-| **Режим двох сторінок поруч (книжковий розворот)** | **Незалежний двопанельний розділений вигляд** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Режим двох сторінок поруч (книжковий розворот)" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Незалежний двопанельний розділений вигляд" width="450"/></a> |
-| **Розумний темний режим читання** | **Текстовий шар OCR та інспектор достовірності** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Розумний темний режим читання" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Текстовий шар OCR та інспектор достовірності" width="450"/></a> |
-| **Порівняння PDF поруч (візуальна та текстова різниця)** | **Палітра команд із нечітким пошуком (`Ctrl+K`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Порівняння PDF поруч" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Палітра команд із нечітким пошуком" width="450"/></a> |
-| **Діалог розділення, вилучення та спуску смуг** | **Пакетні водяні знаки, колонтитули та нумерація Бейтса** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Діалог розділення, вилучення та спуску смуг" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Пакетні водяні знаки, колонтитули та нумерація Бейтса" width="450"/></a> |
-| **Властивості документа, розбивка розміру та інспектор шрифтів** | **Вбудований діалог експорту документів (`anyconvert`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Властивості документа, розбивка розміру та інспектор шрифтів" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Вбудований діалог експорту документів" width="450"/></a> |
-| **Діалог цифрового підпису PAdES та апаратного токена** | **Криптографічна перевірка підпису та деталі RFC 3161** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="Діалог цифрового підпису PAdES та апаратного токена" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Криптографічна перевірка підпису та деталі RFC 3161" width="450"/></a> |
-| **Діалог створення нового документа з налаштуванням параметрів** | **Інтерактивний посібник швидкого старту та комбінації клавіш (`F1`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Діалог створення нового документа з налаштуванням параметрів" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Інтерактивний посібник швидкого старту та комбінації клавіш" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Вбудоване форматоване редагування тексту та вкладки кількох документів" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Вітальний екран і центр документів" width="450"/></a> |
+| **Двосторінковий режим розвороту книги** | **Незалежний двопанельний розділений перегляд** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Двосторінковий режим розвороту книги" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Незалежний двопанельний розділений перегляд" width="450"/></a> |
+
+<details>
+<summary><strong>Переглянути всі 16 знімків екрана</strong> (Темний режим читання, OCR, Порівняння, Палітра команд, Спуск смуг, Водяні знаки, Експорт, Підписи, Швидкий посібник)</summary>
+
+<br/>
+
+| **Розумний темний режим читання** | **Текстовий шар OCR та інспектор впевненості** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Розумний темний режим читання" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="Текстовий шар OCR та інспектор впевненості" width="450"/></a> |
+| **Порівняння PDF поруч (візуальне та текстове порівняння)** | **Нечітка палітра команд (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="Порівняння PDF поруч" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Нечітка палітра команд" width="450"/></a> |
+| **Діалог розділення, видобування та спуску смуг** | **Пакетні водяні знаки, колонтитули та нумерація Бейтса** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Діалог розділення, видобування та спуску смуг" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Пакетні водяні знаки, колонтитули та нумерація Бейтса" width="450"/></a> |
+| **Властивості документа, розподіл розміру та інспектор шрифтів** | **Діалог нативного експорту документів (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Властивості документа, розподіл розміру та інспектор шрифтів" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Діалог нативного експорту документів" width="450"/></a> |
+| **Діалог цифрового підпису PAdES і апаратного токена** | **Криптографічна перевірка підпису та деталі RFC 3161** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="Діалог цифрового підпису PAdES і апаратного токена" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Криптографічна перевірка підпису та деталі RFC 3161" width="450"/></a> |
+| **Налаштовуваний діалог створення нового документа** | **Інтерактивний посібник швидкого старту та гарячі клавіші (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Налаштовуваний діалог створення нового документа" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Інтерактивний посібник швидкого старту та гарячі клавіші" width="450"/></a> |
+
+</details>
 
 ---
 
-## Основні можливості
+<a id="key-features"></a>
 
-### Редагування тексту, макет і дизайн
-*   **Безшовне редагування форматованого тексту та переформатування блоків**: прозорий вбудований редактор із 8 кутовими й бічними маркерами зміни розміру, миттєвим перенесенням тексту за шириною контейнера, стилізацією виділеного фрагмента (шрифт, розмір, колір, жирний, курсив, підкреслення, закреслення, гіперпосилання, верхній і нижній індекс, міжсимвольний інтервал і горизонтальне масштабування для окремих слів), спливним меню **Більше форматів** (марковані й нумеровані списки, вирівнювання за шириною, міжрядковий і міжабзацний інтервали) та нативним записом багатофрагментного тексту в PDF через PyMuPDF
-*   **Редагування об'єктів і вмісту**: виділяйте, редагуйте, видаляйте або додавайте текстові блоки, виконуйте точне виділення окремих слів із підсвічуванням, вільно переміщуйте та змінюйте стиль об'єктів на сторінці
-*   **Рушій шрифтів**: зіставлення сімейства та ширини шрифтів на базі Linux Fontconfig (`fc-match`)
-*   **Зображення та векторна графіка**: вставляйте зображення зі збереженням альфа-прозорості, додавайте фігури (прямокутники, еліпси, галочки, хрестики) та малюйте від руки інструментами «Перо» й «Маркер» зі згладжуванням Безьє та векторним масштабуванням
-*   **Інструмент клонування та латки (`C`)**: акуратне взяття зразка фону з миттєвим введенням тексту поверх нього (`Enter` / `T`)
-*   **Символи та спецсимволи**: вбудована вставка спеціальних символів, знаків та емодзі
+## Ключові можливості
 
-### Читання, навігація та робочий простір
-*   **Перегляд документів і масштабування**: відкривайте, переглядайте, зберігайте та швидко зберігайте (`Ctrl+S`) PDF-файли з безперервним вертикальним прокручуванням, відсіканням рендерингу за межами області перегляду, спрямованим попереднім завантаженням і точним масштабуванням відносно курсора (`Ctrl+Scroll` і `Ctrl+ + / - / 0`)
-*   **Розширений режим читання та розділений вигляд (`F8`)**: комфортні фільтри Smart Dark-Invert, Sepia та High-Contrast, книжковий розворот із двох сторінок поруч і незалежний двопанельний розділений вигляд
-*   **Згортувана ліва бічна панель (`F9` / `Ctrl+\`)**: єдиний перемикач, що об'єднує мініатюри сторінок, інтерактивний редактор закладок / змісту (додавання, перейменування, зміна рівня вкладеності, переупорядкування, видалення, автогенерація із заголовків) і інтерактивні результати пошуку **Знайдені тексти** з фрагментами контексту
-*   **Пошук, посилання та палітра команд**: живий пошук за регулярними виразами (`.*`), палітра команд із нечітким пошуком (`Ctrl+K`), інтерактивні гіперпосилання `LINK_GOTO`, `LINK_NAMED` і URI, розумне візуальне виявлення посилань змісту на сторінці + вбудовування **Link In-Page TOC**, а також історія переходів `Alt+Left` / `Alt+Right`
-*   **Кілька вкладок і плаваючі палітри**: вкладки для кількох документів і відкріплювані компактні плаваючі панелі (сітка інструментів, верхня панель форматування та властивостей, ліва панель навігації, права панель анотацій) із кнопкою **Закріпити все**
+### Редагування тексту, зображення та дизайн
+* **Безшовне редагування форматованих текстових блоків і переформатування**: Прозорий вбудований редактор із 8 маркерами зміни розміру, динамічним переформатуванням за шириною контейнера, частковим стилюванням виділення (шрифти, розміри, кольори, жирний, курсив, підкреслення, закреслення, гіперпосилання, надрядковий і підрядковий індекси, міжсимвольний інтервал, горизонтальне масштабування для окремих слів), спливним меню **Більше форматування** (списки, вирівнювання за шириною, міжрядковий і міжабзацний інтервали) та нативним багатофрагментним записом у PDF через PyMuPDF.
+* **Вбудоване редагування зображень**: Недеструктивне інтерактивне обрізання, поворот на 90° за/проти годинникової стрілки, віддзеркалення по горизонталі/вертикалі, регулювання прозорості, перетворення у відтінки сірого, заміна на місці та **Зберегти зображення як** (`PNG`/`JPEG` зі збереженням альфа-каналу).
+* **Рушій шрифтів і формування тексту для різних писемностей**: Підбір шрифтів через Linux Fontconfig (`fc-match`) із повноцінним формуванням HarfBuzz/FriBidi та резервними шрифтами для латиниці, кирилиці, CJK, в'єтнамської, деванагарі та арабської писемностей.
+* **Векторна графіка, латка та символи**: Прямокутники, еліпси, галочки, хрестики, згладжені кривими Безьє Перо та Маркер для малювання від руки, **Інструмент клонування та латки (`C`)** з миттєвим набором поверх і вбудована палітра символів та спеціальних знаків.
+* **Налаштовувані стандартні кольори**: Задавайте стандартні кольори шрифту, пера, маркера, фігур і нотаток у Налаштуваннях для швидкого заповнення форм і розмітки.
 
-### Сторінки та інженерія документів
-*   **Створення та організація сторінок**: створюйте власні PDF-документи з автоматичною конвертацією одиниць (`mm`, `cm`, `in`, `pt`, `px`), додавайте, видаляйте, повертайте та візуально обрізайте сторінки або поля
-*   **Об'єднання та перенесення між вкладками**: об'єднуйте PDF-файли з перетягуванням для зміни порядку, перетягуйте сторінки між вкладками (із перемиканням вкладки при наведенні на 350 мс), використовуйте постійний буфер сторінок (`Ctrl+Shift+C` / `V` / `D`) і перенесення діапазону сторінок із повною підтримкою Undo/Redo
-*   **Розділення, спуск смуг і пакетна розмітка**: розділення PDF, вилучення сторінок, зміна розміру сторінок / N-Up / буклет, а також пакетне накладення водяних знаків, верхніх і нижніх колонтитулів, номерів сторінок і нумерації Бейтса
-*   **Порівняння PDF поруч**: візуальне та текстове порівняння з експортом структурованого звіту
+### Читання, електронні книги, презентації та робочий простір
+* **Плавний перегляд і поглиблене читання (`F8`)**: Безперервне вертикальне прокручування, рендеринг лише видимої області, фокусне масштабування (`Ctrl+Scroll` / `Ctrl+ + - 0`), фільтри Розумної темної інверсії, Сепії та Високого контрасту, двосторінковий розворот книги та двопанельний розділений перегляд.
+* **Читалка електронних книг із переформатуванням**: Відкривайте `EPUB 3`, `FB2`, `MOBI`, `HTML`, `CBZ`, `XPS`, `SVG`, `Markdown`, `TXT`, `DOCX`, `ODT` і `RTF` напряму з регульованою гарнітурою, розміром шрифту, висотою рядка, полями, відсотком прогресу читання наживо, навігацією за змістом, відновленням позиції читання та конвертацією в PDF і з PDF в один клік.
+* **Режим презентації / слайд-шоу (`F5`)**: Повноекранна презентація без рамок із навігацією клавіатурою/прокруткою, перемикачами порожнього екрана (`B`/`W`), таймером часу, лазерною указкою та тимчасовими рукописними позначками.
+* **Бічна панель, пошук і палітра команд**: Згортувана ліва бічна панель (`F9` / `Ctrl+\`) для мініатюр, редактора закладок/змісту (з автогенерацією із заголовків та виявленням посилань змісту на сторінці) і клікабельних результатів пошуку за регулярними виразами; нечітка палітра команд (`Ctrl+K`) зі швидким переходом до **Нотатки** та **Гарячих клавіш**, а також від'єднувані плаваючі панелі з кнопкою **Прикріпити всі**.
+* **Відновлення після збоїв і сесій**: Атомарні фонові знімки відновлення для змінених вкладок із запитом на відновлення після некоректного завершення та опційним повторним відкриттям попередньої сесії.
 
-### Форми, підписи та безпека
-*   **Інтерактивні форми AcroForms і форматований текст**: заповнюйте текстові поля, прапорці, перемикачі та розкривні списки безпосередньо в режимі перегляду, із підтримкою ISO 32000 Rich Text (`/RV`, `/DS`, синтезований `/AP /N`), плаваючою мініпанеллю форматування (`Ctrl+B` / `I` / `U`) та векторним зведенням (flattening)
-*   **Інтерактивний конструктор форм (`B`)**: створюйте, вирівнюйте, стилізуйте та налаштовуйте нові поля AcroForm
-*   **Цифрові підписи PAdES і позначки часу**: підписання за стандартом PAdES Baseline за допомогою програмних сертифікатів PKCS#12 і апаратних токенів / смарткарт PKCS#11 (HSM), криптографічні позначки часу RFC 3161 з користувацькою автентифікацією TSA, а також неблокуюча перевірка під час відкриття з банером статусу та інспектором сертифікатів X.509
-*   **Редагування (затирання), очищення та шифрування**: безповоротне криптографічне затирання даних (`Shift+R`) з автоматичним пошуком персональної інформації (SSN, кредитні картки, електронні адреси, телефони, регулярні вирази), глибоке очищення документа, шифрування паролем AES-256 із локальним захищеним сховищем і безпечне збереження / обмежений режим (Safe Mode)
+### Сторінки, таблиці та інженерія документів
+* **Повноекранний органайзер сторінок (Arranger Mode)**: Сітка мініатюр із множинним вибором ласо, масовим перетягуванням для зміни порядку, зворотним порядком, поворотом, дублюванням, видаленням, видобуванням, вставкою порожніх сторінок або зовнішніх PDF та **Чергуванням непарних/парних сторінок** для двостороннього сканування.
+* **Створення, об'єднання, розділення та спуск смуг**: Створення власних PDF (`mm`, `cm`, `in`, `pt`, `px`), об'єднання перетягуванням із діалогом при скиданні кількох файлів («Відкрити в окремих вкладках» або «Об'єднати в один PDF»), перетягування сторінок між вкладками та Буфер сторінок (`Ctrl+Shift+C`/`V`/`D`), розділення/видобування, зміна розміру, N-Up, спуск буклету й візуальне обрізання полів.
+* **Інтелектуальне видобування таблиць**: Виявлення сіток таблиць за допомогою PyMuPDF (`find_tables()`), попередній перегляд і перемикання таблиць на полотні та експорт у `CSV`, `TSV` або `XLSX`.
+* **Водяні знаки, колонтитули та нумерація Бейтса**: Пакетні текстові або графічні водяні знаки (по центру або плиткою) і 6-зонні колонтитули з живим полотном перегляду, номерами сторінок, нумерацією Бейтса та **Порівнянням PDF** поруч (звіт про візуальні та текстові відмінності).
 
-### OCR, анотації та вимірювання
-*   **Потоковий рушій OCR**: багатопотокове розпізнавання тексту з індикатором прогресу в реальному часі, паузою/відновленням і 7 нейромережевими мовними моделями
-*   **Інструмент області OCR (`O`)**: миттєве вилучення тексту з виділеної ділянки та інспектор шару достовірності (`Ctrl+Alt+O`)
-*   **Стікери та штампи**: налаштовувані нотатки з метаданими автора, гілками відповідей, бічною панеллю анотацій і векторними штампами погодження («Схвалено», «Конфіденційно», «Чернетка», а також динамічні штампи користувача й дати)
-*   **Точні вимірювання**: лінійка відстаней (`U`) із калібруванням масштабу та вимірювання площі багатокутника (`A`)
+### Форми, підписи, архівування та безпека
+* **Інтерактивні AcroForms і конструктор форм (`B`)**: Заповнення текстових полів, прапорців, перемикачів і розкривних списків із підтримкою форматованого тексту ISO 32000 (`/RV`, `/DS`, `/AP /N`) і міні-панеллю форматування, створення/стилізація нових полів або зведення у вектор.
+* **Цифрові підписи PAdES і позначки часу**: Підписання сертифікатами PKCS#12 або апаратними токенами PKCS#11 (HSM), додавання позначок часу RFC 3161 TSA та неблокуюча перевірка при відкритті з інспектором сертифікатів X.509.
+* **Перевірка PDF/A та архівний експорт**: Перевірка шрифтів, шифрування, метаданих XMP, колірних просторів, прозорості, анотацій і JavaScript, а також створення чистих архівних копій `PDF/A-2b` / `PDF/A-3b`.
+* **Цензурування, очищення та шифрування**: Безповоротне криптографічне цензурування (`Shift+R`) із пошуком персональних даних (SSN, картки, email, телефони, regex), глибоке очищення метаданих, шифрування AES-256 із локальним сховищем та Безпечний режим.
 
-### Інспектування, експорт і інструменти розробника
-*   **Інспектор документа (`Ctrl+I`) і шари**: властивості документа, розбивка розміру, інспектор шрифтів і вкладених файлів, інспектор сирих Xref-об'єктів і панель перемикання шарів PDF (OCG)
-*   **Стиснення та перевірка якості**: стиснення PDF із підбором цільового розміру та візуальним порівнянням поруч
-*   **Нативний експорт (`anyconvert`)**: експортуйте PDF у DOCX, PPTX, ODT, ODP і TXT без LibreOffice
-*   **Двосторонній SyncTeX**: `--synctex-forward` через IPC єдиного екземпляра з імпульсним підсвічуванням, зворотний пошук через `Ctrl+Click` і контекстне меню з пресетами зовнішніх редакторів, а також автоматичне перезавантаження PDF із затримкою 400 мс
-*   **Багаторівневе скасування/повтор**: повна історія дій Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)
+### OCR, очищення сканів, анотації та вимірювання
+* **Потокове OCR та експорт у PDF із можливістю пошуку**: Багатопотокове OCR із підтримкою моделей усіх 20 мов інтерфейсу з живим індикатором прогресу, паузою/відновленням, **Інструментом області OCR (`O`)**, інспектором впевненості (`Ctrl+Alt+O`) та окремою функцією **Експортувати OCR у PDF із пошуком** з опційним текстовим файлом.
+* **Очищення сканів і автовирівнювання**: Автоматичне вирівнювання перекосу, видалення чорних рамок, вибілювання фону, підвищення контрасту, видалення шумів та адаптивні пресети відтінків сірого/ЧБ із живим переглядом до/після.
+* **Нотатки, штампи та вимірювання**: Рухомі нотатки зі збереженням пропорцій при зміні розміру, доступні **як у режимі перегляду, так і в режимі редагування**, із видаленням, метаданими автора та відповідями; векторні штампи затвердження; інструменти Лінійка відстані (`U`) та Площа багатокутника (`A`).
 
-### Продуктивність, локалізація та платформа
-*   **Рушій продуктивності та пам'яті для великих файлів**: швидкий режим перегляду без вилучення вмісту для відсканованих/OCR PDF розміром 30–247 МБ, неблокуючі робочі дескриптори, багатоядерний пул растеризації, ліниве завантаження зображень, обмежені кеші LRU, векторизовані LUT-фільтри кольорів / перетворення для друку та неблокуючі важкі діалоги
-*   **Локалізація 10 мовами**: повна паритетність інтерфейсу та README для англійської, турецької, французької, німецької, іспанської, італійської, російської, японської, китайської та корейської мов
-*   **Налаштування та довідка**: окреме вікно параметрів Libadwaita (`Ctrl+,`) із налаштуванням порядку й видимості бічної панелі інструментів, пресетами робочих процесів, компонуванням меню «гамбургер», узгодженими верхніми вкладками заголовка в усіх локалях, автоперемиканням на інструмент виділення (перевизначення через `Shift`) та інтерактивним посібником швидкого старту на 4 вкладки (`F1` / `Ctrl+F`)
-*   **Інтеграція з робочим столом і екорежим**: екорежим / режим продуктивності для слабкого обладнання, дробове масштабування HiDPI / 4K / Retina, метадані автооновлення AppImage `gh-releases-zsync` з артефактами `.zsync`, а також вбудований `.DirIcon` для мініатюр у файлових менеджерах
+### Автоматизація, продуктивність, локалізація та платформа
+* **Черга пакетної обробки**: Фонова обробка папок або вибраних PDF для стиснення, OCR, водяних знаків/нумерації Бейтса, захисту AES-256, зведення шарів, очищення сканів або експорту через `anyconvert` зі статусом для кожного файлу, ізоляцією помилок і обмеженим використанням пам'яті.
+* **Інспектор документа (`Ctrl+I`), стиснення та SyncTeX**: Розподіл розміру, інспектор шрифтів/вкладень/необробленого xref, шари PDF (OCG), підбір цільового розміру стиснення з візуальним порівнянням та двосторонній SyncTeX (`--synctex-forward` + автоматичне перезавантаження наживо).
+* **Перепризначення гарячих клавіш і Налаштування (`Ctrl+,`)**: Окрема вкладка гарячих клавіш із пошуком, виявленням конфліктів і перепризначенням наживо, налаштовувана бічна панель інструментів і макети меню, Посібник швидкого старту (`F1`), Еко-режим і масштабування HiDPI/4K.
+* **Локалізація 20 мовами та підтримка RTL**: Повний паритет інтерфейсу та README для англійської, турецької, французької, німецької, іспанської, італійської, російської, японської, спрощеної китайської, традиційної китайської, корейської, португальської (Бразилія), польської, української, нідерландської, чеської, індонезійської, в'єтнамської, хінді та арабської (із дзеркальним відображенням RTL у GTK4 та формуванням тексту).
+* **Рушій продуктивності для великих файлів**: Швидкий шлях без видобування тексту в режимі перегляду для великих сканованих/OCR PDF, дескриптори робочих потоків без блокувань, ліниве декодування зображень, обмежені LRU-кеші та векторизований рендеринг LUT.
 
-### Нативний експорт документів (anyconvert)
+---
 
-word-sys's PDF Editor містить рушій документів на чистому Python [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) для експорту PDF без зовнішніх залежностей, таких як LibreOffice.
+<a id="export"></a>
 
-Підтримувані формати:
-*   **Microsoft Word (`.docx`)**
-*   **Microsoft PowerPoint (`.pptx`)**
-*   **OpenDocument Text (`.odt`)**
-*   **OpenDocument Presentation (`.odp`)**
-*   **Простий текст (`.txt`)**
+## Нативний експорт документів (`anyconvert`)
 
-Режими конвертації:
-*   **Попіксельно точне полотно (`mode='canvas'`)**: зберігає точне візуальне розташування тексту, фігур і зображень 1:1. Рекомендується для відредагованих PDF.
-*   **Семантичний потік (`mode='flow'`)**: відновлює заголовки, абзаци та структуру тексту з автоматичним переформатуванням.
+word-sys's PDF Editor містить вбудований рушій на чистому Python [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) для експорту PDF у **15 форматів** без зовнішньої залежності від LibreOffice.
 
-anyconvert також можна запускати автономно з командного рядка:
+| Категорія | Формати |
+| :--- | :--- |
+| **Офісні документи** | Microsoft Word (`.docx`), PowerPoint (`.pptx`), OpenDocument Text (`.odt`), Presentation (`.odp`), Rich Text (`.rtf`), Простий текст (`.txt`) |
+| **Веб і видавництво** | HTML5 (`.html`), Markdown GFM (`.md`), EPUB 3 (`.epub`), Scalable Vector Graphics (`.svg`) |
+| **Верстка та структуровані дані** | Typst (`.typ`), LaTeX (`.tex`), JSON AST (`.json`) |
+| **Таблиці та дані** | CSV (`.csv`), Таблиця Excel (`.xlsx`) |
+
+**Режими конвертації:**
+* **Попіксельне полотно (`mode='canvas'`)**: Зберігає точне візуальне розташування тексту, фігур і зображень 1:1. Рекомендовано для відредагованих PDF і фіксованих макетів.
+* **Семантичний потік (`mode='flow'`)**: Відтворює заголовки, абзаци, таблиці та адаптивну структуру. Рекомендовано для Word, Markdown, HTML5 і EPUB 3.
+
+**Використання окремого CLI:**
 ```bash
 anyconvert input.pdf -f docx -m canvas -o output.docx
+anyconvert input.pdf -f epub -m flow -o book.epub
+anyconvert input.pdf -f xlsx -o tables.xlsx
 ```
 
 ---
+
+<a id="headless-cli"></a>
+
+## Автономний CLI
+
+Запускайте процеси обробки PDF безпосередньо зі скриптів, CI або термінала без запуску графічного інтерфейсу GTK. Для перезапису існуючого файлу потрібен прапорець `--force`; передайте `--json` для машинозчитуваного виводу.
+
+```bash
+word-sys-pdf-editor --info input.pdf --json
+word-sys-pdf-editor --merge a.pdf b.pdf -o combined.pdf
+word-sys-pdf-editor --split input.pdf --ranges "1-3,4-6" -o out_dir/
+word-sys-pdf-editor --compress input.pdf --preset balanced -o compact.pdf
+word-sys-pdf-editor --ocr scan.pdf --lang eng -o searchable.pdf
+word-sys-pdf-editor --export input.pdf --format md --mode flow -o output.md
+word-sys-pdf-editor --pdfa input.pdf --profile 2b -o archival.pdf
+word-sys-pdf-editor --watermark input.pdf --text "CONFIDENTIAL" --tiled -o stamped.pdf
+word-sys-pdf-editor --extract-tables report.pdf -o tables.xlsx
+```
+
+---
+
+<a id="installation"></a>
 
 ## Встановлення
 
-Існує кілька способів встановити word-sys's PDF Editor у вашу систему:
+### 1. Flatpak / Flathub (рекомендовано)
 
-### 1. Flatpak / Flathub (рекомендований спосіб)
+<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Завантажити з Flathub" width="190"/></a>
 
-word-sys's PDF Editor офіційно доступний на [Flathub](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor).
-
-<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Завантажити на Flathub" width="190"/></a>
-
-Встановлення через Flatpak:
 ```bash
 flatpak install flathub io.github.word_sys.word-sys-pdf-editor
-```
-
-Запуск програми:
-```bash
 flatpak run io.github.word_sys.word-sys-pdf-editor
 ```
 
 ---
 
-### 2. Пакет для Debian / Ubuntu / Pardus (.deb)
+### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-Це найпростіший спосіб встановлення для дистрибутивів Debian, Ubuntu та Pardus.
+Завантажте `word-sys-pdf-editor_1.14.0_amd64.deb` (або `_arm64.deb`) зі сторінки [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases), а потім виконайте:
 
-1.  Завантажте останній пакет `.deb` зі сторінки [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases). Файл зазвичай має назву `word-sys-pdf-editor_1.13.0_amd64.deb` (або `_arm64.deb` для ARM64).
+```bash
+sudo apt update
+sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+```
 
-    > [!TIP]
-    > **Використовуйте версію 1.13.0** для найстабільнішої роботи: шукайте `word-sys-pdf-editor_1.13.0_amd64.deb` на сторінці випусків.
+Якщо apt повідомить про відсутні системні залежності, виконайте `sudo apt --fix-broken install`.
 
-2.  Відкрийте термінал у каталозі, куди ви завантажили файл `.deb`.
-3.  Виконайте таку команду, щоб встановити пакет:
-    ```bash
-    sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
-    ```
-    *(Примітка: замініть `word-sys-pdf-editor_1.13.0_amd64.deb` на точну назву завантаженого файлу, якщо вона відрізняється, наприклад для `arm64`.)*
-4.  Якщо під час встановлення виникне помилка залежностей, це може бути спричинено вже наявними проблемами у вашій системі. Спершу спробуйте виконати таку команду, щоб виправити відсутні залежності або проблеми в інших пакетах:
-    ```bash
-    sudo apt --fix-broken install
-    ```
-5.  Після завершення встановлення ви зможете запустити word-sys's PDF Editor із меню програм.
-
-#### 2.1. Самостійна збірка пакета `.deb`
+<details>
+<summary>Зібрати пакет <code>.deb</code> із вихідного коду</summary>
 
 ```sh
 sudo apt install build-essential debhelper
@@ -168,261 +205,136 @@ git archive HEAD | tar -x -C "$build_dir/src"
 ls -lh "$build_dir"/*.deb
 ```
 
----
-
-### 3. AppImage і бінарний випуск
-
-Це найзручніший спосіб використання для всіх дистрибутивів Linux.
-
-1.  Завантажте останній файл `.AppImage` (із супутніми метаданими `.AppImage.zsync` для автоматичних дельта-оновлень в AppManager / AppImageUpdate) або архів `*-linux-*.tar.gz` зі сторінки [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases). Файл зазвичай називається `word-sys-pdf-editor-x86_64.AppImage` (або `-aarch64.AppImage`) чи `word-sys-pdf-editor-linux-x86_64.tar.gz`.
-
-    > **Використовуйте версію 1.13.0** для найстабільнішої роботи: шукайте тег `v1.13.0` на сторінці випусків.
-
-#### A. Встановлення AppImage
-
-1. Відкрийте термінал у каталозі, куди ви завантажили файл `word-sys-pdf-editor-x86_64.AppImage`.
-
-2. Виконайте цю команду, щоб зробити файл виконуваним:
-    ```bash
-    chmod +x word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-3. Двічі клацніть файл AppImage або запустіть його в терміналі:
-    ```bash
-    ./word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-#### B. Встановлення бінарного випуску (tar.gz)
-
-1. Відкрийте термінал у каталозі, куди ви завантажили файл `word-sys-pdf-editor-linux-x86_64.tar.gz`.
-
-2. Розпакуйте архів:
-    ```bash
-    tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
-    ```
-
-3. Перейдіть до розпакованого каталогу:
-    ```bash
-    cd AppDir
-    ```
-
-4. Зробіть `AppRun` виконуваним:
-    ```bash
-    chmod +x AppRun
-    ```
-
-5. Запустіть програму:
-    ```bash
-    ./AppRun
-    ```
+</details>
 
 ---
 
-### 4. Ручне встановлення (для розробників або охочих зібрати з вихідного коду)
+### 3. AppImage та бінарний архів (`tar.gz`)
 
-Цей спосіб підходить для користувачів, які хочуть запускати програму безпосередньо з вихідного коду або долучитися до розробки.
+Завантажте `word-sys-pdf-editor-x86_64.AppImage` (або `-aarch64.AppImage`) зі сторінки [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases). Супутні файли `.AppImage.zsync` забезпечують дельта-автооновлення в AppManager / AppImageUpdate.
 
-> [!TIP]
-> Для стабільної роботи під час клонування використовуйте тег **v1.13.0**. Якщо ви хочете протестувати найновіші зміни в розробці, можете клонувати гілку `main` напряму — однак майте на увазі, що вона може бути менш стабільною.
+```bash
+chmod +x word-sys-pdf-editor-x86_64.AppImage
+./word-sys-pdf-editor-x86_64.AppImage
+```
 
----
+<details>
+<summary>Використання портативного бінарного архіву (<code>tar.gz</code>)</summary>
 
-#### Pardus 23.4, Debian 12 і Ubuntu < 24.04 — ручне встановлення
+```bash
+tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
+cd AppDir
+chmod +x AppRun
+./AppRun
+```
 
-1.  **Встановіть необхідні залежності:**
-    Переконайтеся, що в системі встановлено наведені нижче пакети. Виконайте цю команду в терміналі:
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
-
-2.  **Завантажте вихідний код:**
-
-    **Рекомендовано (стабільна версія v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-    **Для тестування / найновішої збірки розробки (може бути нестабільною):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-3.  **Створіть і активуйте віртуальне середовище (рекомендовано):**
-    Створення віртуального середовища в каталозі проєкту допомагає ізолювати залежності Python від системних пакетів.
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(Пізніше ви можете скористатися командою `deactivate`, щоб вийти з віртуального середовища.)*
-
-4.  **Встановіть залежності Python:**
-    Встановіть основні залежності Python (PyMuPDF, numpy, anyconvert, cryptography, Pillow, pyhanko, python-pkcs11 і certifi):
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
-    ```
-
-5.  **Запустіть програму:**
-    Із кореневого каталогу проєкту (куди ви розпакували або клонували вихідний код) виконайте:
-    ```bash
-    python3 run-editor.py
-    ```
+</details>
 
 ---
 
-#### Ubuntu 24.04+, Debian 13 Trixie — ручне встановлення
+### 4. Ручне встановлення (із вихідного коду)
 
-1.  **Встановіть необхідні залежності:**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
+> [!NOTE]
+> Використовуйте `--branch v1.14.0` для стабільного випуску або пропустіть `--branch`, щоб відстежувати найновішу гілку розробки `main`.
 
-2.  **Завантажте вихідний код:**
+<details>
+<summary><strong>Pardus 23.4, Debian 12 та Ubuntu &lt; 24.04</strong></summary>
 
-    **Рекомендовано (стабільна версія v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-    **Для тестування / найновішої збірки розробки (може бути нестабільною):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-3.  **Створіть і активуйте віртуальне середовище:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(Пізніше ви можете скористатися командою `deactivate`, щоб вийти з віртуального середовища.)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
+python3 run-editor.py
+```
 
-4.  **Встановіть залежності Python:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-5.  **Запустіть програму:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Ubuntu 24.04+ та Debian 13 Trixie</strong></summary>
 
----
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-#### Arch Linux і похідні дистрибутиви — ручне встановлення
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-1.  **Завантажте вихідний код:**
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-    **Рекомендовано (стабільна версія v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+</details>
 
-    **Для тестування / найновішої збірки розробки (може бути нестабільною):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+<details>
+<summary><strong>Arch Linux та похідні (із вихідного коду)</strong></summary>
 
+```bash
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-2.  **Створіть і активуйте віртуальне середовище:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(Пізніше ви можете скористатися командою `deactivate`, щоб вийти з віртуального середовища.)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-3.  **Встановіть залежності Python:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-4.  **Запустіть програму:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Arch Linux та похідні (неофіційний AUR)</strong></summary>
 
-**ВІТАЄМО! Ви успішно запустили word-sys's PDF Editor!**
+> [!CAUTION]
+> **Неофіційні сторонні пакети**: Ці пакети AUR **не** створюються, не тестуються й не супроводжуються автором word-sys's PDF Editor. Перевірте їхній `PKGBUILD` перед встановленням і повідомляйте про проблеми пакування в AUR відповідним супровідникам AUR. Офіційні випуски збираються виключно через GitHub Actions на сторінці Releases.
 
----
+```bash
+# Пакет із вихідного коду
+yay -S word-sys-pdf-editor      # або: paru -S word-sys-pdf-editor
+# Бінарний пакет
+yay -S word-sys-pdf-editor-bin  # або: paru -S word-sys-pdf-editor-bin
+```
 
-#### Arch Linux і похідні дистрибутиви — з AUR
+Або зберіть вручну за допомогою `makepkg`:
+```bash
+git clone https://aur.archlinux.org/word-sys-pdf-editor
+cd word-sys-pdf-editor && makepkg -sfi
+```
 
-#### ЦІ ПАКЕТИ НЕ СТВОРЮЮТЬСЯ ТА НЕ СУПРОВОДЖУЮТЬСЯ МНОЮ. ОБОВ'ЯЗКОВО ПЕРЕВІРЯЙТЕ ЇХ В AUR, ЩОБ ПЕРЕКОНАТИСЯ, ЩО ВОНИ КОРЕКТНІ. Я НЕ НЕСУ ВІДПОВІДАЛЬНОСТІ ЗА БУДЬ-ЩО, ЩО ВІДБУВАЄТЬСЯ АБО МОЖЕ ВІДБУТИСЯ ПІСЛЯ ВСТАНОВЛЕННЯ З AUR, ОСКІЛЬКИ Я НЕ Є ТВОРЦЕМ ЧИ СУПРОВОДЖУВАЧЕМ ЦИХ ПАКЕТІВ AUR, І Я ЇХ НЕ ТЕСТУВАВ — ТОМУ БУДЬТЕ ОБЕРЕЖНІ! З УСІХ ПИТАНЬ, ПОВ'ЯЗАНИХ З AUR, ЗВЕРТАЙТЕСЯ ДО СУПРОВОДЖУВАЧІВ, А НЕ ДО МЕНЕ! Я НЕ КОРИСТУЮСЯ ARCH, ТОМУ НЕ ОЧІКУЙТЕ, ЩО ПАКЕТИ AUR СТВОРЮЮТЬСЯ ЧИ ПІДТРИМУЮТЬСЯ МНОЮ! УСІ ОФІЦІЙНІ ПАКЕТИ ЗБИРАЮТЬСЯ ЗА ДОПОМОГОЮ GITHUB ACTIONS НА СТОРІНЦІ ВИПУСКІВ!
-
-1.  **Завантаження, збірка та встановлення:**
-
-    ```bash
-    git clone https://aur.archlinux.org/word-sys-pdf-editor
-    makepkg -sfi
-    ```
-
-    Користувачі помічника AUR `yay` можуть зібрати та встановити пакет так:
-    
-    ```bash
-    yay -S word-sys-pdf-editor
-    ```
-    
-    або, якщо ви віддаєте перевагу `paru`:
-    
-    ```bash
-    paru -S word-sys-pdf-editor
-    ```
-    Або ви можете скористатися пакетом `-bin` в AUR:
-    
-    ```bash
-    yay -S word-sys-pdf-editor-bin
-    ```
-    
-    або, якщо ви віддаєте перевагу `paru`:
-    
-    ```bash
-    paru -S word-sys-pdf-editor-bin
-    ```
-
-
-2.  **Запустіть програму:**
-    ```bash
-    word-sys-pdf-editor
-    ```
-
-    *Ви також можете запустити word-sys's PDF Editor через засіб запуску програм (меню програм).*
+</details>
 
 ---
 
 ## Звіти про помилки та відгуки
 
-Якщо ви виявили помилку, маєте пропозицію щодо нової функції або хочете залишити загальний відгук, скористайтеся розділом [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues).
+Повідомляйте про помилки, пропонуйте нові функції або діліться відгуками на [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues).
 
----
+<a id="contributing"></a>
 
 ## Участь у розробці
 
-word-sys's PDF Editor — це проєкт із відкритим вихідним кодом, і ми раді кожному внеску! Якщо ви хочете долучитися, виконайте такі кроки:
+Внески вітаються!
 
-1.  Зробіть форк (fork) цього репозиторію.
-2.  Створіть власну гілку для нової функції або виправлення помилки (`git checkout -b feature/new-feature` або `git checkout -b fix/bug-name`).
-3.  Внесіть зміни та зафіксуйте їх (`git commit -am 'Added new feature'`).
-4.  Відправте свою гілку на GitHub (`git push origin feature/new-feature`).
-5.  Відкрийте Pull Request (PR).
-
----
+1. Зробіть форк цього репозиторію.
+2. Створіть гілку для нової функції або виправлення (`git checkout -b feature/my-feature`).
+3. Зафіксуйте свої зміни (`git commit -am "Add my feature"`).
+4. Надішліть зміни у свій форк (`git push origin feature/my-feature`).
+5. Відкрийте Pull Request.
 
 ## Ліцензія
 
-Цей проєкт розповсюджується за ліцензією [**GNU General Public License v3.0 or later**](LICENSE).
-
----
+Ліцензовано згідно з [**GNU General Public License v3.0 or later**](LICENSE).

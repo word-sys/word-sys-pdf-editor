@@ -69,6 +69,43 @@ class TestI18n(unittest.TestCase):
             for target in readme_files:
                 self.assertIn(f"({target})", first_line, f"{fname} header missing link to {target}")
 
+    def test_all_20_readmes_v1140_structure_and_15_formats(self):
+        import re
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        readme_files = [
+            "README.md", "README.tr.md", "README.fr.md", "README.de.md", "README.es.md",
+            "README.it.md", "README.ru.md", "README.ja.md", "README.zh.md", "README.zh-TW.md",
+            "README.ko.md", "README.pt-BR.md", "README.pl.md", "README.uk.md", "README.nl.md",
+            "README.cs.md", "README.id.md", "README.vi.md", "README.hi.md", "README.ar.md",
+        ]
+        formats = (
+            ".docx", ".pptx", ".odt", ".odp", ".rtf", ".txt", ".html", ".md",
+            ".epub", ".svg", ".typ", ".tex", ".json", ".csv", ".xlsx",
+        )
+        anchors = (
+            'id="highlights"', 'id="screenshots"', 'id="key-features"',
+            'id="export"', 'id="headless-cli"', 'id="installation"', 'id="contributing"',
+        )
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF]")
+
+        for fname in readme_files:
+            fpath = os.path.join(repo_root, fname)
+            with open(fpath, "r", encoding="utf-8") as fh:
+                content = fh.read()
+            for i in range(1, 17):
+                self.assertIn(f"screenshots/screenshot{i}.png", content, f"{fname} missing screenshot{i}.png")
+            for ext in formats:
+                self.assertIn(ext, content, f"{fname} missing export format {ext}")
+            for anc in anchors:
+                self.assertIn(anc, content, f"{fname} missing anchor {anc}")
+            self.assertIn("1.14.0", content, f"{fname} missing v1.14.0")
+            self.assertIn("anyconvert>=0.1.16", content, f"{fname} missing anyconvert>=0.1.16")
+            self.assertNotIn("1.13.0", content, f"{fname} contains stale 1.13.0")
+            self.assertIn("<details>", content, f"{fname} missing collapsible <details>")
+            self.assertIn("[!CAUTION]", content, f"{fname} missing [!CAUTION] alert")
+            self.assertIsNone(emoji_re.search(content), f"{fname} must not contain emojis")
+
 
 if __name__ == '__main__':
     unittest.main()

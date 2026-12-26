@@ -1,400 +1,340 @@
 **Sprachen:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
 
-# word-sys's PDF Editor
-<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
+<div align="center">
 
+<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" alt="word-sys's PDF Editor Logo" width="160" height="160"/>
+
+# word-sys's PDF Editor
+
+**Schneller, quelloffener GTK4- und Libadwaita-PDF-Editor und E-Book-Reader für Linux**
+
+[![GitHub Release](https://img.shields.io/github/v/release/word-sys/word-sys-pdf-editor?label=release)](https://github.com/word-sys/word-sys-pdf-editor/releases)
+[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPLv3+-blue.svg)](LICENSE)
-[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 
-**word-sys's PDF Editor** ist ein einfaches und benutzerfreundliches Werkzeug für Pardus, Debian und andere Linux-Distributionen, das auf das Bearbeiten von Text-, Bild- und Objektinhalten in PDF-Dateien spezialisiert ist. Entwickelt von Grund auf im Geiste von #MilliTeknolojiHamlesi und TEKNOFEST 2025, um den Bedarf an einem einfachen, freien und quelloffenen PDF-Editor im Linux-Ökosystem zu decken, richtet sich word-sys's PDF Editor sowohl an Unternehmen als auch an Privatanwender. Er erledigt die meisten wichtigen und gängigen Aufgaben kostenpflichtiger PDF-Editoren, bietet zahlreiche benutzerfreundliche Funktionen und wurde mit dem **1. PLATZ** beim TEKNOFEST 2025 Pardus-Entwicklungswettbewerb ausgezeichnet.
+[Highlights](#highlights) · [Screenshots](#screenshots) · [Hauptfunktionen](#key-features) · [Export & E-Books](#export) · [Headless-CLI](#headless-cli) · [Installation](#installation) · [Mitwirken](#contributing)
 
-Entwickler: **Barın Güzeldemirci (word-sys)**  
-Lizenz: **GPL-3.0-or-later**
+</div>
 
 ---
+
+**word-sys's PDF Editor** ist ein moderner, benutzerfreundlicher PDF-Editor für Pardus-, Debian- und Linux-Desktops. Von Grund auf im Sinne von **#MilliTeknolojiHamlesi** und **TEKNOFEST 2025** entwickelt, um eine leistungsfähige, kostenlose Open-Source-Alternative zu kostenpflichtigen PDF-Suiten unter Linux zu bieten, unterstützt er sowohl private als auch geschäftliche Arbeitsabläufe — und gewann den **ERSTEN PLATZ** beim **TEKNOFEST 2025 Pardus-Entwicklungswettbewerb**.
+
+**Entwickler:** Barın Güzeldemirci (word-sys) · **Lizenz:** [GPL-3.0-or-later](LICENSE) · **Sprachen:** 20 Oberflächen- und README-Sprachen (einschließlich Arabisch RTL)
 
 > [!TIP]
-> **Empfohlene stabile Version: v1.13.0** — Für die bestmögliche Stabilität wird dringend empfohlen, Version **1.13.0** zu verwenden. Details zur Installation finden Sie in den nachfolgenden Abschnitten.
+> **Empfohlene stabile Version: v1.14.0** — Für das stabilste Erlebnis installieren Sie **v1.14.0** über Flathub, `.deb` oder AppImage. Siehe [Installation](#installation) weiter unten.
 
 ---
 
-## Bildschirmfotos
+<a id="highlights"></a>
 
-| **Direkte Rich-Text-Bearbeitung & Multi-Dokument-Tabs** | **Startbildschirm & Dokumenten-Hub** |
+## Highlights
+
+| Bearbeiten & Lesen | Dokumenten-Engineering | Automatisierung, Sicherheit & Sprachen |
+| :--- | :--- | :--- |
+| Direkte Rich-Text-Bearbeitung & Live-Textumbruch | Vollflächiger Seiten-Organisator (`Arranger Mode`) | Headless-CLI & Dateimanager-Schnellaktionen |
+| E-Book-Reader (EPUB 3, FB2, MOBI, MD, DOCX, ODT, RTF, CBZ) | Nativer Export in 15 Formate via `anyconvert` (ohne LibreOffice) | Stapelverarbeitungswarteschlange & Absturzwiederherstellung |
+| Direkte Bildbearbeitung (Zuschneiden, Drehen, Spiegeln, Deckkraft, Graustufen) | Intelligente Tabellenextraktion (`CSV`, `TSV`, `XLSX`) | PDF/A-2b/3b-Preflight & Langzeitarchiv-Export |
+| Präsentations- / Diashow-Modus (`F5`) mit Laserpointer | Scan-Bereinigung, Auto-Geraderücken & OCR-Export als durchsuchbares PDF | PAdES-Signierung, PKCS#11-HSMs, AES-256 & Schwärzung |
+| Standard-Werkzeugfarben & verschieb-/skalierbare Haftnotizen | PDF-Vergleich nebeneinander & N-Up- / Broschürenausschießen | Tastenkürzel-Konfigurator & 20 Sprachen (inkl. Arabisch RTL) |
+
+---
+
+<a id="screenshots"></a>
+
+## Screenshots
+
+| **Direkte Rich-Text-Bearbeitung & Multi-Dokument-Tabs** | **Startbildschirm & Dokumentenzentrale** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Direkte Rich-Text-Bearbeitung & Multi-Dokument-Tabs" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Startbildschirm & Dokumenten-Hub" width="450"/></a> |
-| **Zweiseitige Buchansicht (Doppelseiten-Layout)** | **Unabhängige geteilte Zwei-Fenster-Ansicht** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Zweiseitige Buchansicht" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Unabhängige geteilte Zwei-Fenster-Ansicht" width="450"/></a> |
-| **Intelligenter dunkler Lesemodus** | **OCR-Textebene & Zuverlässigkeitsinspektor** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Intelligenter dunkler Lesemodus" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR-Textebene & Zuverlässigkeitsinspektor" width="450"/></a> |
-| **PDF-Vergleich nebeneinander (Visueller & Text-Diff)** | **Fuzzy-Befehlspalette (`Strg+K`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="PDF-Vergleich nebeneinander" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Fuzzy-Befehlspalette" width="450"/></a> |
-| **Dialog für Teilen, Extrahieren & Ausschießen (Imposition)** | **Stapel-Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Dialog für Teilen, Extrahieren & Ausschießen" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Stapel-Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung" width="450"/></a> |
-| **Dokumenteigenschaften, Größenanalyse & Schriftarten-Inspektor** | **Nativer Dokumentenexport-Dialog (`anyconvert`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Dokumenteigenschaften, Größenanalyse & Schriftarten-Inspektor" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Nativer Dokumentenexport-Dialog" width="450"/></a> |
-| **PAdES-Digitalsignatur & Hardware-Token-Dialog** | **Kryptografische Signaturprüfung & RFC 3161 Details** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES-Digitalsignatur & Hardware-Token-Dialog" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Kryptografische Signaturprüfung & RFC 3161 Details" width="450"/></a> |
-| **Anpassbarer Dialog zum Erstellen neuer Dokumente** | **Interaktive Kurzanleitung & Tastenkürzel (`F1`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Anpassbarer Dialog zum Erstellen neuer Dokumente" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Interaktive Kurzanleitung & Tastenkürzel" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="Direkte Rich-Text-Bearbeitung & Multi-Dokument-Tabs" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="Startbildschirm & Dokumentenzentrale" width="450"/></a> |
+| **Zweiseitige Buchansicht (Doppelseite)** | **Unabhängige zweigeteilte Split-Ansicht** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="Zweiseitige Buchansicht" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="Unabhängige zweigeteilte Split-Ansicht" width="450"/></a> |
+
+<details>
+<summary><strong>Alle 16 Screenshots anzeigen</strong> (Dunkler Lesemodus, OCR, Vergleich, Befehlspalette, Ausschießen, Wasserzeichen, Export, Signaturen, Kurzanleitung)</summary>
+
+<br/>
+
+| **Intelligenter dunkler Lesemodus** | **OCR-Textebene & Konfidenz-Inspektor** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="Intelligenter dunkler Lesemodus" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR-Textebene & Konfidenz-Inspektor" width="450"/></a> |
+| **PDF-Vergleich nebeneinander (Visueller & Text-Diff)** | **Unscharfe Befehlspalette (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="PDF-Vergleich nebeneinander" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="Unscharfe Befehlspalette" width="450"/></a> |
+| **Dialog zum Teilen, Extrahieren & Ausschießen** | **Stapel-Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="Dialog zum Teilen, Extrahieren & Ausschießen" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="Stapel-Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung" width="450"/></a> |
+| **Dokumenteigenschaften, Größenaufschlüsselung & Schriftarten-Inspektor** | **Nativer Dokumentenexport-Dialog (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="Dokumenteigenschaften, Größenaufschlüsselung & Schriftarten-Inspektor" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="Nativer Dokumentenexport-Dialog" width="450"/></a> |
+| **Dialog für digitale PAdES-Signatur & Hardware-Token** | **Kryptografische Signaturprüfung & RFC-3161-Details** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="Dialog für digitale PAdES-Signatur & Hardware-Token" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="Kryptografische Signaturprüfung & RFC-3161-Details" width="450"/></a> |
+| **Anpassbarer Dialog zur Erstellung neuer Dokumente** | **Interaktive Kurzanleitung & Tastenkürzel (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="Anpassbarer Dialog zur Erstellung neuer Dokumente" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="Interaktive Kurzanleitung & Tastenkürzel" width="450"/></a> |
+
+</details>
 
 ---
+
+<a id="key-features"></a>
 
 ## Hauptfunktionen
 
-### Textbearbeitung, Layout & Design
-*   **Nahtlose Rich-Text-Bearbeitung & Textumbruch**: Transparenter Direkt-Editor mit 8 Eck-/Kanten-Ziehpunkten, dynamischem Umbruch an die Rahmenbreite, Teilauswahl-Formatierung (wortweise Schriftart, Größe, Farbe, Fett, Kursiv, Unterstrichen, Durchgestrichen, Hyperlinks, Hoch-/Tiefgestellt, Zeichenabstand, horizontale Skalierung), **Weitere Formate**-Popover (Aufzählungen/nummerierte Listen, Blocksatz, Zeilen- & Absatzabstand) und nativem Multi-Run-PyMuPDF-PDF-Baking
-*   **Objekt- & Inhaltsbearbeitung**: Bestehende Textblöcke auswählen, bearbeiten, löschen oder hinzufügen, granulare Wortauswahl mit präziser Textmarkierung durchführen und Objekte frei auf der Seite verschieben oder umgestalten
-*   **Schriftarten-Engine**: Schriftfamilien- und Schriftbreitenabgleich über Linux Fontconfig (`fc-match`)
-*   **Bilder & Vektorgrafiken**: Bilder mit Alpha-Transparenzerhaltung einfügen, Formen hinzufügen (Rechtecke, Ellipsen, Häkchen, Kreuze) sowie Freihand-Stift und Textmarker mit Bézier-Glättung und Vektorskalierung zeichnen
-*   **Klon- & Ausbessern-Werkzeug (`C`)**: Saubere Hintergrund-Abtastung mit Sofort-Überschreiben (`Enter` / `T`)
-*   **Symbole & Sonderzeichen**: Integrierte Einfügefunktion für Sonderzeichen, Symbole und Emojis
+### Textbearbeitung, Bilder & Design
+* **Nahtlose Rich-Text-Bearbeitung & Textumbruch**: Transparenter Inline-Editor mit 8 Größenanfassern, Live-Umbruch an der Containerbreite, Formatierung von Teilauswahlen (wortweise Schriftarten, Größen, Farben, Fett, Kursiv, Unterstrichen, Durchgestrichen, Hyperlinks, Hochgestellt, Tiefgestellt, Zeichenabstand, horizontale Skalierung), Popover **Weitere Formate** (Listen, Blocksatz, Zeilen- und Absatzabstand) sowie natives Multi-Run-Einbetten in PDF über PyMuPDF.
+* **Direkte Bildbearbeitung**: Verlustfreies interaktives Zuschneiden, Drehen um 90° im/gegen den Uhrzeigersinn, horizontales/vertikales Spiegeln, Anpassung der Deckkraft, Graustufen-Konvertierung, direktes Ersetzen und **Bild speichern unter** (`PNG`/`JPEG` mit Erhalt des Alpha-Kanals).
+* **Schrift-Engine & Multi-Skript-Shaping**: Linux-Fontconfig-Abgleich (`fc-match`) mit vollständigem HarfBuzz/FriBidi-Shaping und Ersatzschriftarten für lateinische, kyrillische, CJK-, vietnamesische, Devanagari- und arabische Schriften.
+* **Vektorgrafiken, Patch & Symbole**: Rechtecke, Ellipsen, Häkchen, Kreuze, Bézier-geglätteter Freihand-Stift & Textmarker, **Klon- & Patch-Werkzeug (`C`)** mit direktem Überschreiben sowie integrierte Auswahl für Symbole und Sonderzeichen.
+* **Konfigurierbare Standardfarben**: Legen Sie Standardfarben für Schrift, Stift, Textmarker, Formen und Haftnotizen in den Einstellungen fest — für schnelles Ausfüllen von Formularen und zügige Korrekturen.
 
-### Lesen, Navigation & Arbeitsbereich
-*   **Dokumentenansicht & Zoom**: PDFs öffnen, anzeigen, speichern und schnellspeichern (`Strg+S`) mit fortlaufendem vertikalen Scrollen, Viewport-Culling, direktionalem Prefetching und präzisem zeigerzentrierten Fokus-Zoom (`Strg+Mausrad` und `Strg+ + / - / 0`)
-*   **Leistungsstarkes Lesen & Geteilte Ansicht (`F8`)**: Komfortfilter Intelligente Dunkel-Invertierung, Sepia und Hoher Kontrast, zweiseitige Buchansicht (Facing Spread) und unabhängige geteilte Zwei-Fenster-Ansicht
-*   **Einklappbare linke Seitenleiste (`F9` / `Strg+\`)**: Einheitlicher Umschalter für Seitenvorschaubilder, interaktiven Lesezeichen- / Inhaltsverzeichnis-Editor (Hinzufügen, Umbenennen, Einrücken/Ausrücken, Neuordnen, Löschen, automatische Erstellung aus Überschriften) und anklickbare **Gefundene Texte**-Suchergebnisse mit Kontextausschnitten
-*   **Suche, Links & Befehlspalette**: Live-Regex-Suche (`.*`), Fuzzy-Befehlspalette (`Strg+K`), interaktive `LINK_GOTO`-, `LINK_NAMED`- und URI-Hyperlinks, intelligente visuelle Erkennung von Inhaltsverzeichnis-Links + Einbettung über **Inhaltsverzeichnis verlinken** sowie `Alt+Links` / `Alt+Rechts` Navigationsverlauf
-*   **Multi-Tab & Schwebende Paletten**: Multi-Dokument-Tabs und abkoppelbare kompakte schwebende Paletten (Werkzeugraster, Formatierungs-/Eigenschaftsleiste, linke Navigations-Seitenleiste, rechte Anmerkungs-Seitenleiste) mit **Alle andocken**
+### Lesen, E-Books, Präsentation & Arbeitsbereich
+* **Flüssiges Lesen & Power-Reading (`F8`)**: Fortlaufendes vertikales Scrollen, Viewport-begrenztes Rendering, Fokus-Zoom (`Ctrl+Scroll` / `Ctrl+ + - 0`), Intelligente Dunkel-Invertierung, Sepia- und Hochkontrastfilter, zweiseitige Buchansicht und zweigeteilte Split-Ansicht.
+* **E-Book-Reader & Textumbruch**: Öffnen Sie `EPUB 3`, `FB2`, `MOBI`, `HTML`, `CBZ`, `XPS`, `SVG`, `Markdown`, `TXT`, `DOCX`, `ODT` und `RTF` direkt mit anpassbarer Schriftfamilie, Schriftgröße, Zeilenhöhe, Seitenrändern, prozentualer Lesefortschrittsanzeige, Inhaltsverzeichnis-Navigation, Wiederherstellung der Leseposition und Ein-Klick-Konvertierung von/nach PDF.
+* **Präsentations- / Diashow-Modus (`F5`)**: Rahmenlose Vollbild-Präsentation mit Tastatur-/Mausrad-Navigation, Abdunkeln/Aufhellen des Bildschirms (`B`/`W`), verstrichener Zeit, Laserpointer und temporären Freihand-Anmerkungen.
+* **Seitenleiste, Suche & Befehlspalette**: Einklappbare linke Seitenleiste (`F9` / `Ctrl+\`) für Miniaturansichten, Lesezeichen-/Inhaltsverzeichnis-Editor (mit automatischer Generierung aus Überschriften und Erkennung von Inhaltsverzeichnis-Links auf der Seite) sowie anklickbaren Regex-Suchergebnissen; unscharfe Befehlspalette (`Ctrl+K`) mit Direktsprüngen zu **Haftnotiz** und **Tastenkürzeln** sowie abdockbaren schwebenden Werkzeugpaletten mit **Alle andocken**.
+* **Absturzwiederherstellung & Sitzungswiederherstellung**: Atomare Hintergrund-Schnappschüsse für geänderte Tabs mit Wiederherstellungsabfrage nach unsauberem Beenden und optionalem erneuten Öffnen der vorherigen Sitzung.
 
-### Seiten & Dokumenten-Engineering
-*   **Seiten erstellen & organisieren**: Eigene PDFs mit automatischer Einheitenumrechnung (`mm`, `cm`, `in`, `pt`, `px`) erstellen, Seiten hinzufügen, entfernen, drehen sowie visuell zuschneiden oder Ränder beschneiden
-*   **Zusammenführen & Tab-übergreifender Transfer**: PDFs mit Drag-and-Drop-Reihenfolge zusammenführen, tabübergreifendes Seiten-Drag-and-Drop (mit 350 ms Tab-Hover-Wechsel), dauerhafte Seiten-Zwischenablage (`Strg+Umschalt+C` / `V` / `D`) und Mehrseiten-Bereichstransfer mit vollständigem Rückgängig/Wiederholen
-*   **Teilen, Ausschießen & Stapel-Stempel**: PDF teilen, Seiten extrahieren, Seitengröße ändern / N-Up- / Broschüren-Ausschießen (Imposition) sowie Stapel-Wasserzeichen, Kopf-/Fußzeilen, Seitenzahlen und Bates-Nummerierung
-*   **PDF-Vergleich nebeneinander**: Visueller und Text-Diff mit strukturiertem Berichtsexport
+### Seiten, Tabellen & Dokumenten-Engineering
+* **Vollflächiger Seiten-Organisator (`Arranger Mode`)**: Mehrfachauswahl-Miniaturraster mit Gummibandauswahl, Drag-and-Drop-Neuanordnung mehrerer Seiten, Reihenfolge umkehren, Drehen, Duplizieren, Löschen, Extrahieren, Einfügen leerer/externer PDF-Seiten und **Gerade/Ungerade Seiten verzahnen** für Duplex-Scans.
+* **Erstellen, Zusammenführen, Teilen & Ausschießen**: Benutzerdefinierte PDF-Erstellung (`mm`, `cm`, `in`, `pt`, `px`), Zusammenführen per Drag-and-Drop mit Abfrage beim Ablegen mehrerer Dateien („In separaten Tabs öffnen“ vs. „Zu einem PDF zusammenführen“), tab-übergreifendes Ziehen von Seiten und Seiten-Zwischenablage (`Ctrl+Shift+C`/`V`/`D`), Teilen/Extrahieren, Größe ändern, N-Up, Broschürenausschießen und visuelles Zuschneiden der Seitenränder.
+* **Intelligente Tabellenextraktion**: Erkennen von Tabellenrastern mit PyMuPDF (`find_tables()`), Vorschau und Ein-/Ausblenden von Tabellen direkt auf der Zeichenfläche sowie Export nach `CSV`, `TSV` oder `XLSX`.
+* **Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung**: Stapelweise Text-/Bildwasserzeichen (zentriert oder gekachelt) und 6-Zonen-Kopf-/Fußzeilen mit Live-Vorschau, Seitenzahlen, Bates-Nummerierung und **PDF-Vergleich** nebeneinander (visueller + Text-Diff-Bericht).
 
-### Formulare, Signaturen & Sicherheit
-*   **Interaktive AcroForms & Rich Text**: Textfelder, Kontrollkästchen, Optionsfelder und Dropdowns direkt im Ansichtsmodus ausfüllen, mit ISO-32000-Rich-Text (`/RV`, `/DS`, synthetisierte `/AP /N`), schwebender Formatierungs-Mini-Symbolleiste (`Strg+B` / `I` / `U`) und Vektor-Flattening
-*   **Interaktiver Formular-Builder (`B`)**: Neue AcroForm-Felder erstellen, ausrichten, gestalten und konfigurieren
-*   **PAdES-Digitalsignaturen & Zeitstempel**: PAdES-Baseline-Signierung über PKCS#12-Softwarezertifikate und PKCS#11-Hardware-Tokens / Smartcards (HSMs), kryptografischer RFC 3161-Zeitstempel mit konfigurierbarer TSA-Authentifizierung sowie nicht-blockierende Prüfung beim Öffnen mit Statusbalken und X.509-Zertifikatsinspektor
-*   **Schwärzung, Bereinigung & Verschlüsselung**: Dauerhafte kryptografische Schwärzung (`Umschalt+R`) mit automatischer PII-Suche (SSN, Kreditkarten, E-Mails, Telefone, Regex), tiefe Dokumentbereinigung, AES-256-Passwortverschlüsselung mit lokalem sicherem Tresor sowie Sicheres Speichern (Safe Save) / Eingeschränkter Modus (Safe Mode)
+### Formulare, Signaturen, Archivierung & Sicherheit
+* **Interaktive AcroForms & Formular-Builder (`B`)**: Ausfüllen von Textfeldern, Kontrollkästchen, Optionsfeldern und Auswahlmenüs mit ISO-32000-Rich-Text (`/RV`, `/DS`, `/AP /N`) und Mini-Formatierungsleiste, Erstellen/Gestalten neuer Felder oder Reduzieren auf Vektoren (Flattening).
+* **Digitale PAdES-Signaturen & Zeitstempel**: Signieren mit PKCS#12-Zertifikaten oder PKCS#11-Hardware-Tokens (HSMs), RFC-3161-TSA-Zeitstempeln und nicht-blockierender Überprüfung beim Öffnen samt X.509-Zertifikatsinspektor.
+* **PDF/A-Preflight & Langzeitarchiv-Export**: Prüfen von Schriftarten, Verschlüsselung, XMP-Metadaten, Farbräumen, Transparenz, Anmerkungen und JavaScript mit anschließender Erstellung sauberer `PDF/A-2b`- / `PDF/A-3b`-Archivkopien.
+* **Schwärzung, Bereinigung & Verschlüsselung**: Dauerhafte kryptografische Schwärzung (`Shift+R`) mit PII-Suche (Sozialversicherungsnummern, Kreditkarten, E-Mails, Telefonnummern, Regex), Tiefenbereinigung, AES-256-Verschlüsselung mit lokalem Tresor und abgesichertem Modus.
 
-### OCR, Anmerkungen & Messung
-*   **Streaming-OCR-Engine**: Multithreaded OCR mit Live-Fortschrittsanzeige, Pause/Fortsetzen und 7 neuronalen Sprachmodellen
-*   **OCR-Bereichswerkzeug (`O`)**: Sofortige Textextraktion aus Bereichen und Textebenen-Zuverlässigkeitsinspektor (`Strg+Alt+O`)
-*   **Haftnotizen & Stempel**: Anpassbare Notizen mit Autoren-Metadaten, Antwort-Threads, Anmerkungs-Seitenleiste und Vektor-Genehmigungsstempeln (Genehmigt, Vertraulich, Entwurf sowie dynamische Benutzer-/Datumsstempel)
-*   **Präzisionsmessung**: Abstandsmessungs-Lineal (`U`) mit Skalenkalibrierung und Polygon-Flächenmessung (`A`)
+### OCR, Scan-Bereinigung, Anmerkungen & Vermessung
+* **Streaming-OCR & Export als durchsuchbares PDF**: Multi-Thread-OCR für alle 20 Oberflächensprachmodelle mit Live-Fortschritt, Pause/Fortsetzen, **OCR-Bereichswerkzeug (`O`)**, Konfidenz-Inspektor (`Ctrl+Alt+O`) und dediziertem **OCR-Export als durchsuchbares PDF** mit optionaler Klartext-Begleitdatei.
+* **Scan-Bereinigung & Auto-Geraderücken**: Automatisches Geraderücken, Entfernen schwarzer Ränder, Hintergrundaufhellung, Kontrastverstärkung, Rauschunterdrückung und adaptive Graustufen-/S/W-Voreinstellungen mit Live-Vorher/Nachher-Vorschau.
+* **Haftnotizen, Stempel & Vermessung**: Verschiebbare und proportional skalierbare Haftnotizen **sowohl im Ansichts- als auch im Bearbeitungsmodus** mit Löschfunktion, Autoren-Metadaten und Antworten; Vektor-Prüfstempel; Distanzlineal (`U`) und Polygon-Flächenwerkzeug (`A`).
 
-### Inspektion, Export & Entwickler-Workflows
-*   **Dokumentinspektor (`Strg+I`) & Ebenen**: Dokumenteigenschaften, Größenanalyse, Schriftarten- & Eingebettete-Anhänge-Inspektor, Raw-Xref-Inspektor und Umschaltpanel für PDF-Ebenen (OCG)
-*   **Komprimierung & Qualitätsprüfung**: PDF-Komprimierung mit Zielgrößen-Optimierer und visuellem Vergleich nebeneinander
-*   **Nativer Export (`anyconvert`)**: PDFs ohne LibreOffice in DOCX, PPTX, ODT, ODP und TXT exportieren
-*   **Bidirektionales SyncTeX**: `--synctex-forward` Einzelinstanz-IPC mit Highlight-Puls, `Strg+Klick`- und Kontextmenü-Rückwärtssuche mit externen Editor-Voreinstellungen sowie 400 ms entprelltes Live-Auto-Reload
-*   **Mehrstufiges Rückgängig/Wiederholen**: Umfassender Rückgängig-/Wiederholen-Verlauf (`Strg+Z` / `Strg+Y`)
+### Automatisierung, Leistung, Lokalisierung & Plattform
+* **Stapelverarbeitungswarteschlange**: Verarbeiten ganzer Ordner oder ausgewählter PDFs im Hintergrund für Komprimierung, OCR, Wasserzeichen/Bates, AES-256-Schutz, Flattening, Scan-Bereinigung oder `anyconvert`-Exporte mit Einzeldateistatus, Fehlerisolierung und begrenztem Speicherverbrauch.
+* **Dokumenteninspektor (`Ctrl+I`), Komprimierung & SyncTeX**: Größenaufschlüsselung, Schriftarten-/Anhang-/Roh-Xref-Inspektor, PDF-Ebenen (OCG), Zielgrößen-Komprimierungslöser mit visuellem Vergleich und bidirektionales SyncTeX (`--synctex-forward` + Live-Neuladen).
+* **Tastenkürzel-Konfigurator & Einstellungen (`Ctrl+,`)**: Eigener durchsuchbarer Tastenkürzel-Tab mit Konflikterkennung und Live-Neubelegung, anpassbare Seitenleisten-Symbolleiste und Menü-Layouts, Kurzanleitung (`F1`), Eco-Modus und HiDPI/4K-Skalierung.
+* **Lokalisierung in 20 Sprachen & RTL-Unterstützung**: Vollständige Übereinstimmung von Oberfläche und README in Englisch, Türkisch, Französisch, Deutsch, Spanisch, Italienisch, Russisch, Japanisch, Vereinfachtem Chinesisch, Traditionellem Chinesisch, Koreanisch, Portugiesisch (Brasilien), Polnisch, Ukrainisch, Niederländisch, Tschechisch, Indonesisch, Vietnamesisch, Hindi und Arabisch (mit GTK4-RTL-Spiegelung und Shaping).
+* **Leistungs-Engine für große Dateien**: Extraktionsfreier Schnellpfad im Ansichtsmodus für große gescannte/OCR-PDFs, sperrfreie Worker-Handles, verzögerte Bilddecodierung, begrenzte LRU-Caches und vektorisiertes LUT-Rendering.
 
-### Leistung, Lokalisierung & Plattform
-*   **Performance- & Speicher-Engine für große Dateien**: Extraktionsfreier Schnellpfad im Ansichtsmodus für gescannte/OCR-PDFs von 30 MB–247 MB, lockfreie Worker-Handles, Multi-Core-Rasterizer-Pool, verzögertes Laden von Bildern (Lazy Loading), begrenzte LRU-Caches, vektorisierte LUT-Farbfilter/Druckkonvertierung und nicht-blockierende komplexe Dialoge
-*   **Lokalisierung in 10 Sprachen**: Vollständige UI- und README-Parität für Englisch, Türkisch, Französisch, Deutsch, Spanisch, Italienisch, Russisch, Japanisch, Chinesisch und Koreanisch
-*   **Einstellungen & Anleitung**: Dediziertes Libadwaita-Einstellungsfenster (`Strg+,`) mit anpassbarer Reihenfolge/Sichtbarkeit der Seitenleisten-Werkzeugleiste, Workflow-Voreinstellungen, Hamburger-Menü-Layouts, konsistenten oberen Kopfzeilen-Tabs über alle Sprachen hinweg, automatischem Wechsel zu Auswahl (`Umschalt`-Umkehrung) und interaktiver 4-Tab-Kurzanleitung (`F1` / `Strg+F`)
-*   **Desktop-Integration & Eco-Modus**: Eco- / Low-Hardware-Leistungsmodus, fraktionale HiDPI- / 4K- / Retina-Skalierung, AppImage-`gh-releases-zsync`-Auto-Update-Metadaten mit `.zsync`-Artefakten und eingebettetem `.DirIcon` für Dateimanager-Vorschaubilder
+---
 
-### Nativer Dokumentenexport (anyconvert)
+<a id="export"></a>
 
-word-sys's PDF Editor verwendet die reine Python-Engine [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) für den Dokumentenexport ohne externe Abhängigkeiten wie LibreOffice.
+## Nativer Dokumentenexport (`anyconvert`)
 
-Unterstützte Formate:
-*   **Microsoft Word (`.docx`)**
-*   **Microsoft PowerPoint (`.pptx`)**
-*   **OpenDocument-Text (`.odt`)**
-*   **OpenDocument-Präsentation (`.odp`)**
-*   **Einfacher Text (`.txt`)**
+word-sys's PDF Editor bündelt die reine Python-Engine [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)), um PDFs ohne externe LibreOffice-Abhängigkeit in **15 Formate** zu exportieren.
 
-Konvertierungsmodi:
-*   **Pixelgenaue Leinwand (`mode='canvas'`)**: Bewahrt die exakte visuelle 1:1-Position von Text, Formen und Bildern. Empfohlen für bearbeitete PDFs.
-*   **Semantischer Fluss (`mode='flow'`)**: Rekonstruiert Überschriften, Absätze und fortlaufenden Textfluss.
+| Kategorie | Formate |
+| :--- | :--- |
+| **Office & Dokumente** | Microsoft Word (`.docx`), PowerPoint (`.pptx`), OpenDocument Text (`.odt`), Präsentation (`.odp`), Rich Text (`.rtf`), Reiner Text (`.txt`) |
+| **Web & Publishing** | HTML5 (`.html`), Markdown GFM (`.md`), EPUB 3 (`.epub`), Scalable Vector Graphics (`.svg`) |
+| **Textsatz & Strukturiert** | Typst (`.typ`), LaTeX (`.tex`), JSON AST (`.json`) |
+| **Tabellen & Daten** | CSV (`.csv`), Excel-Arbeitsmappe (`.xlsx`) |
 
-anyconvert kann auch direkt über die Befehlszeile ausgeführt werden:
+**Konvertierungsmodi:**
+* **Pixelgenaue Zeichenfläche (`mode='canvas'`)**: Bewahrt die exakte 1:1-Platzierung von Text, Formen und Bildern. Empfohlen für bearbeitete PDFs und feste Layouts.
+* **Semantischer Textfluss (`mode='flow'`)**: Rekonstruiert Überschriften, Absätze, Tabellen und umbruchfähige Strukturen. Empfohlen für Word, Markdown, HTML5 und EPUB 3.
+
+**Eigenständige CLI-Nutzung:**
 ```bash
 anyconvert input.pdf -f docx -m canvas -o output.docx
+anyconvert input.pdf -f epub -m flow -o book.epub
+anyconvert input.pdf -f xlsx -o tables.xlsx
 ```
 
 ---
 
-## Installation
+<a id="headless-cli"></a>
 
-Es gibt mehrere Möglichkeiten, word-sys's PDF Editor auf Ihrem System zu installieren:
+## Headless-CLI
 
-### 1. Flatpak / Flathub (Empfohlene Methode)
+Führen Sie PDF-Arbeitsabläufe direkt aus Skripten, CI-Pipelines oder dem Terminal aus, ohne die GTK-Oberfläche zu starten. Das Überschreiben einer vorhandenen Datei erfordert `--force`; übergeben Sie `--json` für maschinenlesbare Ausgaben.
 
-word-sys's PDF Editor ist offiziell auf [Flathub](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor) verfügbar.
-
-<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Download on Flathub" width="190"/></a>
-
-Installation über Flatpak:
 ```bash
-flatpak install flathub io.github.word_sys.word-sys-pdf-editor
+word-sys-pdf-editor --info input.pdf --json
+word-sys-pdf-editor --merge a.pdf b.pdf -o combined.pdf
+word-sys-pdf-editor --split input.pdf --ranges "1-3,4-6" -o out_dir/
+word-sys-pdf-editor --compress input.pdf --preset balanced -o compact.pdf
+word-sys-pdf-editor --ocr scan.pdf --lang eng -o searchable.pdf
+word-sys-pdf-editor --export input.pdf --format md --mode flow -o output.md
+word-sys-pdf-editor --pdfa input.pdf --profile 2b -o archival.pdf
+word-sys-pdf-editor --watermark input.pdf --text "CONFIDENTIAL" --tiled -o stamped.pdf
+word-sys-pdf-editor --extract-tables report.pdf -o tables.xlsx
 ```
 
-Anwendung starten:
+---
+
+<a id="installation"></a>
+
+## Installation
+
+### 1. Flatpak / Flathub (Empfohlen)
+
+<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Auf Flathub herunterladen" width="190"/></a>
+
 ```bash
+flatpak install flathub io.github.word_sys.word-sys-pdf-editor
 flatpak run io.github.word_sys.word-sys-pdf-editor
 ```
 
 ---
 
-### 2. Debian / Ubuntu / Pardus Paket (.deb)
+### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-Dies ist der einfachste Paket-Installationsweg für Debian-, Ubuntu- und Pardus-basierte Distributionen.
+Laden Sie `word-sys-pdf-editor_1.14.0_amd64.deb` (oder `_arm64.deb`) von den [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) herunter und führen Sie anschließend aus:
 
-1.  Laden Sie das neueste `.deb`-Paket von der [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases)-Seite herunter. Die Datei heißt üblicherweise `word-sys-pdf-editor_1.13.0_amd64.deb` (oder `_arm64.deb`).
+```bash
+sudo apt update
+sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+```
 
-    > [!TIP]
-    > **Verwenden Sie Version 1.13.0** für die stabilste Nutzung: Suchen Sie nach `word-sys-pdf-editor_1.13.0_amd64.deb` auf der Releases-Seite.
+Falls apt fehlende Systemabhängigkeiten meldet, führen Sie `sudo apt --fix-broken install` aus.
 
-2.  Öffnen Sie ein Terminal in dem Verzeichnis, in das Sie die `.deb`-Datei heruntergeladen haben.
-3.  Führen Sie folgenden Befehl aus, um das Paket zu installieren:
-    ```bash
-    sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
-    ```
-    *(Hinweis: Ersetzen Sie `word-sys-pdf-editor_1.13.0_amd64.deb` durch den genauen Dateinamen, falls dieser abweicht.)*
-4.  Falls während der Installation ein Abhängigkeitsfehler auftritt, führen Sie folgenden Befehl aus, um fehlende Abhängigkeiten zu beheben:
-    ```bash
-    sudo apt --fix-broken install
-    ```
-5.  Nach Abschluss der Installation können Sie word-sys's PDF Editor über Ihr Anwendungsmenü starten.
+<details>
+<summary>Das <code>.deb</code>-Paket aus dem Quellcode erstellen</summary>
 
----
+```sh
+sudo apt install build-essential debhelper
 
-### 3. AppImage und Binär-Paket
+build_dir=$(mktemp -d)
+mkdir "$build_dir/src"
+git archive HEAD | tar -x -C "$build_dir/src"
 
-Diese Methode ist sofort auf allen Linux-Distributionen einsatzbereit.
+(cd "$build_dir/src" && dpkg-buildpackage -b -us -uc)
+ls -lh "$build_dir"/*.deb
+```
 
-1.  Laden Sie das `.AppImage` (mit zugehöriger `.AppImage.zsync`-Datei für automatische Delta-Updates über AppManager / AppImageUpdate) oder das `*-linux-*.tar.gz`-Paket von der [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases)-Seite herunter (`word-sys-pdf-editor-x86_64.AppImage` oder `word-sys-pdf-editor-linux-x86_64.tar.gz`).
-
-    > **Verwenden Sie Version 1.13.0** für die stabilste Nutzung: Achten Sie auf das Tag `v1.13.0` auf der Releases-Seite.
-
-#### A. AppImage-Installation
-
-1. Öffnen Sie ein Terminal im Verzeichnis mit der Datei `word-sys-pdf-editor-x86_64.AppImage`.
-
-2. Machen Sie die Datei ausführbar:
-    ```bash
-    chmod +x word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-3. Starten Sie das AppImage per Doppelklick oder im Terminal:
-    ```bash
-    ./word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-#### B. Binär-Release-Installation (tar.gz)
-
-1. Öffnen Sie ein Terminal im Verzeichnis mit der Datei `word-sys-pdf-editor-linux-x86_64.tar.gz`.
-
-2. Entpacken Sie das Archiv:
-    ```bash
-    tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
-    ```
-
-3. Wechseln Sie in das entpackte Verzeichnis:
-    ```bash
-    cd AppDir
-    ```
-
-4. Machen Sie AppRun ausführbar:
-    ```bash
-    chmod +x AppRun
-    ```
-
-5. Starten Sie die Anwendung:
-    ```bash
-    ./AppRun
-    ```
+</details>
 
 ---
 
-### 4. Manuelle Installation (Für Entwickler oder Quelltext-Builds)
+### 3. AppImage & Binärarchiv (`tar.gz`)
 
-Diese Methode eignet sich für Benutzer, die die Anwendung direkt aus dem Quellcode ausführen oder zur Entwicklung beitragen möchten.
+Laden Sie `word-sys-pdf-editor-x86_64.AppImage` (oder `-aarch64.AppImage`) von den [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) herunter. Begleitende `.AppImage.zsync`-Dateien ermöglichen automatische Delta-Updates in AppManager / AppImageUpdate.
 
-> [!TIP]
-> Verwenden Sie für eine stabile Version das Tag **v1.13.0** beim Klonen. Wenn Sie neueste Änderungen testen möchten, können Sie direkt den Branch `main` klonen (dieser kann jedoch weniger stabil sein).
+```bash
+chmod +x word-sys-pdf-editor-x86_64.AppImage
+./word-sys-pdf-editor-x86_64.AppImage
+```
 
----
+<details>
+<summary>Verwendung des portablen Binärarchivs (<code>tar.gz</code>)</summary>
 
-#### Pardus 23.4, Debian 12 und Ubuntu < 24.04 — Manuelle Installation
+```bash
+tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
+cd AppDir
+chmod +x AppRun
+./AppRun
+```
 
-1.  **Erforderliche Abhängigkeiten installieren:**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
-
-2.  **Quellcode herunterladen:**
-
-    **Empfohlen (stabil v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-    **Für Tests / neuesten Entwicklungsstand:**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-3.  **Virtuelle Umgebung erstellen und aktivieren (Empfohlen):**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(Mit `deactivate` können Sie die virtuelle Umgebung später verlassen.)*
-
-4.  **Python-Abhängigkeiten installieren:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
-    ```
-
-5.  **Anwendung starten:**
-    ```bash
-    python3 run-editor.py
-    ```
+</details>
 
 ---
 
-#### Ubuntu 24.04+, Debian 13 Trixie — Manuelle Installation
+### 4. Manuelle Installation (Aus dem Quellcode)
 
-1.  **Erforderliche Abhängigkeiten installieren:**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
+> [!NOTE]
+> Verwenden Sie `--branch v1.14.0` für die stabile Version oder lassen Sie `--branch` weg, um dem aktuellen Entwicklungszweig `main` zu folgen.
 
-2.  **Quellcode herunterladen:**
+<details>
+<summary><strong>Pardus 23.4, Debian 12 und Ubuntu &lt; 24.04</strong></summary>
 
-    **Empfohlen (stabil v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-    **Für Tests / neuesten Entwicklungsstand:**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-3.  **Virtuelle Umgebung erstellen und aktivieren:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
+python3 run-editor.py
+```
 
-4.  **Python-Abhängigkeiten installieren:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-5.  **Anwendung starten:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Ubuntu 24.04+ und Debian 13 Trixie</strong></summary>
 
----
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-#### Arch Linux und Derivate — Manuelle Installation
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-1.  **Quellcode herunterladen:**
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-    **Empfohlen (stabil v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+</details>
 
-    **Für Tests / neuesten Entwicklungsstand:**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+<details>
+<summary><strong>Arch Linux und Derivate (Quellcode)</strong></summary>
 
+```bash
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-2.  **Virtuelle Umgebung erstellen und aktivieren:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-3.  **Python-Abhängigkeiten installieren:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-4.  **Anwendung starten:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Arch Linux und Derivate (Inoffizielles AUR)</strong></summary>
 
----
+> [!CAUTION]
+> **Inoffizielle Drittanbieter-Pakete**: Diese AUR-Pakete werden **nicht** vom Autor von word-sys's PDF Editor erstellt, getestet oder gepflegt. Prüfen Sie deren `PKGBUILD` vor der Installation und melden Sie AUR-Paketierungsfehler den jeweiligen AUR-Betreuern. Offizielle Releases werden ausschließlich über GitHub Actions auf der Releases-Seite erstellt.
 
-#### Arch Linux und Derivate — Über AUR
+```bash
+# Source package
+yay -S word-sys-pdf-editor      # or: paru -S word-sys-pdf-editor
+# Binary package
+yay -S word-sys-pdf-editor-bin  # or: paru -S word-sys-pdf-editor-bin
+```
 
-#### DIESE PAKETE WERDEN NICHT VOM PROJEKTAUTOR ERSTELLT ODER GEPFLEGT. BITTE ÜBERPRÜFEN SIE DIE PAKETE IM AUR VOR DER INSTALLATION. BEI FRAGEN ODER PROBLEMEN MIT DEM AUR-PAKET WENDEN SIE SICH BITTE AN DIE JEWEILIGEN AUR-BETREUER. OFFIZIELLE PAKETE WERDEN ÜBER GITHUB ACTIONS AUF DER RELEASES-SEITE VERÖFFENTLICHT.
+Oder manuell mit `makepkg` bauen:
+```bash
+git clone https://aur.archlinux.org/word-sys-pdf-editor
+cd word-sys-pdf-editor && makepkg -sfi
+```
 
-1.  **Herunterladen, bauen und installieren:**
-
-    ```bash
-    git clone https://aur.archlinux.org/word-sys-pdf-editor
-    cd word-sys-pdf-editor
-    makepkg -sfi
-    ```
-
-    Mit dem AUR-Hilfsprogramm `yay`:
-    ```bash
-    yay -S word-sys-pdf-editor
-    ```
-
-    Oder mit `paru`:
-    ```bash
-    paru -S word-sys-pdf-editor
-    ```
-
-    Oder mit dem vorkompilierten `-bin`-Paket aus dem AUR:
-    ```bash
-    yay -S word-sys-pdf-editor-bin
-    ```
-    oder
-    ```bash
-    paru -S word-sys-pdf-editor-bin
-    ```
-
-
-2.  **Anwendung starten:**
-    ```bash
-    word-sys-pdf-editor
-    ```
+</details>
 
 ---
 
 ## Fehlerberichte und Feedback
 
-Wenn Sie auf Fehler stoßen, Vorschläge für neue Funktionen haben oder Feedback geben möchten, nutzen Sie bitte den Bereich [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues).
+Melden Sie Fehler, schlagen Sie Funktionen vor oder teilen Sie Feedback unter [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues).
 
----
+<a id="contributing"></a>
 
-## Mitwirken (Contributing)
+## Mitwirken
 
-word-sys's PDF Editor ist ein Open-Source-Projekt und freut sich über Beiträge! So können Sie mitwirken:
+Beiträge sind herzlich willkommen!
 
-1.  Forken Sie dieses Repository.
-2.  Erstellen Sie einen eigenen Branch für eine neue Funktion oder Fehlerbehebung (`git checkout -b feature/neue-funktion` oder `git checkout -b fix/fehlername`).
-3.  Nehmen Sie Ihre Änderungen vor und committen Sie diese (`git commit -am 'Neue Funktion hinzugefuegt'`).
-4.  Pushen Sie den Branch zu GitHub (`git push origin feature/neue-funktion`).
-5.  Erstellen Sie einen Pull Request (PR).
-
----
+1. Forken Sie dieses Repository.
+2. Erstellen Sie einen Feature- oder Bugfix-Branch (`git checkout -b feature/my-feature`).
+3. Committen Sie Ihre Änderungen (`git commit -am "Add my feature"`).
+4. Pushen Sie Ihren Fork (`git push origin feature/my-feature`).
+5. Öffnen Sie einen Pull Request.
 
 ## Lizenz
 
-Dieses Projekt ist unter der [**GNU General Public License v3.0 or later**](LICENSE) lizenziert.
+Lizenziert unter der [**GNU General Public License v3.0 or later**](LICENSE).

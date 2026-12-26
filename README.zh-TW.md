@@ -1,161 +1,198 @@
-**Languages:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+**語言：** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" alt="word-sys's PDF Editor Logo" width="160" height="160"/>
 
 # word-sys's PDF Editor
-<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
 
+**專為 Linux 打造的快速、開源 GTK4 與 Libadwaita PDF 編輯器暨電子書閱讀器**
+
+[![GitHub Release](https://img.shields.io/github/v/release/word-sys/word-sys-pdf-editor?label=release)](https://github.com/word-sys/word-sys-pdf-editor/releases)
+[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPLv3+-blue.svg)](LICENSE)
-[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 
-**word-sys's PDF Editor** 是一款專為 Pardus、Debian 及其他 Linux 發行版開發的簡潔易用工具，專注於編輯 PDF 檔案中的文字、影像與物件內容。本專案本著 #MilliTeknolojiHamlesi 與 TEKNOFEST 2025 的精神從零打造，旨在滿足 Linux 生態系中對於簡潔、免費、開源 PDF 編輯器的需求。word-sys's PDF Editor 同時服務企業與個人使用者，能完成其他付費 PDF 編輯器所提供的大多數重要且常見的工作，並具備許多易於使用的功能（包含支援偏好土耳其語介面的使用者），且榮獲 TEKNOFEST 2025 Pardus 開發競賽 **第一名**。
+[亮點功能](#highlights) · [螢幕截圖](#screenshots) · [主要功能](#key-features) · [匯出與電子書](#export) · [無頭 CLI](#headless-cli) · [安裝方式](#installation) · [參與貢獻](#contributing)
 
-開發者：**Barın Güzeldemirci (word-sys)**  
-授權條款：**GPL-3.0-or-later**
+</div>
 
 ---
+
+**word-sys's PDF Editor** 是一款專為 Pardus、Debian 與 Linux 桌面環境打造、現代化且易於使用的 PDF 編輯器。本軟體秉持 **#MilliTeknolojiHamlesi** 與 **TEKNOFEST 2025** 的精神從零開發，旨在為 Linux 提供功能完善、免費且開源的付費 PDF 套件替代方案，同時滿足個人與企業工作流程需求，並在 **TEKNOFEST 2025 Pardus 開發競賽**中榮獲**第一名**。
+
+**開發者：** Barın Güzeldemirci (word-sys) · **授權條款：** [GPL-3.0-or-later](LICENSE) · **支援語言：** 20 種介面與 README 語系（包含阿拉伯語 RTL）
 
 > [!TIP]
-> **推薦穩定版本：v1.13.0** — 為獲得最穩定的使用體驗，強烈建議使用 **1.13.0** 版本。請參閱下方的安裝說明，了解如何安裝此版本。
+> **建議穩定版本：v1.14.0** — 若要獲得最穩定的體驗，請透過 Flathub、`.deb` 或 AppImage 安裝 **v1.14.0**。詳情請參閱下方的[安裝方式](#installation)。
 
 ---
+
+<a id="highlights"></a>
+
+## 亮點功能
+
+| 編輯與閱讀 | 文件工程 | 自動化、安全性與多語言 |
+| :--- | :--- | :--- |
+| 原位富文本方塊編輯與即時重排 | 全畫布頁面整理器（`Arranger Mode`） | 無頭 CLI 與檔案管理員快速動作 |
+| 電子書閱讀器（EPUB 3、FB2、MOBI、MD、DOCX、ODT、RTF、CBZ） | 透過 `anyconvert` 原生匯出 15 種格式（無需 LibreOffice） | 批次處理佇列與當機復原 |
+| 原位圖片編輯（裁剪、旋轉、翻轉、不透明度、灰階） | 智慧表格擷取（`CSV`、`TSV`、`XLSX`） | PDF/A-2b/3b 印前檢查與歸檔匯出 |
+| 簡報／投影片模式（`F5`），附帶雷射筆功能 | 掃描清理與自動糾偏 + OCR 匯出為可搜尋 PDF | PAdES 簽章、PKCS#11 硬體安全模組、AES-256 與密文遮蔽 |
+| 預設工具顏色與可移動／調整大小的便利貼 | 並排 PDF 比對與多頁合一（N-Up）／小冊子拼版 | 快捷鍵自訂重新對應與 20 種語系（含阿拉伯語 RTL） |
+
+---
+
+<a id="screenshots"></a>
 
 ## 螢幕截圖
 
-| **就地富文本編輯與多文件分頁** | **歡迎畫面與文件中心** |
+| **原位富文本編輯與多文件分頁** | **歡迎畫面與文件中樞** |
 | :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="就地富文本編輯與多文件分頁" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="歡迎畫面與文件中心" width="450"/></a> |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="原位富文本編輯與多文件分頁" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="歡迎畫面與文件中樞" width="450"/></a> |
 | **雙頁對開（書籍跨頁）檢視** | **獨立雙窗格分割檢視** |
 | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="雙頁對開書籍跨頁檢視" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="獨立雙窗格分割檢視" width="450"/></a> |
-| **智慧深色閱讀模式** | **OCR 文字層與信心度檢查器** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="智慧深色閱讀模式" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR 文字層與信心度檢查器" width="450"/></a> |
-| **並排 PDF 比較（視覺與文字差異）** | **模糊命令面板（`Ctrl+K`）** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="並排 PDF 比較" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="模糊命令面板" width="450"/></a> |
-| **分割、擷取與落版對話框** | **批次浮水印、頁首、頁尾與貝茨編號** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="分割、擷取與落版對話框" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="批次浮水印、頁首、頁尾與貝茨編號" width="450"/></a> |
-| **文件內容、檔案大小分佈與字型檢查器** | **原生文件匯出對話框（`anyconvert`）** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="文件內容、檔案大小分佈與字型檢查器" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="原生文件匯出對話框" width="450"/></a> |
-| **PAdES 數位簽章與硬體權杖對話框** | **加密簽章驗證與 RFC 3161 詳細資訊** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES 數位簽章與硬體權杖對話框" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="加密簽章驗證與 RFC 3161 詳細資訊" width="450"/></a> |
-| **可自訂的新建文件對話框** | **互動式快速入門指南與快速鍵（`F1`）** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="可自訂的新建文件對話框" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="互動式快速入門指南與快速鍵" width="450"/></a> |
+
+<details>
+<summary><strong>檢視全部 16 張螢幕截圖</strong>（深色閱讀、OCR、比對、命令面板、拼版、浮水印、匯出、簽章、快速指南）</summary>
+
+<br/>
+
+| **智慧深色閱讀模式** | **OCR 文字圖層與信賴度檢視器** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="智慧深色閱讀模式" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR 文字圖層與信賴度檢視器" width="450"/></a> |
+| **並排 PDF 比對（視覺與文字差異）** | **模糊搜尋命令面板（`Ctrl+K`）** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="並排 PDF 比對" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="模糊搜尋命令面板" width="450"/></a> |
+| **分割、擷取與拼版對話方塊** | **批次浮水印、頁首、頁尾與貝茨碼編號** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="分割、擷取與拼版對話方塊" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="批次浮水印、頁首、頁尾與貝茨碼編號" width="450"/></a> |
+| **文件屬性、大小明細與字型檢視器** | **原生文件匯出對話方塊（`anyconvert`）** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="文件屬性、大小明細與字型檢視器" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="原生文件匯出對話方塊" width="450"/></a> |
+| **PAdES 數位簽章與硬體憑證裝置對話方塊** | **密碼學簽章驗證與 RFC 3161 詳細資訊** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES 數位簽章與硬體憑證裝置對話方塊" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="密碼學簽章驗證與 RFC 3161 詳細資訊" width="450"/></a> |
+| **可自訂的新文件建立對話方塊** | **互動式快速入門指南與快捷鍵（`F1`）** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="可自訂的新文件建立對話方塊" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="互動式快速入門指南與快捷鍵" width="450"/></a> |
+
+</details>
 
 ---
+
+<a id="key-features"></a>
 
 ## 主要功能
 
-### 文字編輯、排版與設計
-*   **無縫富文字方塊編輯與重排**：具備 8 個邊角調整控制點的透明就地編輯器，支援容器寬度即時重排、局部選取樣式（逐字詞字型、字型大小、色彩、粗體、斜體、底線、刪除線、超連結、上標、下標、字元間距、水平縮放）、**更多格式**彈出選單（項目符號/編號清單、左右對齊、行距與段落間距），以及原生多區段樣式 PyMuPDF PDF 固化寫入
-*   **物件與內容編輯**：選取、編輯、刪除或新增文字區塊，進行具備精準醒目提示的細粒度選字，並可在頁面上自由重新定位或調整物件樣式
-*   **字型引擎**：由 Linux Fontconfig（`fc-match`）支援的字型家族與字寬比對
-*   **影像與向量圖形**：插入保留 Alpha 透明通道的影像、新增圖形（矩形、橢圓、打勾、叉號），以及具備貝茲平滑與向量縮放的自由手繪鋼筆與螢光筆筆觸
-*   **複製與修補工具（`C`）**：乾淨的背景取樣與即時覆寫文字輸入（`Enter` / `T`）
-*   **符號與特殊字元**：內建特殊字元、符號與表情符號插入功能
+### 文字編輯、圖片與設計
+* **無縫富文本方塊編輯與重排**：具備 8 個調整控制點的透明原位編輯器、即時容器寬度自動重排、部分選取樣式設定（逐字字型、大小、顏色、粗體、斜體、底線、刪除線、超連結、上標、下標、字元間距、水平縮放）、**更多格式**彈出視窗（清單、左右對齊、行距與段落間距），以及原生的多區段 PyMuPDF PDF 寫入烘焙。
+* **原位圖片編輯**：非破壞性互動式裁剪、順時針／逆時針旋轉 90°、水平／垂直翻轉、不透明度調整、灰階轉換、原位取代，以及**另存圖片**（支援保留 Alpha 透明通道的 `PNG`/`JPEG`）。
+* **字型引擎與多文種塑形**：Linux Fontconfig（`fc-match`）字型比對，結合完整的 HarfBuzz/FriBidi 文字塑形與後備字型支援，涵蓋拉丁字母、西里爾字母、中日韓（CJK）、越南文、天城文與阿拉伯文書寫系統。
+* **向量圖形、修補與符號**：矩形、橢圓、核取記號、叉號、貝茲平滑手繪畫筆與螢光筆、具備即時覆寫打字功能的**仿製與修補工具（`C`）**，以及內建符號／特殊字元選擇器。
+* **可設定的預設顏色**：在偏好設定中指定預設字型、畫筆、螢光筆、形狀與便利貼顏色，加速表單填寫與標註工作流程。
 
-### 閱讀、導覽與工作區
-*   **文件檢視與縮放**：開啟、檢視、儲存與快速儲存（`Ctrl+S`）PDF，支援連續垂直捲動、檢視區裁剪渲染、方向性預先擷取，以及以指標為中心的精準焦點縮放（`Ctrl+滾輪` 與 `Ctrl+ + / - / 0`）
-*   **強化閱讀與分割檢視（`F8`）**：智慧深色反轉、懷舊褐與高對比護眼濾鏡、雙頁書籍對開跨頁版面，以及獨立雙窗格分割檢視
-*   **可收合左側邊欄（`F9` / `Ctrl+\`）**：整合切換面板，結合頁面縮圖、互動式書籤 / 目錄（TOC）編輯器（新增、重新命名、增加/減少縮排、重新排序、刪除、依標題自動產生），以及附帶上下文摘要的可點擊**找到的文字**搜尋結果
-*   **搜尋、連結與命令面板**：即時正規表示式搜尋（`.*`）、模糊命令面板（`Ctrl+K`）、互動式 `LINK_GOTO`、`LINK_NAMED` 與 URI 超連結、智慧視覺頁內目錄連結偵測 + **連結頁內目錄**嵌入，以及 `Alt+Left` / `Alt+Right` 導覽歷程
-*   **多分頁與浮動面板**：多文件分頁，以及可分離為精簡浮動面板的工具格線、格式/內容頂部工具列、左側導覽側邊欄與右側註解側邊欄（支援**全部停靠**）
+### 閱讀、電子書、簡報與工作區
+* **流暢檢視與專注閱讀（`F8`）**：連續垂直捲動、可視區域裁剪算繪、焦點縮放（`Ctrl+滾輪` / `Ctrl+ + - 0`）、智慧深色反轉、懷舊棕褐色與高對比濾鏡、雙頁書籍跨頁檢視，以及雙窗格分割檢視。
+* **電子書閱讀器與重排**：直接開啟 `EPUB 3`、`FB2`、`MOBI`、`HTML`、`CBZ`、`XPS`、`SVG`、`Markdown`、`TXT`、`DOCX`、`ODT` 與 `RTF`，可調整字型家族、字體大小、行高與邊距，並提供即時閱讀進度百分比、目錄導覽、閱讀位置還原，以及一鍵轉存或匯入 PDF。
+* **簡報／投影片模式（`F5`）**：無邊框全螢幕簡報，支援鍵盤與滾輪換頁、黑／白畫面切換（`B`/`W`）、經過時間計時器、雷射筆與暫時性墨跡標註。
+* **側邊欄、搜尋與命令面板**：可收合左側邊欄（`F9` / `Ctrl+\`），整合縮圖、書籤／目錄編輯器（支援依標題自動產生與頁內目錄連結偵測）以及可點擊的正則運算式搜尋結果；模糊搜尋命令面板（`Ctrl+K`）支援直接跳轉**便利貼**與**快捷鍵**，並提供可分離的浮動工具面板與**全部停靠**功能。
+* **當機復原與工作階段還原**：為已修改的分頁背景建立原子性復原快照，於異常結束時提示還原，並可選擇重新開啟先前的瀏覽工作階段。
 
-### 頁面與文件工程
-*   **建立與管理頁面**：透過單位自動換算（`mm`、`cm`、`in`、`pt`、`px`）建立自訂 PDF，新增、移除、旋轉頁面，並以視覺方式裁切頁面或修剪邊界
-*   **合併與跨分頁轉移**：透過拖放排序合併 PDF、跨分頁頁面拖放（支援 350 ms 懸停切換分頁）、持久性頁面剪貼簿（`Ctrl+Shift+C` / `V` / `D`），以及支援完整復原/重做的多頁範圍轉移
-*   **分割、落版與批次印記**：PDF 分割、頁面擷取、頁面縮放 / 多頁合一（N-Up） / 小冊子落版，以及批次浮水印、頁首、頁尾、頁碼與貝茨編號
-*   **並排 PDF 比較**：視覺與文字差異比對，並支援匯出結構化報告
+### 頁面、表格與文件工程
+* **全畫布頁面整理器（Arranger Mode）**：支援框選與多選的縮圖網格，可批次拖放重新排序、反轉順序、旋轉、複製、刪除、擷取、插入空白頁或外部 PDF，以及適用於雙面掃描的**奇偶頁交錯合併**。
+* **建立、合併、分割與拼版**：自訂尺寸建立 PDF（`mm`、`cm`、`in`、`pt`、`px`）、拖放合併並於多檔案拖入時提示（「在個別分頁開啟」或「合併為單一 PDF」）、跨分頁拖曳頁面與頁面剪貼簿（`Ctrl+Shift+C`/`V`/`D`）、分割／擷取、調整頁面大小、多頁合一（N-Up）、小冊子拼版，以及視覺化邊界裁剪。
+* **智慧表格擷取**：使用 PyMuPDF（`find_tables()`）偵測表格格線，在畫布上預覽並勾選切換表格，並匯出為 `CSV`、`TSV` 或 `XLSX`。
+* **浮水印、頁首、頁尾與貝茨碼**：批次文字／圖片浮水印（置中或平鋪）與 6 區域頁首／頁尾設定，搭配即時預覽畫布、頁碼、貝茨碼編號，以及並排 **PDF 比對**（視覺與文字差異報告）。
 
-### 表單、簽章與安全性
-*   **互動式 AcroForms 與富文本**：直接在檢視模式下填寫文字欄位、核取方塊、選項按鈕群組與下拉式選單，支援 ISO 32000 富文本（`/RV`、`/DS`、合成 `/AP /N`）、浮動格式迷你工具列（`Ctrl+B` / `I` / `U`）與向量平面化
-*   **互動式表單建置器（`B`）**：建立、對齊、設定樣式並組態新的 AcroForm 欄位
-*   **PAdES 數位簽章與時間戳記**：透過 PKCS#12 軟體憑證與 PKCS#11 硬體權杖 / 智慧卡（HSM）進行 PAdES Baseline 簽署，支援自訂 TSA 驗證的 RFC 3161 加密時間戳記，以及開啟檔案時的非阻塞驗證（附狀態橫幅與 X.509 憑證檢查器）
-*   **密文遮蔽、清理與加密**：具備自動 PII 個資搜尋（SSN、信用卡、電子郵件、電話、正規表示式）的永久加密密文遮蔽（`Shift+R`）、深度文件清理、配備本機安全保管庫的 AES-256 密碼加密，以及安全儲存 / 受限模式（Safe Mode）
+### 表單、簽章、歸檔與安全性
+* **互動式 AcroForms 與表單建構器（`B`）**：填寫文字欄位、核取方塊、選項按鈕與下拉式選單，完整支援 ISO 32000 富文本（`/RV`、`/DS`、`/AP /N`）與迷你格式工具列，並可建立／美化新欄位或將向量平面化。
+* **PAdES 數位簽章與時間戳記**：使用 PKCS#12 憑證或 PKCS#11 硬體憑證裝置（HSM）進行簽署、支援 RFC 3161 TSA 時間戳記，並在開啟文件時進行非阻塞式簽章驗證，附帶 X.509 憑證檢視器。
+* **PDF/A 印前檢查與歸檔匯出**：檢查字型嵌入、加密狀態、XMP 中繼資料、色彩空間、透明度、註解與 JavaScript，並產生符合規範的 `PDF/A-2b` / `PDF/A-3b` 歸檔副本。
+* **密文遮蔽、清理與加密**：永久性密碼學密文遮蔽（`Shift+R`），支援敏感個人資料（PII）搜尋（社會安全號碼、信用卡號、電子郵件、電話、正則運算式）、深度文件清理、搭配本機金鑰保存庫的 AES-256 加密，以及安全模式。
 
-### OCR、註解與測量
-*   **串流 OCR 引擎**：支援即時進度、暫停/繼續與 7 種神經網路語言模型的多執行緒 OCR
-*   **OCR 區域工具（`O`）**：即時區域文字擷取與信心度圖層檢查器（`Ctrl+Alt+O`）
-*   **便利貼與圖章**：含作者中繼資料、巢狀回覆與註解側邊欄的可自訂便利貼，以及向量審核圖章（已核准、機密、草稿，以及動態使用者/日期圖章）
-*   **精密測量**：具備比例尺校正的距離尺規（`U`）與多邊形面積測量（`A`）
+### OCR、掃描清理、註解與測量
+* **串流 OCR 與匯出可搜尋 PDF**：涵蓋全部 20 種介面語言模型的多執行緒 OCR，具備即時進度、暫停／繼續、**OCR 區域工具（`O`）**、信賴度檢視器（`Ctrl+Alt+O`），以及專屬的**將 OCR 匯出為可搜尋 PDF** 功能（可選附純文字輔助檔）。
+* **掃描清理與自動糾偏**：自動糾偏、黑邊移除、背景漂白、對比強化、去雜訊，以及自適應灰階／黑白預設集，並提供即時前後對比預覽。
+* **便利貼、圖章與測量**：於**檢視模式與編輯模式皆可使用**的可移動與等比例縮放便利貼，支援刪除、作者中繼資料與回覆；向量核准圖章；距離尺規（`U`）與多邊形面積（`A`）工具。
 
-### 檢查、匯出與開發者工作流程
-*   **文件檢查器（`Ctrl+I`）與圖層**：文件內容、檔案大小分佈、字型與內嵌附件檢查器、原始 Xref 檢查器，以及 PDF 圖層（OCG）切換面板
-*   **壓縮與品質檢查**：內建目標大小求解器與並排視覺比較的 PDF 壓縮
-*   **原生匯出（`anyconvert`）**：無需 LibreOffice 即可將 PDF 匯出為 DOCX、PPTX、ODT、ODP 與 TXT
-*   **雙向 SyncTeX**：具備醒目提示脈衝效果的 `--synctex-forward` 單一執行個體 IPC、支援外部編輯器預設組態的 `Ctrl+點擊` 與右鍵選單反向搜尋，以及 400 ms 防彈跳即時 PDF 自動重新載入
-*   **多層級復原/重做**：完整的復原/重做歷程記錄（`Ctrl+Z` / `Ctrl+Y`）
+### 自動化、效能、在地化與平台整合
+* **批次處理佇列**：在背景執行緒批次處理資料夾或選定的 PDF，支援壓縮、OCR、浮水印／貝茨碼、AES-256 保護、平面化、掃描清理或 `anyconvert` 匯出，具備單檔狀態顯示、錯誤隔離與受控記憶體使用。
+* **文件檢視器（`Ctrl+I`）、壓縮與 SyncTeX**：檔案大小組成明細、字型／附件／原始 xref 檢視器、PDF 圖層（OCG）、搭配視覺比對的目標檔案大小壓縮求解器，以及雙向 SyncTeX（`--synctex-forward` 與即時自動重新載入）。
+* **鍵盤快捷鍵重新對應與偏好設定（`Ctrl+,`）**：專屬的可搜尋快捷鍵分頁，具備衝突偵測與即時重新綁定功能、可自訂側邊工具列與選單版面配置、快速入門指南（`F1`）、節能模式與 HiDPI/4K 縮放。
+* **20 種語言在地化與 RTL 支援**：全面對應 20 種語言的介面與 README，包含英文、土耳其文、法文、德文、西班牙文、義大利文、俄文、日文、簡體中文、繁體中文、韓文、葡萄牙文（巴西）、波蘭文、烏克蘭文、荷蘭文、捷克文、印尼文、越南文、印地文與阿拉伯文（支援 GTK4 RTL 鏡像排版與文字塑形）。
+* **大檔案效能引擎**：針對大型掃描／OCR PDF 提供檢視模式零擷取快速路徑、無鎖工作控制代碼、延遲影像解碼、受限 LRU 快取與向量化 LUT 算繪。
 
-### 效能、在地化與平台
-*   **大檔案效能與記憶體引擎**：專為 30 MB–247 MB 掃描/OCR PDF 設計的檢視模式零擷取快速路徑、無鎖背景執行緒控制代碼、多核心點陣化集區、延遲影像載入、有界 LRU 快取、向量化 LUT 色彩濾鏡/列印轉換，以及非阻塞重型對話框
-*   **10 種語言在地化**：涵蓋英語、土耳其語、法語、德語、西班牙語、義大利語、俄語、日語、中文與韓語的完整 UI 與 README 同步支援
-*   **偏好設定與指引**：專屬 Libadwaita 偏好設定視窗（`Ctrl+,`），支援自訂側邊欄工具列排序與可見性、工作流程預設組態、漢堡選單版面、各語系一致的頂部標題列分頁、自動切換至選取工具（可按住 `Shift` 暫時覆寫），以及 4 分頁互動式快速入門指南（`F1` / `Ctrl+F`）
-*   **桌面整合與節能模式**：節能 / 低階硬體效能模式、分數 HiDPI / 4K / Retina 縮放、附 `.zsync` 產物的 AppImage `gh-releases-zsync` 自動更新中繼資料，以及供檔案管理員縮圖使用的內嵌 `.DirIcon`
+---
 
-### 原生文件匯出（anyconvert）
+<a id="export"></a>
 
-word-sys's PDF Editor 內建純 Python 開發的 [anyconvert](https://github.com/word-sys/anyconvert)（[PyPI](https://pypi.org/project/anyconvert/)）文件引擎，無需 LibreOffice 等外部相依套件即可匯出 PDF。
+## 原生文件匯出（`anyconvert`）
 
-支援格式：
-*   **Microsoft Word (`.docx`)**
-*   **Microsoft PowerPoint (`.pptx`)**
-*   **OpenDocument 文字 (`.odt`)**
-*   **OpenDocument 簡報 (`.odp`)**
-*   **純文字 (`.txt`)**
+word-sys's PDF Editor 內建純 Python 的 [anyconvert](https://github.com/word-sys/anyconvert)（[PyPI](https://pypi.org/project/anyconvert/)）引擎，無需依賴外部 LibreOffice 即可將 PDF 匯出為 **15 種格式**。
 
-轉換模式：
-*   **像素精準畫布 (`mode='canvas'`)**：保留文字、圖形與影像 1:1 的精確視覺位置。建議用於已編輯過的 PDF。
-*   **語意流動排版 (`mode='flow'`)**：重建標題、段落與可重排的文字結構。
+| 類別 | 支援格式 |
+| :--- | :--- |
+| **辦公與文件** | Microsoft Word（`.docx`）、PowerPoint（`.pptx`）、OpenDocument 文字（`.odt`）、簡報（`.odp`）、RTF 富文本（`.rtf`）、純文字（`.txt`） |
+| **網頁與出版** | HTML5（`.html`）、Markdown GFM（`.md`）、EPUB 3（`.epub`）、可縮放向量圖形（`.svg`） |
+| **排版與結構化資料** | Typst（`.typ`）、LaTeX（`.tex`）、JSON AST（`.json`） |
+| **試算表與資料表** | CSV（`.csv`）、Excel 試算表（`.xlsx`） |
 
-anyconvert 也可透過命令列獨立執行：
+**轉換模式：**
+* **像素精準畫布（`mode='canvas'`）**：保留文字、形狀與圖片 1:1 的精確視覺位置。建議用於已編輯的 PDF 與固定版面文件。
+* **語意串流（`mode='flow'`）**：重建標題、段落、表格與可重排結構。建議用於 Word、Markdown、HTML5 與 EPUB 3。
+
+**獨立 CLI 用法：**
 ```bash
 anyconvert input.pdf -f docx -m canvas -o output.docx
+anyconvert input.pdf -f epub -m flow -o book.epub
+anyconvert input.pdf -f xlsx -o tables.xlsx
 ```
 
 ---
 
-## 安裝
+<a id="headless-cli"></a>
 
-您可以透過多種方式在系統上安裝 word-sys's PDF Editor：
+## 無頭 CLI
 
-### 1. Flatpak / Flathub（推薦方式）
+無需啟動 GTK 圖形介面，即可直接從指令稿、CI 環境或終端機執行 PDF 工作流程。覆寫現有檔案時需加上 `--force`；加上 `--json` 可輸出機器可讀的 JSON 格式。
 
-word-sys's PDF Editor 已在 [Flathub](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor) 正式上架。
-
-<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Download on Flathub" width="190"/></a>
-
-使用 Flatpak 安裝：
 ```bash
-flatpak install flathub io.github.word_sys.word-sys-pdf-editor
+word-sys-pdf-editor --info input.pdf --json
+word-sys-pdf-editor --merge a.pdf b.pdf -o combined.pdf
+word-sys-pdf-editor --split input.pdf --ranges "1-3,4-6" -o out_dir/
+word-sys-pdf-editor --compress input.pdf --preset balanced -o compact.pdf
+word-sys-pdf-editor --ocr scan.pdf --lang eng -o searchable.pdf
+word-sys-pdf-editor --export input.pdf --format md --mode flow -o output.md
+word-sys-pdf-editor --pdfa input.pdf --profile 2b -o archival.pdf
+word-sys-pdf-editor --watermark input.pdf --text "CONFIDENTIAL" --tiled -o stamped.pdf
+word-sys-pdf-editor --extract-tables report.pdf -o tables.xlsx
 ```
 
-執行應用程式：
+---
+
+<a id="installation"></a>
+
+## 安裝方式
+
+### 1. Flatpak / Flathub（推薦）
+
+<a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="在 Flathub 上下載" width="190"/></a>
+
 ```bash
+flatpak install flathub io.github.word_sys.word-sys-pdf-editor
 flatpak run io.github.word_sys.word-sys-pdf-editor
 ```
 
 ---
 
-### 2. Debian / Ubuntu / Pardus 套件（.deb）
+### 2. Debian / Ubuntu / Pardus（`.deb`）
 
-此方式是 Debian、Ubuntu 與 Pardus 發行版最簡單的安裝途徑。
+從 [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) 下載 `word-sys-pdf-editor_1.14.0_amd64.deb`（或 `_arm64.deb`），接著執行：
 
-1.  從 [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) 頁面下載最新的 `.deb` 套件。檔名通常為 `word-sys-pdf-editor_1.13.0_amd64.deb`（ARM64 架構則為 `_arm64.deb`）。
+```bash
+sudo apt update
+sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+```
 
-    > [!TIP]
-    > 為獲得最穩定的體驗，**請使用 1.13.0 版本**：請在 Releases 頁面尋找 `word-sys-pdf-editor_1.13.0_amd64.deb`。
+若 `apt` 回報缺少系統相依套件，請執行 `sudo apt --fix-broken install`。
 
-2.  在下載 `.deb` 檔案的目錄開啟終端機。
-3.  執行以下指令安裝套件：
-    ```bash
-    sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
-    ```
-    *（註：若您下載的檔名不同，例如 `arm64`，請將 `word-sys-pdf-editor_1.13.0_amd64.deb` 替換為實際的檔案名稱。）*
-4.  如果在安裝過程中遇到相依性錯誤，這可能是因為系統中原本就有損壞的套件狀態；請先嘗試執行以下指令修復缺少的相依套件或其他套件問題：
-    ```bash
-    sudo apt --fix-broken install
-    ```
-5.  安裝完成後，即可從應用程式選單啟動 word-sys's PDF Editor。
-
-#### 2.1. 自行建置 `.deb` 套件
+<details>
+<summary>從原始碼建置 <code>.deb</code> 套件</summary>
 
 ```sh
 sudo apt install build-essential debhelper
@@ -168,261 +205,136 @@ git archive HEAD | tar -x -C "$build_dir/src"
 ls -lh "$build_dir"/*.deb
 ```
 
----
-
-### 3. AppImage 與二進位發行版
-
-此方式是適用於所有 Linux 發行版最方便使用的安裝途徑。
-
-1.  從 [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) 頁面下載最新的 `.AppImage`（附帶可在 AppManager / AppImageUpdate 中進行自動增量更新的 `.AppImage.zsync` 中繼資料）或 `*-linux-*.tar.gz` 套件。檔名通常為 `word-sys-pdf-editor-x86_64.AppImage`（或 `-aarch64.AppImage`）或 `word-sys-pdf-editor-linux-x86_64.tar.gz`。
-
-    > 為獲得最穩定的體驗，**請使用 1.13.0 版本**：請在 Releases 頁面尋找 `v1.13.0` 標籤。
-
-#### A. AppImage 安裝
-
-1. 在下載 `word-sys-pdf-editor-x86_64.AppImage` 檔案的目錄開啟終端機。
-
-2. 執行此指令賦予可執行權限：
-    ```bash
-    chmod +x word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-3. 雙擊 AppImage 檔案或在終端機中執行：
-    ```bash
-    ./word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-#### B. 二進位發行版安裝（tar.gz）
-
-1. 在下載 `word-sys-pdf-editor-linux-x86_64.tar.gz` 檔案的目錄開啟終端機。
-
-2. 解壓縮封存檔：
-    ```bash
-    tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
-    ```
-
-3. 切換至解壓縮後的目錄：
-    ```bash
-    cd AppDir
-    ```
-
-4. 賦予 AppRun 可執行權限：
-    ```bash
-    chmod +x AppRun
-    ```
-
-5. 執行應用程式：
-    ```bash
-    ./AppRun
-    ```
+</details>
 
 ---
 
-### 4. 手動安裝（適合開發者或想從原始碼建置的使用者）
+### 3. AppImage 與二進位壓縮檔（`tar.gz`）
 
-此方式適合想直接從原始碼執行應用程式或參與開發貢獻的使用者。
+從 [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) 下載 `word-sys-pdf-editor-x86_64.AppImage`（或 `-aarch64.AppImage`）。隨附的 `.AppImage.zsync` 檔案支援在 AppManager / AppImageUpdate 中進行差異自動更新。
 
-> [!TIP]
-> 為獲得穩定體驗，複製儲存庫時請使用 **v1.13.0** 標籤。若想測試最新的開發變更，可以直接複製 `main` 分支 — 但請注意該分支可能較不穩定。
+```bash
+chmod +x word-sys-pdf-editor-x86_64.AppImage
+./word-sys-pdf-editor-x86_64.AppImage
+```
 
----
+<details>
+<summary>使用可攜式二進位壓縮檔（<code>tar.gz</code>）</summary>
 
-#### Pardus 23.4、Debian 12 與 Ubuntu < 24.04 — 手動安裝
+```bash
+tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
+cd AppDir
+chmod +x AppRun
+./AppRun
+```
 
-1.  **安裝必要相依套件：**
-    確認系統已安裝以下套件。在終端機中執行此指令：
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
-
-2.  **下載原始碼：**
-
-    **推薦（穩定版 v1.13.0）：**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-    **測試用 / 最新開發建置（可能不穩定）：**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-3.  **建立並啟用虛擬環境（建議）：**
-    在專案目錄中建立虛擬環境，有助於將 Python 相依套件與系統全域安裝隔離開來。
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *（之後可以使用 `deactivate` 退出虛擬環境。）*
-
-4.  **安裝 Python 相依套件：**
-    安裝核心 Python 相依套件（PyMuPDF、numpy、anyconvert、cryptography、Pillow、pyhanko、python-pkcs11 與 certifi）：
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
-    ```
-
-5.  **執行應用程式：**
-    從專案根目錄（解壓縮或複製原始碼的位置）執行：
-    ```bash
-    python3 run-editor.py
-    ```
+</details>
 
 ---
 
-#### Ubuntu 24.04+、Debian 13 Trixie — 手動安裝
+### 4. 手動安裝（從原始碼）
 
-1.  **安裝必要相依套件：**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
+> [!NOTE]
+> 使用 `--branch v1.14.0` 可取得穩定發行版；省略 `--branch` 則會追蹤最新的開發中 `main` 分支。
 
-2.  **下載原始碼：**
+<details>
+<summary><strong>Pardus 23.4、Debian 12 與 Ubuntu &lt; 24.04</strong></summary>
 
-    **推薦（穩定版 v1.13.0）：**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-    **測試用 / 最新開發建置（可能不穩定）：**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-3.  **建立並啟用虛擬環境：**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *（之後可以使用 `deactivate` 退出虛擬環境。）*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
+python3 run-editor.py
+```
 
-4.  **安裝 Python 相依套件：**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-5.  **執行應用程式：**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Ubuntu 24.04+ 與 Debian 13 Trixie</strong></summary>
 
----
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-#### Arch Linux 與其衍生版 — 手動安裝
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-1.  **下載原始碼：**
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-    **推薦（穩定版 v1.13.0）：**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+</details>
 
-    **測試用 / 最新開發建置（可能不穩定）：**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+<details>
+<summary><strong>Arch Linux 與衍生發行版（原始碼）</strong></summary>
 
+```bash
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-2.  **建立並啟用虛擬環境：**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *（之後可以使用 `deactivate` 退出虛擬環境。）*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-3.  **安裝 Python 相依套件：**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-4.  **執行應用程式：**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Arch Linux 與衍生發行版（非官方 AUR）</strong></summary>
 
-**恭喜！您已成功啟動 word-sys's PDF Editor！**
+> [!CAUTION]
+> **非官方第三方套件**：這些 AUR 套件**並非**由 word-sys's PDF Editor 的作者建立、測試或維護。安裝前請先檢查其 `PKGBUILD`，若有任何 AUR 封裝問題請回報給對應的 AUR 維護者。官方發行版本僅透過 GitHub Actions 於 Releases 頁面建置。
 
----
+```bash
+# Source package
+yay -S word-sys-pdf-editor      # or: paru -S word-sys-pdf-editor
+# Binary package
+yay -S word-sys-pdf-editor-bin  # or: paru -S word-sys-pdf-editor-bin
+```
 
-#### Arch Linux 與其衍生版 — 從 AUR 安裝
+或使用 `makepkg` 手動建置：
+```bash
+git clone https://aur.archlinux.org/word-sys-pdf-editor
+cd word-sys-pdf-editor && makepkg -sfi
+```
 
-#### 這些套件並非由本人建立或維護，請務必在 AUR 上確認其內容是否正確。本人並非這些 AUR 套件的建立者或維護者，對於從 AUR 安裝後發生或可能發生的任何情況概不負責。這些套件未經本人測試，請謹慎使用！如有任何與 AUR 相關的問題，請聯絡該套件的維護者，而非本人！本人並非 Arch 使用者，請勿期待 AUR 套件由本人建立或維護！所有官方套件皆由 GitHub Actions 建置並發布於 Releases 頁面！
-
-1.  **下載、建置並安裝：**
-
-    ```bash
-    git clone https://aur.archlinux.org/word-sys-pdf-editor
-    makepkg -sfi
-    ```
-
-    使用 yay AUR 輔助工具的使用者可透過以下指令建置並安裝：
-    
-    ```bash
-    yay -S word-sys-pdf-editor
-    ```
-    
-    若您偏好使用 paru：
-    
-    ```bash
-    paru -S word-sys-pdf-editor
-    ```
-    或者也可以使用 AUR 上的 `-bin` 套件：
-    
-    ```bash
-    yay -S word-sys-pdf-editor-bin
-    ```
-    
-    若您偏好使用 paru：
-    
-    ```bash
-    paru -S word-sys-pdf-editor-bin
-    ```
-
-
-2.  **執行應用程式：**
-    ```bash
-    word-sys-pdf-editor
-    ```
-
-    *您也可以使用應用程式啟動器來執行 word-sys's PDF Editor*
+</details>
 
 ---
 
 ## 錯誤回報與意見回饋
 
-若您遇到任何錯誤、有功能需求，或想提供一般性意見回饋，請至 [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues) 頁面回報。
+歡迎在 [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues) 回報錯誤、提出功能請求或分享意見。
 
----
+<a id="contributing"></a>
 
 ## 參與貢獻
 
-word-sys's PDF Editor 為開源專案，歡迎各界貢獻！如果您想參與貢獻，請按照以下步驟操作：
+歡迎各種形式的貢獻！
 
-1.  Fork 此儲存庫。
-2.  為新功能或錯誤修復建立自己的分支（`git checkout -b feature/new-feature` 或 `git checkout -b fix/bug-name`）。
-3.  進行變更並提交（`git commit -am 'Added new feature'`）。
-4.  將您的分支推送至 GitHub（`git push origin feature/new-feature`）。
-5.  開啟一個 Pull Request（PR）。
-
----
+1. Fork 此儲存庫。
+2. 建立功能或錯誤修復分支（`git checkout -b feature/my-feature`）。
+3. 提交您的變更（`git commit -am "Add my feature"`）。
+4. 推送至您的 Fork 儲存庫（`git push origin feature/my-feature`）。
+5. 開啟 Pull Request。
 
 ## 授權條款
 
-本專案採用 [**GNU General Public License v3.0 or later**](LICENSE) 授權條款。
-
----
+依 [**GNU General Public License v3.0 or later**](LICENSE) 授權條款釋出。

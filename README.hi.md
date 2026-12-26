@@ -1,161 +1,198 @@
-**Languages:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+**भाषाएँ:** [English](README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [简体中文](README.zh.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md) | [Polski](README.pl.md) | [Українська](README.uk.md) | [Nederlands](README.nl.md) | [Čeština](README.cs.md) | [Bahasa Indonesia](README.id.md) | [Tiếng Việt](README.vi.md) | [हिन्दी](README.hi.md) | [العربية](README.ar.md)
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" alt="word-sys's PDF Editor Logo" width="160" height="160"/>
 
 # word-sys's PDF Editor
-<img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/word_sys_pdf_editor/img/f-pv1.svg" width="256" height="256"/>
 
+**Linux के लिए तेज़, ओपन-सोर्स GTK4 और Libadwaita PDF संपादक तथा ई-बुक रीडर**
+
+[![GitHub Release](https://img.shields.io/github/v/release/word-sys/word-sys-pdf-editor?label=release)](https://github.com/word-sys/word-sys-pdf-editor/releases)
+[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPLv3+-blue.svg)](LICENSE)
-[![Flathub](https://img.shields.io/flathub/v/io.github.word_sys.word-sys-pdf-editor?logo=flathub)](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor)
 
-**word-sys's PDF Editor** एक सरल और उपयोगकर्ता के अनुकूल टूल है, जिसे Pardus, Debian और अन्य Linux डिस्ट्रीब्यूशन के लिए विकसित किया गया है। यह PDF फ़ाइलों में टेक्स्ट, इमेज और ऑब्जेक्ट सामग्री को संपादित करने पर केंद्रित है। Linux इकोसिस्टम में एक सरल, निःशुल्क और ओपन-सोर्स PDF एडिटर की आवश्यकता को पूरा करने के लिए #MilliTeknolojiHamlesi और TEKNOFEST 2025 की भावना के साथ शुरू से विकसित किया गया word-sys's PDF Editor कॉर्पोरेट और व्यक्तिगत दोनों प्रकार के उपयोगकर्ताओं के लिए उपयोगी है। यह अन्य सशुल्क PDF एडिटर्स के अधिकांश महत्वपूर्ण और सामान्य कार्य करता है और इसमें कई उपयोग में आसान सुविधाएँ हैं — जिनमें तुर्की भाषा इंटरफ़ेस पसंद करने वाले उपयोगकर्ताओं के लिए समर्थन भी शामिल है — तथा यह TEKNOFEST 2025 Pardus डेवलपमेंट प्रतियोगिता का **प्रथम स्थान** विजेता रहा है।
+[मुख्य विशेषताएँ](#highlights) · [स्क्रीनशॉट](#screenshots) · [प्रमुख सुविधाएँ](#key-features) · [निर्यात और ई-पुस्तकें](#export) · [हेडलेस CLI](#headless-cli) · [इंस्टॉलेशन](#installation) · [योगदान](#contributing)
 
-डेवलपर: **Barın Güzeldemirci (word-sys)**  
-लाइसेंस: **GPL-3.0-or-later**
+</div>
 
 ---
+
+**word-sys's PDF Editor** Pardus, Debian और Linux डेस्कटॉप के लिए बनाया गया एक आधुनिक, उपयोग में आसान PDF संपादक है। **#MilliTeknolojiHamlesi** और **TEKNOFEST 2025** की भावना के अनुरूप, Linux पर पेड PDF सुइट्स का एक सक्षम, निःशुल्क और ओपन-सोर्स विकल्प प्रदान करने के लिए इसे शुरू से विकसित किया गया है। यह व्यक्तिगत और कॉर्पोरेट दोनों कार्यप्रवाहों की आवश्यकताओं को पूरा करता है — और इसने **TEKNOFEST 2025 Pardus विकास प्रतियोगिता** में **प्रथम स्थान** प्राप्त किया है।
+
+**डेवलपर:** Barın Güzeldemirci (word-sys) · **लाइसेंस:** [GPL-3.0-or-later](LICENSE) · **भाषाएँ:** 20 UI और README स्थानीयकरण (अरबी RTL सहित)
 
 > [!TIP]
-> **अनुशंसित स्थिर रिलीज़: v1.13.0** — सबसे स्थिर अनुभव के लिए संस्करण **1.13.0** का उपयोग करने की पुरज़ोर अनुशंसा की जाती है। इस संस्करण को इंस्टॉल करने के विवरण के लिए नीचे दिए गए इंस्टॉलेशन अनुभाग देखें।
+> **अनुशंसित स्थिर रिलीज़: v1.14.0** — सबसे स्थिर अनुभव के लिए, Flathub, `.deb`, या AppImage के माध्यम से **v1.14.0** इंस्टॉल करें। नीचे [इंस्टॉलेशन](#installation) देखें।
 
 ---
 
-## स्क्रीनशॉट
-
-| **इन-प्लेस रिच टेक्स्ट एडिटिंग और मल्टी-डॉक्यूमेंट टैब** | **वेलकम स्क्रीन और डॉक्यूमेंट हब** |
-| :---: | :---: |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="इन-प्लेस रिच टेक्स्ट एडिटिंग और मल्टी-डॉक्यूमेंट टैब" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="वेलकम स्क्रीन और डॉक्यूमेंट हब" width="450"/></a> |
-| **टू-पेज फेसिंग (बुक स्प्रेड) व्यू** | **स्वतंत्र ड्युअल-पेन स्प्लिट व्यू** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="टू-पेज फेसिंग बुक स्प्रेड व्यू" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="स्वतंत्र ड्युअल-पेन स्प्लिट व्यू" width="450"/></a> |
-| **स्मार्ट डार्क रीडिंग मोड** | **OCR टेक्स्ट लेयर और कॉन्फ़िडेंस इंस्पेक्टर** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="स्मार्ट डार्क रीडिंग मोड" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR टेक्स्ट लेयर और कॉन्फ़िडेंस इंस्पेक्टर" width="450"/></a> |
-| **साइड-बाय-साइड PDF तुलना (विज़ुअल और टेक्स्ट डिफ़)** | **फ़ज़ी कमांड पैलेट (`Ctrl+K`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="साइड-बाय-साइड PDF तुलना" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="फ़ज़ी कमांड पैलेट" width="450"/></a> |
-| **स्प्लिट, एक्सट्रैक्ट और इम्पोज़िशन डायलॉग** | **बैच वॉटरमार्क, हेडर, फ़ुटर और बेट्स नंबरिंग** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="स्प्लिट, एक्सट्रैक्ट और इम्पोज़िशन डायलॉग" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="बैच वॉटरमार्क, हेडर, फ़ुटर और बेट्स नंबरिंग" width="450"/></a> |
-| **डॉक्यूमेंट प्रॉपर्टीज़, साइज़ ब्रेकडाउन और फ़ॉन्ट इंस्पेक्टर** | **नेटिव डॉक्यूमेंट एक्सपोर्ट डायलॉग (`anyconvert`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="डॉक्यूमेंट प्रॉपर्टीज़, साइज़ ब्रेकडाउन और फ़ॉन्ट इंस्पेक्टर" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="नेटिव डॉक्यूमेंट एक्सपोर्ट डायलॉग" width="450"/></a> |
-| **PAdES डिजिटल सिग्नेचर और हार्डवेयर टोकन डायलॉग** | **क्रिप्टोग्राफ़िक सिग्नेचर सत्यापन और RFC 3161 विवरण** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES डिजिटल सिग्नेचर और हार्डवेयर टोकन डायलॉग" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="क्रिप्टोग्राफ़िक सिग्नेचर सत्यापन और RFC 3161 विवरण" width="450"/></a> |
-| **कस्टमाइज़ करने योग्य नया डॉक्यूमेंट निर्माण डायलॉग** | **इंटरैक्टिव क्विक स्टार्ट गाइड और शॉर्टकट (`F1`)** |
-| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="कस्टमाइज़ करने योग्य नया डॉक्यूमेंट निर्माण डायलॉग" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="इंटरैक्टिव क्विक स्टार्ट गाइड और शॉर्टकट" width="450"/></a> |
-
----
+<a id="highlights"></a>
 
 ## मुख्य विशेषताएँ
 
-### टेक्स्ट एडिटिंग, लेआउट और डिज़ाइन
-*   **सहज रिच टेक्स्ट बॉक्स एडिटिंग और रीफ़्लो**: 8 कॉर्नर/एज रीसाइज़ हैंडल वाला पारदर्शी इन-प्लेस एडिटर, लाइव कंटेनर-चौड़ाई रीफ़्लो, आंशिक-चयन स्टाइलिंग (प्रति-शब्द फ़ॉन्ट, आकार, रंग, बोल्ड, इटैलिक, अंडरलाइन, स्ट्राइकथ्रू, हाइपरलिंक, सुपरस्क्रिप्ट, सबस्क्रिप्ट, कैरेक्टर स्पेसिंग, क्षैतिज स्केलिंग), **More Format** पॉपओवर (बुलेटेड/नंबर्ड सूचियाँ, जस्टिफ़ाई एलाइनमेंट, लाइन और पैराग्राफ़ स्पेसिंग), तथा नेटिव मल्टी-रन PyMuPDF PDF बेकिंग
-*   **ऑब्जेक्ट और सामग्री एडिटिंग**: टेक्स्ट ब्लॉक चुनें, संपादित करें, हटाएँ या जोड़ें, सटीक हाइलाइटिंग के साथ शब्द-स्तर पर चयन करें और पेज पर ऑब्जेक्ट्स को स्वतंत्र रूप से पुनः व्यवस्थित या रीस्टाइल करें
-*   **फ़ॉन्ट इंजन**: Linux Fontconfig (`fc-match`) द्वारा समर्थित फ़ॉन्ट फ़ैमिली और चौड़ाई मिलान
-*   **इमेज और वेक्टर ग्राफ़िक्स**: अल्फ़ा पारदर्शिता संरक्षण के साथ इमेज जोड़ें, आकृतियाँ (आयत, दीर्घवृत्त, चेकमार्क, क्रॉस) बनाएँ और बेज़ियर स्मूथिंग व वेक्टर स्केलिंग के साथ फ़्रीहैंड पेन और हाइलाइटर स्ट्रोक खींचें
-*   **क्लोन और पैच टूल (`C`)**: तुरंत टाइप-ओवर टेक्स्ट एंट्री (`Enter` / `T`) के साथ साफ़ बैकग्राउंड सैंपलिंग
-*   **चिह्न और विशेष वर्ण**: विशेष वर्णों, चिह्नों और इमोजी के लिए अंतर्निर्मित प्रविष्टि सुविधा
+| संपादन और पठन | दस्तावेज़ इंजीनियरिंग | स्वचालन, सुरक्षा और भाषाएँ |
+| :--- | :--- | :--- |
+| इन-प्लेस रिच टेक्स्ट बॉक्स संपादन और लाइव रीफ्लो | पूर्ण-कैनवास पृष्ठ आयोजक (`Arranger Mode`) | हेडलेस CLI और फ़ाइल-प्रबंधक त्वरित क्रियाएँ |
+| ई-बुक रीडर (EPUB 3, FB2, MOBI, MD, DOCX, ODT, RTF, CBZ) | `anyconvert` के माध्यम से 15-फ़ॉर्मेट मूल निर्यात (बिना LibreOffice) | बैच प्रोसेसिंग कतार और क्रैश रिकवरी |
+| इन-प्लेस छवि संपादन (क्रॉप, रोटेट, फ्लिप, अपारदर्शिता, ग्रेस्केल) | स्मार्ट तालिका निष्कर्षण (`CSV`, `TSV`, `XLSX`) | PDF/A-2b/3b प्रीफ़्लाइट और अभिलेखीय निर्यात |
+| लेज़र पॉइंटर के साथ प्रस्तुति / स्लाइडशो मोड (`F5`) | स्कैन क्लीनअप और ऑटो-डेस्क्यू + खोजने योग्य PDF में OCR निर्यात | PAdES हस्ताक्षर, PKCS#11 HSM, AES-256 और रिडैक्शन |
+| डिफ़ॉल्ट टूल रंग और मूव/रीसाइज़ करने योग्य स्टिकी नोट्स | अगल-बगल PDF तुलना और N-Up / बुकलेट इम्पोज़िशन | कीबोर्ड शॉर्टकट रीमैपर और 20 भाषाएँ (अरबी RTL सहित) |
 
-### पठन, नेविगेशन और वर्कस्पेस
-*   **डॉक्यूमेंट व्यूइंग और ज़ूम**: निरंतर वर्टिकल स्क्रॉलिंग, व्यूपोर्ट-कल्ड रेंडरिंग, डायरेक्शनल प्रीफ़ेचिंग और सटीक पॉइंटर-केंद्रित फ़ोकल ज़ूम (`Ctrl+Scroll` तथा `Ctrl+ + / - / 0`) के साथ PDF खोलें, देखें, सहेजें और त्वरित सहेजें (`Ctrl+S`)
-*   **पावर रीडिंग और स्प्लिट व्यू (`F8`)**: स्मार्ट डार्क-इनवर्ट, सेपिया और हाई-कॉन्ट्रास्ट आरामदायक फ़िल्टर, टू-पेज बुक फेसिंग स्प्रेड लेआउट, और स्वतंत्र ड्युअल-पेन स्प्लिट व्यू
-*   **कोलैप्सिबल बायाँ साइडबार (`F9` / `Ctrl+\`)**: पेज थंबनेल, इंटरैक्टिव बुकमार्क / TOC एडिटर (जोड़ें, नाम बदलें, इंडेंट/आउटडेंट, पुनः क्रमबद्ध करें, हटाएँ, शीर्षकों से स्वतः जनरेट करें), और संदर्भ स्निपेट के साथ क्लिक करने योग्य **Found Texts** खोज परिणामों को जोड़ने वाला एकीकृत स्विचर
-*   **खोज, लिंक और कमांड पैलेट**: लाइव रेगेक्स खोज (`.*`), फ़ज़ी कमांड पैलेट (`Ctrl+K`), इंटरैक्टिव `LINK_GOTO`, `LINK_NAMED` और URI हाइपरलिंक, स्मार्ट विज़ुअल इन-पेज TOC लिंक डिटेक्शन + **Link In-Page TOC** एम्बेडिंग, और `Alt+Left` / `Alt+Right` नेविगेशन इतिहास
-*   **मल्टी-टैब और फ़्लोटिंग पैलेट**: मल्टी-डॉक्यूमेंट टैब और **Dock All** सुविधा के साथ अलग किए जा सकने वाले कॉम्पैक्ट फ़्लोटिंग पैनल (टूल्स ग्रिड, फ़ॉर्मेटिंग/प्रॉपर्टी शीर्ष बार, बायाँ नेविगेशन साइडबार, दायाँ एनोटेशन साइडबार)
+---
 
-### पेज और डॉक्यूमेंट इंजीनियरिंग
-*   **पेज बनाएँ और व्यवस्थित करें**: इकाई स्वतः रूपांतरण (`mm`, `cm`, `in`, `pt`, `px`) के साथ कस्टम PDF बनाएँ, पेज जोड़ें, हटाएँ, घुमाएँ और विज़ुअल रूप से क्रॉप या मार्जिन-ट्रिम करें
-*   **मर्ज और क्रॉस-टैब ट्रांसफ़र**: ड्रैग-एंड-ड्रॉप क्रम के साथ PDF मर्ज करें, क्रॉस-टैब पेज ड्रैग-एंड-ड्रॉप (350 ms होवर टैब स्विचिंग के साथ), स्थायी पेज क्लिपबोर्ड (`Ctrl+Shift+C` / `V` / `D`), और पूर्ण Undo/Redo के साथ मल्टी-पेज रेंज ट्रांसफ़र
-*   **स्प्लिट, इम्पोज़ और बैच स्टैम्पिंग**: PDF स्प्लिट करें, पेज एक्सट्रैक्टर, पेज रीसाइज़ / N-Up / बुकलेट इम्पोज़िशन, और बैच वॉटरमार्क, हेडर, फ़ुटर, पेज नंबर तथा बेट्स नंबरिंग
-*   **साइड-बाय-साइड PDF तुलना**: संरचित रिपोर्ट एक्सपोर्ट के साथ विज़ुअल और टेक्स्ट डिफ़िंग
+<a id="screenshots"></a>
 
-### फ़ॉर्म, सिग्नेचर और सुरक्षा
-*   **इंटरैक्टिव AcroForms और रिच टेक्स्ट**: ISO 32000 रिच टेक्स्ट (`/RV`, `/DS`, सिंथेसाइज़्ड `/AP /N`), फ़्लोटिंग फ़ॉर्मेटिंग मिनी-टूलबार (`Ctrl+B` / `I` / `U`) और वेक्टर फ़्लैटनिंग के साथ सीधे व्यू मोड में टेक्स्ट फ़ील्ड, चेकबॉक्स, रेडियो ग्रुप और ड्रॉपडाउन भरें
-*   **इंटरैक्टिव फ़ॉर्म बिल्डर (`B`)**: नए AcroForm फ़ील्ड बनाएँ, संरेखित करें, स्टाइल करें और कॉन्फ़िगर करें
-*   **PAdES डिजिटल सिग्नेचर और टाइमस्टैम्पिंग**: PKCS#12 सॉफ़्टवेयर सर्टिफ़िकेट और PKCS#11 हार्डवेयर टोकन / स्मार्टकार्ड (HSM) के माध्यम से PAdES बेसलाइन साइनिंग, कस्टम TSA प्रमाणीकरण के साथ RFC 3161 क्रिप्टोग्राफ़िक टाइमस्टैम्पिंग, और स्टेटस बैनर तथा X.509 सर्टिफ़िकेट इंस्पेक्टर के साथ खोलते समय नॉन-ब्लॉकिंग सत्यापन
-*   **रिडैक्शन, सैनिटाइज़ेशन और एन्क्रिप्शन**: स्वचालित PII खोज (SSN, क्रेडिट कार्ड, ईमेल, फ़ोन, रेगेक्स) के साथ स्थायी क्रिप्टोग्राफ़िक रिडैक्शन (`Shift+R`), गहन डॉक्यूमेंट सैनिटाइज़ेशन, स्थानीय सुरक्षित वॉल्ट के साथ AES-256 पासवर्ड एन्क्रिप्शन, और सेफ़ सेव / रिस्ट्रिक्टेड मोड (सेफ़ मोड)
+## स्क्रीनशॉट
 
-### OCR, एनोटेशन और माप
-*   **स्ट्रीमिंग OCR इंजन**: लाइव प्रगति, पॉज़/रिज़्यूमे और 7 न्यूरल भाषा मॉडलों के साथ मल्टी-थ्रेडेड OCR
-*   **OCR रीजन टूल (`O`)**: त्वरित क्षेत्र टेक्स्ट एक्सट्रैक्शन और कॉन्फ़िडेंस लेयर इंस्पेक्टर (`Ctrl+Alt+O`)
-*   **स्टिकी नोट्स और स्टैम्प**: लेखक मेटाडेटा वाले कस्टमाइज़ करने योग्य नोट्स, थ्रेडेड उत्तर, एनोटेशन साइडबार और वेक्टर अनुमोदन स्टैम्प (Approved, Confidential, Draft, तथा डायनामिक उपयोगकर्ता/दिनांक स्टैम्प)
-*   **सटीक माप**: स्केल कैलिब्रेशन के साथ दूरी रूलर (`U`) और बहुभुज क्षेत्रफल माप (`A`)
+| **इन-प्लेस रिच टेक्स्ट संपादन और मल्टी-डॉक्यूमेंट टैब** | **स्वागत स्क्रीन और दस्तावेज़ हब** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot1.png" alt="इन-प्लेस रिच टेक्स्ट संपादन और मल्टी-डॉक्यूमेंट टैब" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot2.png" alt="स्वागत स्क्रीन और दस्तावेज़ हब" width="450"/></a> |
+| **दो-पृष्ठ आमने-सामने (बुक स्प्रेड) दृश्य** | **स्वतंत्र ड्यूल-पेन विभाजित दृश्य** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot3.png" alt="दो-पृष्ठ आमने-सामने बुक स्प्रेड दृश्य" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot4.png" alt="स्वतंत्र ड्यूल-पेन विभाजित दृश्य" width="450"/></a> |
 
-### निरीक्षण, एक्सपोर्ट और डेवलपर वर्कफ़्लो
-*   **डॉक्यूमेंट इंस्पेक्टर (`Ctrl+I`) और लेयर्स**: डॉक्यूमेंट प्रॉपर्टीज़, साइज़ ब्रेकडाउन, फ़ॉन्ट्स और एम्बेडेड अटैचमेंट्स इंस्पेक्टर, रॉ Xref इंस्पेक्टर, और PDF लेयर्स (OCG) टॉगल पैनल
-*   **कम्प्रेशन और गुणवत्ता जाँच**: टारगेट साइज़ सॉल्वर और साइड-बाय-साइड विज़ुअल तुलना के साथ PDF कम्प्रेशन
-*   **नेटिव एक्सपोर्ट (`anyconvert`)**: बिना LibreOffice के PDF को DOCX, PPTX, ODT, ODP और TXT में एक्सपोर्ट करें
-*   **द्विदिशात्मक SyncTeX**: हाइलाइट पल्स के साथ `--synctex-forward` सिंगल-इंस्टेंस IPC, बाहरी एडिटर प्रीसेट के साथ `Ctrl+Click` और कॉन्टेक्स्ट-मेनू बैकवर्ड खोज, और 400 ms डिबाउंस्ड लाइव PDF ऑटो-रीलोड
-*   **मल्टी-लेवल Undo/Redo**: व्यापक Undo/Redo इतिहास (`Ctrl+Z` / `Ctrl+Y`)
+<details>
+<summary><strong>सभी 16 स्क्रीनशॉट देखें</strong> (डार्क रीडिंग, OCR, तुलना, कमांड पैलेट, इम्पोज़िशन, वॉटरमार्क, निर्यात, हस्ताक्षर, त्वरित मार्गदर्शिका)</summary>
 
-### प्रदर्शन, स्थानीयकरण और प्लेटफ़ॉर्म
-*   **बड़ी-फ़ाइल प्रदर्शन और मेमोरी इंजन**: 30 MB–247 MB स्कैन/OCR PDF फ़ाइलों के लिए व्यू-मोड ज़ीरो-एक्सट्रैक्शन फ़ास्ट पाथ, लॉक-फ़्री वर्कर हैंडल, मल्टी-कोर रास्टराइज़र पूल, लेज़ी इमेज लोडिंग, बाउंडेड LRU कैश, वेक्टराइज़्ड LUT कलर फ़िल्टर/प्रिंट रूपांतरण, और नॉन-ब्लॉकिंग भारी डायलॉग
-*   **10-भाषा स्थानीयकरण**: अंग्रेज़ी, तुर्की, फ़्रेंच, जर्मन, स्पेनिश, इतालवी, रूसी, जापानी, चीनी और कोरियाई भाषाओं में पूर्ण UI और README समानता
-*   **प्राथमिकताएँ और मार्गदर्शन**: कस्टमाइज़ करने योग्य साइडबार टूलबार क्रम/दृश्यता, वर्कफ़्लो प्रीसेट, हैमबर्गर मेनू लेआउट, सभी लोकेलों में सुसंगत शीर्ष हेडर टैब, ऑटो-स्विच टू सेलेक्ट (`Shift` ओवरराइड) और इंटरैक्टिव 4-टैब क्विक स्टार्ट गाइड (`F1` / `Ctrl+F`) के साथ समर्पित Libadwaita प्राथमिकताएँ विंडो (`Ctrl+,`)
-*   **डेस्कटॉप एकीकरण और इको मोड**: इको / लो-हार्डवेयर प्रदर्शन मोड, फ़्रैक्शनल HiDPI / 4K / Retina स्केलिंग, `.zsync` आर्टिफ़ैक्ट्स के साथ AppImage `gh-releases-zsync` ऑटो-अपडेट मेटाडेटा, और फ़ाइल-मैनेजर थंबनेल के लिए एम्बेडेड `.DirIcon`
+<br/>
 
-### नेटिव डॉक्यूमेंट एक्सपोर्ट (anyconvert)
+| **स्मार्ट डार्क रीडिंग मोड** | **OCR टेक्स्ट लेयर और कॉन्फ़िडेंस इंस्पेक्टर** |
+| :---: | :---: |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot5.png" alt="स्मार्ट डार्क रीडिंग मोड" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot6.png" alt="OCR टेक्स्ट लेयर और कॉन्फ़िडेंस इंस्पेक्टर" width="450"/></a> |
+| **अगल-बगल PDF तुलना (विज़ुअल और टेक्स्ट अंतर)** | **फ़ज़ी कमांड पैलेट (`Ctrl+K`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot7.png" alt="अगल-बगल PDF तुलना" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot8.png" alt="फ़ज़ी कमांड पैलेट" width="450"/></a> |
+| **विभाजन, निष्कर्षण और इम्पोज़िशन संवाद** | **बैच वॉटरमार्क, हेडर, फ़ुटर और बेट्स नंबरिंग** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot9.png" alt="विभाजन, निष्कर्षण और इम्पोज़िशन संवाद" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot10.png" alt="बैच वॉटरमार्क, हेडर, फ़ुटर और बेट्स नंबरिंग" width="450"/></a> |
+| **दस्तावेज़ गुण, आकार विवरण और फ़ॉन्ट इंस्पेक्टर** | **मूल दस्तावेज़ निर्यात संवाद (`anyconvert`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot11.png" alt="दस्तावेज़ गुण, आकार विवरण और फ़ॉन्ट इंस्पेक्टर" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot12.png" alt="मूल दस्तावेज़ निर्यात संवाद" width="450"/></a> |
+| **PAdES डिजिटल हस्ताक्षर और हार्डवेयर टोकन संवाद** | **क्रिप्टोग्राफ़िक हस्ताक्षर सत्यापन और RFC 3161 विवरण** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot13.png" alt="PAdES डिजिटल हस्ताक्षर और हार्डवेयर टोकन संवाद" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot14.png" alt="क्रिप्टोग्राफ़िक हस्ताक्षर सत्यापन और RFC 3161 विवरण" width="450"/></a> |
+| **कस्टमाइज़ करने योग्य नया दस्तावेज़ निर्माण संवाद** | **इंटरैक्टिव त्वरित आरंभ मार्गदर्शिका और शॉर्टकट (`F1`)** |
+| <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot15.png" alt="कस्टमाइज़ करने योग्य नया दस्तावेज़ निर्माण संवाद" width="450"/></a> | <a href="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png"><img src="https://raw.githubusercontent.com/word-sys/word-sys-pdf-editor/refs/heads/main/screenshots/screenshot16.png" alt="इंटरैक्टिव त्वरित आरंभ मार्गदर्शिका और शॉर्टकट" width="450"/></a> |
 
-word-sys's PDF Editor में LibreOffice जैसी बाहरी निर्भरताओं के बिना PDF एक्सपोर्ट करने के लिए प्योर-Python [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) डॉक्यूमेंट इंजन शामिल है।
+</details>
 
-समर्थित फ़ॉर्मेट:
-*   **Microsoft Word (`.docx`)**
-*   **Microsoft PowerPoint (`.pptx`)**
-*   **OpenDocument Text (`.odt`)**
-*   **OpenDocument Presentation (`.odp`)**
-*   **प्लेन टेक्स्ट (`.txt`)**
+---
 
-रूपांतरण मोड:
-*   **पिक्सेल-सटीक कैनवास (`mode='canvas'`)**: टेक्स्ट, आकृतियों और इमेज की सटीक 1:1 विज़ुअल स्थिति सुरक्षित रखता है। संपादित PDF फ़ाइलों के लिए अनुशंसित।
-*   **सिमैंटिक फ़्लो (`mode='flow'`)**: शीर्षकों, पैराग्राफ़ और रीफ़्लो होने योग्य टेक्स्ट संरचना का पुनर्निर्माण करता है।
+<a id="key-features"></a>
 
-anyconvert को कमांड लाइन से स्वतंत्र रूप से भी चलाया जा सकता है:
+## प्रमुख सुविधाएँ
+
+### टेक्स्ट संपादन, छवियाँ और डिज़ाइन
+* **सहज रिच टेक्स्ट बॉक्स संपादन और रीफ्लो**: 8 रीसाइज़ हैंडल के साथ पारदर्शी इन-प्लेस संपादक, लाइव कंटेनर-चौड़ाई रीफ्लो, आंशिक-चयन स्टाइलिंग (प्रति-शब्द फ़ॉन्ट, आकार, रंग, बोल्ड, इटैलिक, अंडरलाइन, स्ट्राइकथ्रू, हाइपरलिंक, सुपरस्क्रिप्ट, सबस्क्रिप्ट, वर्ण अंतराल, क्षैतिज स्केलिंग), **More Format** पॉपओवर (सूचियाँ, जस्टिफ़ाई, पंक्ति और अनुच्छेद अंतराल), और मूल मल्टी-रन PyMuPDF PDF बेकिंग।
+* **इन-प्लेस छवि संपादन**: गैर-विनाशकारी इंटरैक्टिव क्रॉप, 90° दक्षिणावर्त/वामावर्त घुमाव, क्षैतिज/ऊर्ध्वाधर फ्लिप, अपारदर्शिता समायोजन, ग्रेस्केल रूपांतरण, इन-प्लेस प्रतिस्थापन, और अल्फ़ा संरक्षण के साथ **Save Image As** (`PNG`/`JPEG`)।
+* **फ़ॉन्ट इंजन और बहु-लिपि शेपिंग**: लैटिन, सिरिलिक, CJK, वियतनामी, देवनागरी और अरबी लिपियों में पूर्ण HarfBuzz/FriBidi शेपिंग और फ़ॉलबैक फ़ॉन्ट के साथ Linux Fontconfig (`fc-match`) मिलान।
+* **वेक्टर ग्राफ़िक्स, पैच और प्रतीक**: आयत, दीर्घवृत्त, चेकमार्क, क्रॉस, बेज़ियर-स्मूथेड फ्रीहैंड पेन और हाइलाइटर, तुरंत टाइप-ओवर के साथ **Clone & Patch Tool (`C`)**, तथा अंतर्निहित प्रतीक/विशेष वर्ण चयनकर्ता।
+* **कॉन्फ़िगर करने योग्य डिफ़ॉल्ट रंग**: तेज़ फ़ॉर्म-भराई और मार्कअप कार्यप्रवाह के लिए प्राथमिकताओं में डिफ़ॉल्ट फ़ॉन्ट, पेन, हाइलाइटर, आकार और स्टिकी नोट रंग सेट करें।
+
+### पठन, ई-पुस्तकें, प्रस्तुति और कार्यक्षेत्र
+* **सुगम अवलोकन और पावर रीडिंग (`F8`)**: निरंतर ऊर्ध्वाधर स्क्रॉलिंग, व्यूपोर्ट-कल्ड रेंडरिंग, फ़ोकल ज़ूम (`Ctrl+Scroll` / `Ctrl+ + - 0`), स्मार्ट डार्क-इनवर्ट, सेपिया और हाई-कंट्रास्ट फ़िल्टर, दो-पृष्ठ बुक स्प्रेड, और ड्यूल-पेन विभाजित दृश्य।
+* **ई-बुक रीडर और रीफ्लो**: समायोज्य फ़ॉन्ट फ़ैमिली, आकार, पंक्ति ऊँचाई, मार्जिन, लाइव पठन प्रगति प्रतिशत, TOC नेविगेशन, पठन-स्थिति पुनर्स्थापना और PDF में/से एक-क्लिक रूपांतरण के साथ सीधे `EPUB 3`, `FB2`, `MOBI`, `HTML`, `CBZ`, `XPS`, `SVG`, `Markdown`, `TXT`, `DOCX`, `ODT`, और `RTF` खोलें।
+* **प्रस्तुति / स्लाइडशो मोड (`F5`)**: कीबोर्ड/स्क्रॉल नेविगेशन, खाली स्क्रीन टॉगल (`B`/`W`), बीता हुआ समय टाइमर, लेज़र पॉइंटर और अस्थायी स्याही मार्कअप के साथ बॉर्डरलेस फ़ुलस्क्रीन प्रस्तुति।
+* **साइडबार, खोज और कमांड पैलेट**: थंबनेल, बुकमार्क/TOC संपादक (शीर्षकों से स्वतः निर्माण और इन-पेज TOC लिंक पहचान के साथ), और क्लिक करने योग्य Regex खोज परिणामों के लिए संकुचित करने योग्य बायाँ साइडबार (`F9` / `Ctrl+\`); सीधे **Sticky Note** और **Shortcuts** जंप के साथ फ़ज़ी कमांड पैलेट (`Ctrl+K`), और **Dock All** के साथ अलग करने योग्य फ़्लोटिंग पैलेट।
+* **क्रैश रिकवरी और सत्र पुनर्स्थापना**: असामान्य निकास पर पुनर्स्थापना संकेत और पिछले सत्र को पुनः खोलने के विकल्प के साथ संशोधित टैब के लिए एटॉमिक बैकग्राउंड रिकवरी स्नैपशॉट।
+
+### पृष्ठ, तालिकाएँ और दस्तावेज़ इंजीनियरिंग
+* **पूर्ण-कैनवास पृष्ठ आयोजक (Arranger Mode)**: रबर-बैंड चयन के साथ मल्टी-सेलेक्ट थंबनेल ग्रिड, बल्क ड्रैग-एंड-ड्रॉप पुनर्व्यवस्था, क्रम उलटना, घुमाना, डुप्लिकेट करना, हटाना, निकालना, खाली/बाहरी PDF सम्मिलित करना, और डुप्लेक्स स्कैन के लिए **Interleave Odd/Even Pages**।
+* **निर्माण, विलय, विभाजन और इम्पोज़िशन**: कस्टम PDF निर्माण (`mm`, `cm`, `in`, `pt`, `px`), बहु-फ़ाइल ड्रॉप संकेत ("अलग टैब में खोलें" बनाम "एक PDF में मर्ज करें") के साथ ड्रैग-एंड-ड्रॉप विलय, क्रॉस-टैब पृष्ठ ड्रैगिंग और पेज क्लिपबोर्ड (`Ctrl+Shift+C`/`V`/`D`), विभाजन/निष्कर्षण, आकार बदलना, N-Up, बुकलेट इम्पोज़िशन, और विज़ुअल मार्जिन क्रॉपिंग।
+* **स्मार्ट तालिका निष्कर्षण**: PyMuPDF (`find_tables()`) के साथ तालिका ग्रिड का पता लगाएँ, कैनवास पर तालिकाओं का पूर्वावलोकन और टॉगल करें, और `CSV`, `TSV`, या `XLSX` में निर्यात करें।
+* **वॉटरमार्क, हेडर, फ़ुटर और बेट्स**: लाइव पूर्वावलोकन कैनवास, पृष्ठ संख्या, बेट्स नंबरिंग और अगल-बगल **PDF Compare** (विज़ुअल + टेक्स्ट अंतर रिपोर्ट) के साथ बैच टेक्स्ट/छवि वॉटरमार्क (केंद्रित या टाइल किए गए) और 6-ज़ोन हेडर/फ़ुटर।
+
+### फ़ॉर्म, हस्ताक्षर, अभिलेखन और सुरक्षा
+* **इंटरैक्टिव AcroForms और फ़ॉर्म बिल्डर (`B`)**: ISO 32000 रिच टेक्स्ट (`/RV`, `/DS`, `/AP /N`) और मिनी फ़ॉर्मेटिंग टूलबार के साथ टेक्स्ट फ़ील्ड, चेकबॉक्स, रेडियो और ड्रॉपडाउन भरें, नए फ़ील्ड बनाएँ/स्टाइल करें, या वेक्टर फ़्लैटन करें।
+* **PAdES डिजिटल हस्ताक्षर और टाइमस्टैम्पिंग**: PKCS#12 प्रमाणपत्रों या PKCS#11 हार्डवेयर टोकन (HSM) के साथ हस्ताक्षर करें, RFC 3161 TSA टाइमस्टैम्पिंग, और X.509 प्रमाणपत्र इंस्पेक्टर के साथ खुलने पर नॉन-ब्लॉकिंग सत्यापन।
+* **PDF/A प्रीफ़्लाइट और अभिलेखीय निर्यात**: फ़ॉन्ट, एन्क्रिप्शन, XMP मेटाडेटा, रंग स्थान, पारदर्शिता, एनोटेशन और JavaScript की जाँच करें, फिर स्वच्छ `PDF/A-2b` / `PDF/A-3b` अभिलेखीय प्रतियाँ बनाएँ।
+* **रिडैक्शन, सैनिटाइज़ेशन और एन्क्रिप्शन**: PII खोज (SSN, कार्ड, ईमेल, फ़ोन, regex) के साथ स्थायी क्रिप्टोग्राफ़िक रिडैक्शन (`Shift+R`), गहन सैनिटाइज़ेशन, स्थानीय वॉल्ट के साथ AES-256 एन्क्रिप्शन और सेफ़ मोड।
+
+### OCR, स्कैन क्लीनअप, एनोटेशन और मापन
+* **स्ट्रीमिंग OCR और खोजने योग्य PDF निर्यात**: लाइव प्रगति, पॉज़/रिज़्यूम, **OCR Region Tool (`O`)**, कॉन्फ़िडेंस इंस्पेक्टर (`Ctrl+Alt+O`), और वैकल्पिक प्लेन-टेक्स्ट साइडकार के साथ समर्पित **Export OCR to Searchable PDF** सहित सभी 20 UI भाषा मॉडलों को कवर करने वाला मल्टी-थ्रेडेड OCR।
+* **स्कैन क्लीनअप और ऑटो-डेस्क्यू**: लाइव पहले/बाद के पूर्वावलोकन के साथ ऑटो-डेस्क्यू, ब्लैक-बॉर्डर निष्कासन, पृष्ठभूमि श्वेतकरण, कंट्रास्ट संवर्धन, डीस्पेकल, और अनुकूली ग्रेस्केल/B&W प्रीसेट।
+* **स्टिकी नोट्स, स्टाम्प और मापन**: हटाने, लेखक मेटाडेटा और उत्तरों के साथ **View Mode और Edit Mode दोनों** में उपलब्ध मूव और अनुपात-सहेजते हुए रीसाइज़ करने योग्य स्टिकी नोट्स; वेक्टर अनुमोदन स्टाम्प; दूरी रूलर (`U`) और बहुभुज क्षेत्रफल (`A`) टूल।
+
+### स्वचालन, प्रदर्शन, स्थानीयकरण और प्लेटफ़ॉर्म
+* **बैच प्रोसेसिंग कतार**: प्रति-फ़ाइल स्थिति, त्रुटि अलगाव और सीमित मेमोरी के साथ संपीड़न, OCR, वॉटरमार्क/बेट्स, AES-256 सुरक्षा, फ़्लैटनिंग, स्कैन क्लीनअप, या `anyconvert` निर्यात के लिए फ़ोल्डर या चयनित PDF को ऑफ-थ्रेड प्रोसेस करें।
+* **दस्तावेज़ इंस्पेक्टर (`Ctrl+I`), संपीड़न और SyncTeX**: आकार विवरण, फ़ॉन्ट/अटैचमेंट/रॉ xref इंस्पेक्टर, PDF लेयर्स (OCG), विज़ुअल तुलना के साथ लक्ष्य आकार संपीड़न सॉल्वर, और द्विदिशात्मक SyncTeX (`--synctex-forward` + लाइव ऑटो-रीलोड)।
+* **कीबोर्ड शॉर्टकट रीमैपर और प्राथमिकताएँ (`Ctrl+,`)**: टकराव पहचान और लाइव रीबाइंडिंग के साथ समर्पित खोजने योग्य Shortcuts टैब, अनुकूलन योग्य साइडबार टूलबार और मेनू लेआउट, त्वरित आरंभ मार्गदर्शिका (`F1`), इको मोड, और HiDPI/4K स्केलिंग।
+* **20-भाषा स्थानीयकरण और RTL समर्थन**: अंग्रेज़ी, तुर्की, फ़्रेंच, जर्मन, स्पेनिश, इतालवी, रूसी, जापानी, सरलीकृत चीनी, पारंपरिक चीनी, कोरियाई, पुर्तगाली (ब्राज़ील), पोलिश, यूक्रेनी, डच, चेक, इंडोनेशियाई, वियतनामी, हिन्दी और अरबी (GTK4 RTL मिररिंग और शेपिंग के साथ) में पूर्ण UI और README समानता।
+* **बड़ी-फ़ाइल प्रदर्शन इंजन**: बड़ी स्कैन की गई/OCR PDF फ़ाइलों के लिए View-Mode शून्य-निष्कर्षण फ़ास्ट पाथ, लॉक-फ्री वर्कर हैंडल, लेज़ी छवि डिकोडिंग, बाउंडेड LRU कैश और वेक्टराइज़्ड LUT रेंडरिंग।
+
+---
+
+<a id="export"></a>
+
+## मूल दस्तावेज़ निर्यात (`anyconvert`)
+
+word-sys's PDF Editor बिना किसी बाहरी LibreOffice निर्भरता के PDF को **15 फ़ॉर्मेट** में निर्यात करने के लिए शुद्ध-Python [anyconvert](https://github.com/word-sys/anyconvert) ([PyPI](https://pypi.org/project/anyconvert/)) इंजन को बंडल करता है।
+
+| श्रेणी | फ़ॉर्मेट |
+| :--- | :--- |
+| **ऑफ़िस और दस्तावेज़** | Microsoft Word (`.docx`), PowerPoint (`.pptx`), OpenDocument Text (`.odt`), Presentation (`.odp`), Rich Text (`.rtf`), Plain Text (`.txt`) |
+| **वेब और प्रकाशन** | HTML5 (`.html`), Markdown GFM (`.md`), EPUB 3 (`.epub`), Scalable Vector Graphics (`.svg`) |
+| **टाइपसेटिंग और संरचित** | Typst (`.typ`), LaTeX (`.tex`), JSON AST (`.json`) |
+| **सारणीबद्ध और डेटा** | CSV (`.csv`), Excel Spreadsheet (`.xlsx`) |
+
+**रूपांतरण मोड:**
+* **पिक्सेल-सटीक कैनवास (`mode='canvas'`)**: टेक्स्ट, आकार और छवियों की सटीक 1:1 विज़ुअल स्थिति को सुरक्षित रखता है। संपादित PDF और निश्चित लेआउट के लिए अनुशंसित।
+* **सिमेंटिक फ़्लो (`mode='flow'`)**: शीर्षकों, अनुच्छेदों, तालिकाओं और रीफ्लो करने योग्य संरचना का पुनर्निर्माण करता है। Word, Markdown, HTML5 और EPUB 3 के लिए अनुशंसित।
+
+**स्टैंडअलोन CLI उपयोग:**
 ```bash
 anyconvert input.pdf -f docx -m canvas -o output.docx
+anyconvert input.pdf -f epub -m flow -o book.epub
+anyconvert input.pdf -f xlsx -o tables.xlsx
 ```
 
 ---
 
+<a id="headless-cli"></a>
+
+## हेडलेस CLI
+
+GTK इंटरफ़ेस लॉन्च किए बिना सीधे स्क्रिप्ट, CI, या अपने टर्मिनल से PDF कार्यप्रवाह चलाएँ। मौजूदा फ़ाइल को ओवरराइट करने के लिए `--force` आवश्यक है; मशीन-पठनीय आउटपुट के लिए `--json` पास करें।
+
+```bash
+word-sys-pdf-editor --info input.pdf --json
+word-sys-pdf-editor --merge a.pdf b.pdf -o combined.pdf
+word-sys-pdf-editor --split input.pdf --ranges "1-3,4-6" -o out_dir/
+word-sys-pdf-editor --compress input.pdf --preset balanced -o compact.pdf
+word-sys-pdf-editor --ocr scan.pdf --lang eng -o searchable.pdf
+word-sys-pdf-editor --export input.pdf --format md --mode flow -o output.md
+word-sys-pdf-editor --pdfa input.pdf --profile 2b -o archival.pdf
+word-sys-pdf-editor --watermark input.pdf --text "CONFIDENTIAL" --tiled -o stamped.pdf
+word-sys-pdf-editor --extract-tables report.pdf -o tables.xlsx
+```
+
+---
+
+<a id="installation"></a>
+
 ## इंस्टॉलेशन
 
-अपने सिस्टम पर word-sys's PDF Editor को इंस्टॉल करने के कई तरीके हैं:
-
-### 1. Flatpak / Flathub (अनुशंसित तरीका)
-
-word-sys's PDF Editor आधिकारिक रूप से [Flathub](https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor) पर उपलब्ध है।
+### 1. Flatpak / Flathub (अनुशंसित)
 
 <a href="https://flathub.org/apps/io.github.word_sys.word-sys-pdf-editor"><img src="https://dl.flathub.org/assets/badges/flathub-badge-en.svg" alt="Flathub से डाउनलोड करें" width="190"/></a>
 
-Flatpak का उपयोग करके इंस्टॉल करें:
 ```bash
 flatpak install flathub io.github.word_sys.word-sys-pdf-editor
-```
-
-एप्लिकेशन चलाएँ:
-```bash
 flatpak run io.github.word_sys.word-sys-pdf-editor
 ```
 
 ---
 
-### 2. Debian / Ubuntu / Pardus पैकेज (.deb)
+### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-यह तरीका Debian, Ubuntu और Pardus डिस्ट्रीब्यूशन के लिए सबसे आसान इंस्टॉलेशन पथ है।
+[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) से `word-sys-pdf-editor_1.14.0_amd64.deb` (या `_arm64.deb`) डाउनलोड करें, फिर चलाएँ:
 
-1.  [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) पेज से नवीनतम `.deb` पैकेज डाउनलोड करें। फ़ाइल का नाम आमतौर पर `word-sys-pdf-editor_1.13.0_amd64.deb` (या ARM64 के लिए `_arm64.deb`) होगा।
+```bash
+sudo apt update
+sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+```
 
-    > [!TIP]
-    > सबसे स्थिर अनुभव के लिए **संस्करण 1.13.0 का उपयोग करें**: रिलीज़ पेज पर `word-sys-pdf-editor_1.13.0_amd64.deb` देखें।
+यदि apt अनुपस्थित सिस्टम निर्भरताओं की रिपोर्ट करता है, तो `sudo apt --fix-broken install` चलाएँ।
 
-2.  उस डायरेक्टरी में टर्मिनल खोलें जहाँ आपने `.deb` फ़ाइल डाउनलोड की है।
-3.  पैकेज इंस्टॉल करने के लिए निम्नलिखित कमांड चलाएँ:
-    ```bash
-    sudo apt update
-    sudo apt install ./word-sys-pdf-editor_1.13.0_amd64.deb
-    ```
-    *(नोट: यदि आपने अलग नाम की फ़ाइल डाउनलोड की है, जैसे `arm64`, तो `word-sys-pdf-editor_1.13.0_amd64.deb` को उस सटीक फ़ाइल नाम से बदलें।)*
-4.  यदि इंस्टॉलेशन के दौरान कोई डिपेंडेंसी त्रुटि आती है, तो यह आपके मौजूदा सिस्टम में किसी समस्या के कारण हो सकती है; सबसे पहले छूटी हुई डिपेंडेंसी या अन्य पैकेजों की समस्याओं को ठीक करने के लिए निम्न कमांड चलाने का प्रयास करें:
-    ```bash
-    sudo apt --fix-broken install
-    ```
-5.  इंस्टॉलेशन पूरा होने के बाद, आप अपने एप्लिकेशन मेनू से word-sys's PDF Editor लॉन्च कर सकते हैं।
-
-#### 2.1. `.deb` पैकेज स्वयं बनाएँ
+<details>
+<summary>स्रोत से <code>.deb</code> पैकेज बनाएँ</summary>
 
 ```sh
 sudo apt install build-essential debhelper
@@ -168,261 +205,136 @@ git archive HEAD | tar -x -C "$build_dir/src"
 ls -lh "$build_dir"/*.deb
 ```
 
----
-
-### 3. AppImage और बाइनरी रिलीज़
-
-यह तरीका सभी Linux डिस्ट्रीब्यूशन के लिए उपयोग का सबसे आसान पथ है।
-
-1.  [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) पेज से नवीनतम `.AppImage` (AppManager / AppImageUpdate में स्वचालित डेल्टा अपडेट के लिए साथ में आने वाले `.AppImage.zsync` मेटाडेटा सहित) या `*-linux-*.tar.gz` पैकेज डाउनलोड करें। फ़ाइल का नाम आमतौर पर `word-sys-pdf-editor-x86_64.AppImage` (या `-aarch64.AppImage`) या `word-sys-pdf-editor-linux-x86_64.tar.gz` होगा।
-
-    > सबसे स्थिर अनुभव के लिए **संस्करण 1.13.0 का उपयोग करें**: रिलीज़ पेज पर `v1.13.0` टैग देखें।
-
-#### A. AppImage इंस्टॉलेशन
-
-1. उस डायरेक्टरी में टर्मिनल खोलें जहाँ आपने `word-sys-pdf-editor-x86_64.AppImage` फ़ाइल डाउनलोड की है।
-
-2. इसे निष्पादन योग्य (executable) बनाने के लिए यह कमांड चलाएँ:
-    ```bash
-    chmod +x word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-3. AppImage फ़ाइल पर डबल-क्लिक करें या टर्मिनल में चलाएँ:
-    ```bash
-    ./word-sys-pdf-editor-x86_64.AppImage
-    ```
-
-#### B. बाइनरी रिलीज़ इंस्टॉलेशन (tar.gz)
-
-1. उस डायरेक्टरी में टर्मिनल खोलें जहाँ आपने `word-sys-pdf-editor-linux-x86_64.tar.gz` फ़ाइल डाउनलोड की है।
-
-2. आर्काइव को अनज़िप करें:
-    ```bash
-    tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
-    ```
-
-3. निकाली गई डायरेक्टरी में जाएँ:
-    ```bash
-    cd AppDir
-    ```
-
-4. AppRun को निष्पादन योग्य बनाएँ:
-    ```bash
-    chmod +x AppRun
-    ```
-
-5. एप्लिकेशन चलाएँ:
-    ```bash
-    ./AppRun
-    ```
+</details>
 
 ---
 
-### 4. मैन्युअल इंस्टॉलेशन (डेवलपर्स या सोर्स से बिल्ड करने वालों के लिए)
+### 3. AppImage और बाइनरी संग्रह (`tar.gz`)
 
-यह तरीका उन उपयोगकर्ताओं के लिए उपयुक्त है जो एप्लिकेशन को सीधे सोर्स कोड से चलाना चाहते हैं या विकास में योगदान देना चाहते हैं।
+[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) से `word-sys-pdf-editor-x86_64.AppImage` (या `-aarch64.AppImage`) डाउनलोड करें। साथ आने वाली `.AppImage.zsync` फ़ाइलें AppManager / AppImageUpdate में डेल्टा ऑटो-अपडेट को सक्षम बनाती हैं।
 
-> [!TIP]
-> स्थिर अनुभव के लिए क्लोन करते समय **v1.13.0** टैग का उपयोग करें। यदि आप नवीनतम विकास परिवर्तनों का परीक्षण करना चाहते हैं, तो आप सीधे `main` ब्रांच क्लोन कर सकते हैं — लेकिन ध्यान रखें कि यह कम स्थिर हो सकती है।
+```bash
+chmod +x word-sys-pdf-editor-x86_64.AppImage
+./word-sys-pdf-editor-x86_64.AppImage
+```
 
----
+<details>
+<summary>पोर्टेबल बाइनरी संग्रह (<code>tar.gz</code>) का उपयोग करना</summary>
 
-#### Pardus 23.4, Debian 12, और Ubuntu < 24.04 — मैन्युअल इंस्टॉलेशन
+```bash
+tar -xzf word-sys-pdf-editor-linux-x86_64.tar.gz
+cd AppDir
+chmod +x AppRun
+./AppRun
+```
 
-1.  **आवश्यक डिपेंडेंसी इंस्टॉल करें:**
-    सुनिश्चित करें कि आपके सिस्टम पर निम्नलिखित पैकेज इंस्टॉल हैं। अपने टर्मिनल में यह कमांड चलाएँ:
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
-
-2.  **सोर्स कोड डाउनलोड करें:**
-
-    **अनुशंसित (स्थिर v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-    **परीक्षण / नवीनतम विकास बिल्ड के लिए (अस्थिर हो सकता है):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
-
-3.  **वर्चुअल एनवायरनमेंट बनाएँ और सक्रिय करें (अनुशंसित):**
-    प्रोजेक्ट डायरेक्टरी में वर्चुअल एनवायरनमेंट बनाने से Python डिपेंडेंसी को सिस्टम-व्यापी इंस्टॉलेशन से अलग रखने में मदद मिलती है।
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(वर्चुअल एनवायरनमेंट से बाहर निकलने के लिए आप बाद में `deactivate` का उपयोग कर सकते हैं।)*
-
-4.  **Python डिपेंडेंसी इंस्टॉल करें:**
-    मुख्य Python डिपेंडेंसी (PyMuPDF, numpy, anyconvert, cryptography, Pillow, pyhanko, python-pkcs11, और certifi) इंस्टॉल करें:
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
-    ```
-
-5.  **एप्लिकेशन चलाएँ:**
-    प्रोजेक्ट रूट डायरेक्टरी (जहाँ आपने सोर्स कोड निकाला या क्लोन किया है) से यह कमांड चलाएँ:
-    ```bash
-    python3 run-editor.py
-    ```
+</details>
 
 ---
 
-#### Ubuntu 24.04+, Debian 13 Trixie — मैन्युअल इंस्टॉलेशन
+### 4. मैन्युअल इंस्टॉलेशन (स्रोत से)
 
-1.  **आवश्यक डिपेंडेंसी इंस्टॉल करें:**
-    ```bash
-    sudo apt update
-    sudo apt install python3 python3-pip python3-venv \
-                     python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
-                     python3-numpy python3-cryptography \
-                     python3-dev libcairo2-dev build-essential \
-                     fonts-noto-core fonts-liberation2
-    ```
+> [!NOTE]
+> स्थिर रिलीज़ के लिए `--branch v1.14.0` का उपयोग करें, या नवीनतम विकास `main` शाखा को ट्रैक करने के लिए `--branch` छोड़ दें।
 
-2.  **सोर्स कोड डाउनलोड करें:**
+<details>
+<summary><strong>Pardus 23.4, Debian 12, और Ubuntu &lt; 24.04</strong></summary>
 
-    **अनुशंसित (स्थिर v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository1.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-    **परीक्षण / नवीनतम विकास बिल्ड के लिए (अस्थिर हो सकता है):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-3.  **वर्चुअल एनवायरनमेंट बनाएँ और सक्रिय करें:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(वर्चुअल एनवायरनमेंट से बाहर निकलने के लिए आप बाद में `deactivate` का उपयोग कर सकते हैं।)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject==3.50.0
+python3 run-editor.py
+```
 
-4.  **Python डिपेंडेंसी इंस्टॉल करें:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-5.  **एप्लिकेशन चलाएँ:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Ubuntu 24.04+ और Debian 13 Trixie</strong></summary>
 
----
+```bash
+sudo apt update
+sudo apt install python3 python3-pip python3-venv \
+                 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 libgirepository-2.0-dev \
+                 python3-numpy python3-cryptography \
+                 python3-dev libcairo2-dev build-essential \
+                 fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-#### Arch Linux और व्युत्पन्न — मैन्युअल इंस्टॉलेशन
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-1.  **सोर्स कोड डाउनलोड करें:**
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-    **अनुशंसित (स्थिर v1.13.0):**
-    ```bash
-    git clone --branch v1.13.0 https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+</details>
 
-    **परीक्षण / नवीनतम विकास बिल्ड के लिए (अस्थिर हो सकता है):**
-    ```bash
-    git clone https://github.com/word-sys/word-sys-pdf-editor.git
-    cd word-sys-pdf-editor
-    ```
+<details>
+<summary><strong>Arch Linux और व्युत्पन्न (स्रोत)</strong></summary>
 
+```bash
+git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+cd word-sys-pdf-editor
 
-2.  **वर्चुअल एनवायरनमेंट बनाएँ और सक्रिय करें:**
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-    *(वर्चुअल एनवायरनमेंट से बाहर निकलने के लिए आप बाद में `deactivate` का उपयोग कर सकते हैं।)*
+python3 -m venv venv
+source venv/bin/activate
+pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.16" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
+python3 run-editor.py
+```
 
-3.  **Python डिपेंडेंसी इंस्टॉल करें:**
-    ```bash
-    pip install "PyMuPDF>=1.24.0,<2.0.0" numpy "anyconvert>=0.1.13" "cryptography>=41.0.0" "Pillow>=9.0.0" "pyhanko[image-support,opentype]>=0.25.0" "pyhanko-certvalidator>=0.24.0" "python-pkcs11>=0.7.0" "asn1crypto>=1.5.1" certifi pygobject
-    ```
+</details>
 
-4.  **एप्लिकेशन चलाएँ:**
-    ```bash
-    python3 run-editor.py
-    ```
+<details>
+<summary><strong>Arch Linux और व्युत्पन्न (अनौपचारिक AUR)</strong></summary>
 
-**बधाई हो! आपने सफलतापूर्वक word-sys's PDF Editor लॉन्च कर लिया है!**
+> [!CAUTION]
+> **अनौपचारिक तृतीय-पक्ष पैकेज**: ये AUR पैकेज word-sys's PDF Editor के लेखक द्वारा निर्मित, परीक्षित या अनुरक्षित **नहीं** हैं। इंस्टॉल करने से पहले उनके `PKGBUILD` का निरीक्षण करें, और AUR पैकेजिंग समस्याओं की रिपोर्ट संबंधित AUR अनुरक्षकों को करें। आधिकारिक रिलीज़ केवल Releases पृष्ठ पर GitHub Actions के माध्यम से बनाए जाते हैं।
 
----
+```bash
+# Source package
+yay -S word-sys-pdf-editor      # or: paru -S word-sys-pdf-editor
+# Binary package
+yay -S word-sys-pdf-editor-bin  # or: paru -S word-sys-pdf-editor-bin
+```
 
-#### Arch Linux और व्युत्पन्न — AUR से
+या `makepkg` के साथ मैन्युअल रूप से बनाएँ:
+```bash
+git clone https://aur.archlinux.org/word-sys-pdf-editor
+cd word-sys-pdf-editor && makepkg -sfi
+```
 
-#### ये पैकेज मेरे द्वारा बनाए या अनुरक्षित नहीं किए गए हैं। सुनिश्चित करने के लिए AUR पर इनकी जाँच अवश्य करें कि ये सही हैं। चूँकि मैं इन AUR पैकेजों का निर्माता या मेंटेनर नहीं हूँ, इसलिए AUR से इंस्टॉल करने के बाद होने वाली किसी भी समस्या के लिए मैं उत्तरदायी नहीं हूँ; मैंने इनका परीक्षण नहीं किया है, इसलिए सावधानी बरतें! AUR से जुड़ी किसी भी समस्या के लिए मुझसे नहीं, बल्कि पैकेज मेंटेनरों से संपर्क करें! मैं Arch उपयोगकर्ता नहीं हूँ, इसलिए मुझसे AUR पैकेज बनाने या मेंटेन करने की अपेक्षा न करें! सभी आधिकारिक पैकेज रिलीज़ पेज पर GitHub Actions द्वारा बनाए जाते हैं!
-
-1.  **डाउनलोड, बिल्ड और इंस्टॉल करें:**
-
-    ```bash
-    git clone https://aur.archlinux.org/word-sys-pdf-editor
-    makepkg -sfi
-    ```
-
-    yay AUR हेल्पर का उपयोग करने वाले लोग इसे निम्न कमांड से बिल्ड और इंस्टॉल कर सकते हैं:
-    
-    ```bash
-    yay -S word-sys-pdf-editor
-    ```
-    
-    या यदि आप paru का उपयोग करना पसंद करते हैं:
-    
-    ```bash
-    paru -S word-sys-pdf-editor
-    ```
-    या आप AUR पर -bin पैकेज का उपयोग कर सकते हैं:
-    
-    ```bash
-    yay -S word-sys-pdf-editor-bin
-    ```
-    
-    या यदि आप paru का उपयोग करना पसंद करते हैं:
-    
-    ```bash
-    paru -S word-sys-pdf-editor-bin
-    ```
-
-
-2.  **एप्लिकेशन चलाएँ:**
-    ```bash
-    word-sys-pdf-editor
-    ```
-
-    *word-sys's PDF Editor चलाने के लिए आप अपने एप्लिकेशन लॉन्चर का भी उपयोग कर सकते हैं*
+</details>
 
 ---
 
-## बग रिपोर्ट और फ़ीडबैक
+## बग रिपोर्ट और प्रतिक्रिया
 
-यदि आपको कोई बग मिलता है, किसी नई सुविधा का अनुरोध करना है, या सामान्य फ़ीडबैक देना है, तो कृपया [**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues) अनुभाग का उपयोग करें।
+[**GitHub Issues**](https://github.com/word-sys/word-sys-pdf-editor/issues) पर बग की रिपोर्ट करें, सुविधाओं का अनुरोध करें, या प्रतिक्रिया साझा करें।
 
----
+<a id="contributing"></a>
 
 ## योगदान
 
-word-sys's PDF Editor एक ओपन-सोर्स प्रोजेक्ट है और योगदान का स्वागत करता है! यदि आप योगदान देना चाहते हैं, तो कृपया इन चरणों का पालन करें:
+योगदान का स्वागत है!
 
-1.  इस रिपॉजिटरी को फ़ोर्क (Fork) करें।
-2.  नई सुविधा या बग फ़िक्स के लिए अपनी स्वयं की ब्रांच बनाएँ (`git checkout -b feature/new-feature` या `git checkout -b fix/bug-name`)।
-3.  अपने परिवर्तन करें और उन्हें कमिट करें (`git commit -am 'Added new feature'`)।
-4.  अपनी ब्रांच को GitHub पर पुश करें (`git push origin feature/new-feature`)।
-5.  एक Pull Request (PR) खोलें।
-
----
+1. इस रिपॉजिटरी को फ़ोर्क करें।
+2. एक फ़ीचर या बगफ़िक्स शाखा बनाएँ (`git checkout -b feature/my-feature`)।
+3. अपने परिवर्तन कमिट करें (`git commit -am "Add my feature"`)।
+4. अपने फ़ोर्क पर पुश करें (`git push origin feature/my-feature`)।
+5. एक Pull Request खोलें।
 
 ## लाइसेंस
 
-यह प्रोजेक्ट [**GNU General Public License v3.0 or later**](LICENSE) के अंतर्गत लाइसेंस प्राप्त है।
-
----
+[**GNU General Public License v3.0 or later**](LICENSE) के अंतर्गत लाइसेंस प्राप्त।
