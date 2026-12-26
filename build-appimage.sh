@@ -116,13 +116,36 @@ EOF
 chmod +x AppDir/usr/bin/word-sys-pdf-editor
 
 APPIMAGE_DESKTOP="build_tmp/word-sys-pdf-editor.desktop"
-grep -v '^X-AppImage-' word-sys-pdf-editor.desktop > "$APPIMAGE_DESKTOP"
-cat << EOF >> "$APPIMAGE_DESKTOP"
-X-AppImage-Name=word-sys PDF Editor
-X-AppImage-Version=${APP_VERSION}
-X-AppImage-Arch=${ARCH_NAME}
-X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor
-X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor
+APP_VERSION="${APP_VERSION}" ARCH_NAME="${ARCH_NAME}" python3 - "word-sys-pdf-editor.desktop" "$APPIMAGE_DESKTOP" << 'EOF'
+import os
+import sys
+
+src_path, dst_path = sys.argv[1], sys.argv[2]
+meta_lines = [
+    "X-AppImage-Name=word-sys PDF Editor",
+    f"X-AppImage-Version={os.environ['APP_VERSION']}",
+    f"X-AppImage-Arch={os.environ['ARCH_NAME']}",
+    "X-AppImage-Homepage=https://github.com/word-sys/word-sys-pdf-editor",
+    "X-AppImage-UpdateURL=https://github.com/word-sys/word-sys-pdf-editor",
+]
+raw_lines = [
+    ln for ln in open(src_path, encoding="utf-8").read().splitlines()
+    if not ln.startswith("X-AppImage-")
+]
+out_lines = []
+inserted = False
+for ln in raw_lines:
+    if not inserted and ln.startswith("[Desktop Action "):
+        while out_lines and out_lines[-1] == "":
+            out_lines.pop()
+        out_lines.extend(meta_lines)
+        out_lines.append("")
+        inserted = True
+    out_lines.append(ln)
+if not inserted:
+    out_lines.extend(meta_lines)
+with open(dst_path, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(out_lines) + "\n")
 EOF
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$APPIMAGE_DESKTOP"

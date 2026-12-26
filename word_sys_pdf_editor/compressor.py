@@ -146,17 +146,86 @@ def _compress_monochrome_bw(
             new_page.insert_image(page_rect, stream=png_bytes)
             del png_bytes
 
+            import hashlib
+            from . import pdf_handler
+
+            bw_font_cache: dict = {}
+            unicode_font_path = pdf_handler.get_default_unicode_font_path()
+            unicode_font_obj = None
+            if unicode_font_path:
+                unicode_font_obj = pdf_handler.get_cached_fitz_font(unicode_font_path)
+                h6_u = hashlib.md5(unicode_font_path.encode("utf-8", errors="ignore")).hexdigest()[:6]
+                bw_font_cache[unicode_font_path] = (f"ws_bw_{h6_u}", unicode_font_obj)
+
             for w in words:
                 x0, y0, x1, y1, text = w[0], w[1], w[2], w[3], w[4]
                 if not text:
                     continue
                 h = y1 - y0
+                box_w = max(1.0, x1 - x0)
                 font_size = max(4.0, h * 0.85)
+                unit_w = 0.0
+                has_non_ascii = any(ord(ch) > 127 for ch in text)
+
+                if has_non_ascii:
+                    chosen_path = None
+                    chosen_name = None
+                    chosen_obj = None
+                    missing_cps = []
+                    if unicode_font_obj is not None:
+                        for ch in text:
+                            cp = ord(ch)
+                            if cp > 127 and not unicode_font_obj.has_glyph(cp):
+                                missing_cps.append(cp)
+                    else:
+                        missing_cps = [ord(ch) for ch in text if ord(ch) > 127]
+
+                    if missing_cps:
+                        fc_path = pdf_handler.find_font_for_missing_codepoints(
+                            missing_cps,
+                            is_bold=False,
+                            is_italic=False,
+                            style_class="sans",
+                        )
+                        if fc_path:
+                            cached_entry = bw_font_cache.get(fc_path)
+                            if cached_entry is not None:
+                                chosen_name, chosen_obj = cached_entry
+                            else:
+                                h6 = hashlib.md5(fc_path.encode("utf-8", errors="ignore")).hexdigest()[:6]
+                                chosen_name = f"ws_bw_{h6}"
+                                chosen_obj = pdf_handler.get_cached_fitz_font(fc_path)
+                                bw_font_cache[fc_path] = (chosen_name, chosen_obj)
+                            chosen_path = fc_path
+                    if chosen_path is None and unicode_font_path:
+                        chosen_path = unicode_font_path
+                        chosen_name, chosen_obj = bw_font_cache[unicode_font_path]
+
+                    if chosen_path and chosen_name:
+                        font_kwargs = {"fontfile": chosen_path, "fontname": chosen_name}
+                        if chosen_obj is not None:
+                            try:
+                                unit_w = chosen_obj.text_length(text, fontsize=1.0)
+                            except Exception:
+                                unit_w = 0.0
+                    else:
+                        font_kwargs = {"fontname": "helv"}
+                else:
+                    font_kwargs = {"fontname": "helv"}
+                    try:
+                        unit_w = fitz.get_text_length(text, fontname="helv", fontsize=1.0)
+                    except Exception:
+                        unit_w = 0.0
+
+                if unit_w > 0.0 and (unit_w * font_size) > (box_w * 1.05):
+                    font_size = max(3.0, box_w / unit_w)
+
                 new_page.insert_text(
                     fitz.Point(x0, y1 - h * 0.15),
                     text,
                     fontsize=font_size,
                     render_mode=3,
+                    **font_kwargs,
                 )
 
             if (page_idx + 1) % 10 == 0:

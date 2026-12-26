@@ -17,6 +17,16 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+try:
+    gi.require_version('Pango', '1.0')
+    gi.require_version('PangoCairo', '1.0')
+    from gi.repository import Pango, PangoCairo
+    _PANGO_STAMP_AVAILABLE = True
+except (ImportError, ValueError):
+    Pango = None
+    PangoCairo = None
+    _PANGO_STAMP_AVAILABLE = False
+
 from .i18n import _, _CONFIG_DIR
 
 
@@ -283,25 +293,47 @@ def generate_cairo_stamp_png(
     _draw_rounded_rect(cr, xi, yi, wi, hi, radiusi)
     cr.stroke()
 
-    # Centered bold uppercase typography
-    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    # Centered bold typography with full multi-script shaping via PangoCairo
     font_size = 28.0
-    cr.set_font_size(font_size)
-
-    # Dynamically scale font down if text exceeds available width
-    extents = cr.text_extents(text)
-    available_w = wi - 16.0
-    if extents.width > available_w and extents.width > 0:
-        scale = available_w / extents.width
-        font_size = max(14.0, font_size * scale)
+    if _PANGO_STAMP_AVAILABLE:
+        layout = PangoCairo.create_layout(cr)
+        layout.set_text(text, -1)
+        available_w = max(8.0, wi - 16.0)
+        available_h = max(8.0, hi - 10.0)
+        desc = Pango.FontDescription("Sans Bold")
+        desc.set_absolute_size(int(font_size * Pango.SCALE))
+        layout.set_font_description(desc)
+        ink_rect, _logical = layout.get_pixel_extents()
+        scale = 1.0
+        if ink_rect.width > available_w and ink_rect.width > 0:
+            scale = min(scale, available_w / ink_rect.width)
+        if ink_rect.height > available_h and ink_rect.height > 0:
+            scale = min(scale, available_h / ink_rect.height)
+        if scale < 1.0:
+            font_size = max(10.0, font_size * scale)
+            desc.set_absolute_size(int(font_size * Pango.SCALE))
+            layout.set_font_description(desc)
+            ink_rect, _logical = layout.get_pixel_extents()
+        tx = (width - ink_rect.width) / 2.0 - ink_rect.x
+        ty = (height - ink_rect.height) / 2.0 - ink_rect.y
+        cr.set_source_rgba(r, g, b, 0.95)
+        cr.move_to(tx, ty)
+        PangoCairo.show_layout(cr, layout)
+    else:
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         cr.set_font_size(font_size)
         extents = cr.text_extents(text)
-
-    tx = (width - extents.width) / 2.0 - extents.x_bearing
-    ty = (height - extents.height) / 2.0 - extents.y_bearing
-    cr.set_source_rgba(r, g, b, 0.95)
-    cr.move_to(tx, ty)
-    cr.show_text(text)
+        available_w = wi - 16.0
+        if extents.width > available_w and extents.width > 0:
+            scale = available_w / extents.width
+            font_size = max(14.0, font_size * scale)
+            cr.set_font_size(font_size)
+            extents = cr.text_extents(text)
+        tx = (width - extents.width) / 2.0 - extents.x_bearing
+        ty = (height - extents.height) / 2.0 - extents.y_bearing
+        cr.set_source_rgba(r, g, b, 0.95)
+        cr.move_to(tx, ty)
+        cr.show_text(text)
 
     buf = io.BytesIO()
     try:

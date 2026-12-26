@@ -8735,7 +8735,23 @@ def _apply_single_object_to_page(doc, page, obj):
             mx = (p0.x + p1.x) / 2.0
             my = (p0.y + p1.y) / 2.0
             try:
-                page.insert_text(fitz.Point(mx, my - 6.0), label_text, fontsize=9.0, color=(0, 0, 0))
+                if hasattr(page, "insert_htmlbox") and contains_complex_shaping_script(label_text):
+                    import html as _html_mod
+                    ff_files = collect_fonts_for_text(label_text, is_bold=False)
+                    arch_m, fface_m, fam_m = _build_htmlbox_font_assets(ff_files)
+                    css_m = f"{fface_m} body, div {{ margin:0; padding:0; font-family:{fam_m}; font-size:9pt; color:#000000; }}"
+                    page.insert_htmlbox(
+                        fitz.Rect(mx - 4.0, my - 18.0, mx + 240.0, my + 2.0),
+                        f'<div dir="auto">{_html_mod.escape(label_text)}</div>',
+                        css=css_m,
+                        archive=arch_m,
+                        overlay=True,
+                    )
+                elif any(ord(c) > 127 for c in label_text):
+                    m_arg, _m_fobj = _resolve_stamp_font_spec("Helvetica", label_text, bold=False)
+                    page.insert_text(fitz.Point(mx, my - 6.0), label_text, fontsize=9.0, color=(0, 0, 0), **m_arg)
+                else:
+                    page.insert_text(fitz.Point(mx, my - 6.0), label_text, fontsize=9.0, color=(0, 0, 0))
             except Exception:
                 pass
         elif obj.measurement_type == MeasurementObject.TYPE_AREA and len(obj.points) >= 3:
@@ -8749,7 +8765,23 @@ def _apply_single_object_to_page(doc, page, obj):
             label_text = getattr(obj, 'label', None) or f"{obj.compute_raw_value():.1f} pt²"
             cx, cy = obj.get_centroid()
             try:
-                page.insert_text(fitz.Point(cx, cy), label_text, fontsize=9.0, color=(0, 0, 0))
+                if hasattr(page, "insert_htmlbox") and contains_complex_shaping_script(label_text):
+                    import html as _html_mod
+                    ff_files = collect_fonts_for_text(label_text, is_bold=False)
+                    arch_m, fface_m, fam_m = _build_htmlbox_font_assets(ff_files)
+                    css_m = f"{fface_m} body, div {{ margin:0; padding:0; font-family:{fam_m}; font-size:9pt; color:#000000; }}"
+                    page.insert_htmlbox(
+                        fitz.Rect(cx - 4.0, cy - 12.0, cx + 240.0, cy + 8.0),
+                        f'<div dir="auto">{_html_mod.escape(label_text)}</div>',
+                        css=css_m,
+                        archive=arch_m,
+                        overlay=True,
+                    )
+                elif any(ord(c) > 127 for c in label_text):
+                    m_arg, _m_fobj = _resolve_stamp_font_spec("Helvetica", label_text, bold=False)
+                    page.insert_text(fitz.Point(cx, cy), label_text, fontsize=9.0, color=(0, 0, 0), **m_arg)
+                else:
+                    page.insert_text(fitz.Point(cx, cy), label_text, fontsize=9.0, color=(0, 0, 0))
             except Exception:
                 pass
     elif isinstance(obj, StickyNoteObject):
@@ -12962,17 +12994,75 @@ def apply_redaction_marks(doc, redaction_marks_dict, images=None, graphics=None,
             if page_num < 0 or page_num >= len(doc) or not marks:
                 continue
             page = doc[page_num]
+            deferred_unicode_overlays = []
             for mark in marks:
                 rect = fitz.Rect(mark.bbox)
+                overlay_txt = getattr(mark, 'overlay_text', None) or ""
+                fill_col = getattr(mark, 'fill_color', (0.0, 0.0, 0.0))
+                txt_col = getattr(mark, 'text_color', (1.0, 1.0, 1.0))
+                fsize = float(getattr(mark, 'font_size', 11.0))
+                has_non_ascii = any(ord(c) > 127 for c in overlay_txt)
                 page.add_redact_annot(
                     rect,
-                    text=getattr(mark, 'overlay_text', None) or "",
-                    fill=getattr(mark, 'fill_color', (0.0, 0.0, 0.0)),
-                    text_color=getattr(mark, 'text_color', (1.0, 1.0, 1.0)),
-                    fontsize=getattr(mark, 'font_size', 11.0),
+                    text="" if has_non_ascii else overlay_txt,
+                    fill=fill_col,
+                    text_color=txt_col,
+                    fontsize=fsize,
                     align=fitz.TEXT_ALIGN_CENTER,
                 )
+                if has_non_ascii and overlay_txt.strip():
+                    deferred_unicode_overlays.append((rect, overlay_txt, txt_col, fsize))
             page.apply_redactions(images=img_flag, graphics=gfx_flag, text=txt_flag)
+            for rect, overlay_txt, txt_col, fsize in deferred_unicode_overlays:
+                eff_fs = max(4.0, min(fsize, max(4.0, rect.height * 0.72)))
+                ff_files = collect_fonts_for_text(overlay_txt, is_bold=True)
+                if hasattr(page, "insert_htmlbox") and (
+                    contains_complex_shaping_script(overlay_txt) or len(ff_files) > 1
+                ):
+                    import html as _html_mod
+                    arch_r, fface_r, fam_r = _build_htmlbox_font_assets(ff_files)
+                    col_hex = _rgb_to_css_hex(txt_col)
+                    css_r = (
+                        f"{fface_r} body, div {{ margin:0; padding:0; font-family:{fam_r}; "
+                        f"font-size:{eff_fs:.2f}pt; font-weight:bold; color:{col_hex}; "
+                        "text-align:center; line-height:1.15; }"
+                    )
+                    box_h = min(rect.height, eff_fs * 1.4)
+                    sub_y0 = rect.y0 + max(0.0, (rect.height - box_h) / 2.0)
+                    sub_rect = fitz.Rect(rect.x0 + 1.0, sub_y0, rect.x1 - 1.0, sub_y0 + box_h)
+                    page.insert_htmlbox(
+                        sub_rect,
+                        f'<div dir="auto">{_html_mod.escape(overlay_txt)}</div>',
+                        css=css_r,
+                        archive=arch_r,
+                        overlay=True,
+                    )
+                else:
+                    f_arg, f_obj = _resolve_stamp_font_spec("Helvetica", overlay_txt, bold=True)
+                    max_w = max(1.0, rect.width - 4.0)
+                    tw = 0.0
+                    if f_obj is not None:
+                        try:
+                            tw = float(f_obj.text_length(overlay_txt, fontsize=eff_fs))
+                        except Exception:
+                            tw = 0.0
+                    if tw > max_w and tw > 0.0:
+                        eff_fs = max(4.0, eff_fs * (max_w / tw))
+                        if f_obj is not None:
+                            try:
+                                tw = float(f_obj.text_length(overlay_txt, fontsize=eff_fs))
+                            except Exception:
+                                tw = max_w
+                    tx = rect.x0 + max(1.0, (rect.width - tw) / 2.0)
+                    ty = rect.y0 + (rect.height + eff_fs * 0.72) / 2.0
+                    page.insert_text(
+                        fitz.Point(tx, ty),
+                        overlay_txt,
+                        fontsize=eff_fs,
+                        color=txt_col,
+                        overlay=True,
+                        **f_arg,
+                    )
             invalidate_page_cache(doc, page_num)
             applied = True
         return applied

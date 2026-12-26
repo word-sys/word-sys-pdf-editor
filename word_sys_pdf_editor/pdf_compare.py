@@ -493,6 +493,28 @@ def export_comparison_report_pdf(
             bold=True,
         )
 
+        def _draw_report_line(pg, x, y, text, fontsize, color, default_arg, bold=False, max_width=510.0):
+            if hasattr(pg, "insert_htmlbox") and pdf_handler.contains_complex_shaping_script(text):
+                ff_files = pdf_handler.collect_fonts_for_text(text, is_bold=bold)
+                arch_r, fface_r, fam_r = pdf_handler._build_htmlbox_font_assets(ff_files)
+                col_hex = pdf_handler._rgb_to_css_hex(color)
+                css_r = (
+                    f"{fface_r} body, div {{ margin:0; padding:0; font-family:{fam_r}; "
+                    f"font-size:{fontsize:.2f}pt; color:{col_hex}; line-height:1.15; }}"
+                )
+                pg.insert_htmlbox(
+                    fitz.Rect(x, y - fontsize * 1.1, x + max_width, y + fontsize * 0.6),
+                    f'<div dir="auto">{html.escape(text)}</div>',
+                    css=css_r,
+                    archive=arch_r,
+                    overlay=True,
+                )
+            elif any(ord(c) > 127 for c in text):
+                line_arg, _lf = pdf_handler._resolve_stamp_font_spec("Helvetica", text, bold=bold)
+                pg.insert_text((x, y), text, fontsize=fontsize, color=color, **line_arg)
+            else:
+                pg.insert_text((x, y), text, fontsize=fontsize, color=color, **default_arg)
+
         cover.insert_text((44, 62), "PDF Comparison Report", fontsize=20, color=(0.12, 0.16, 0.24), **bold_arg)
         cover.draw_line((44, 72), (551, 72), color=(0.75, 0.78, 0.84), width=1.0)
 
@@ -505,7 +527,7 @@ def export_comparison_report_pdf(
         ]
         y = 100.0
         for line in meta_lines:
-            cover.insert_text((44, y), line, fontsize=11, color=(0.18, 0.18, 0.2), **font_arg)
+            _draw_report_line(cover, 44, y, line, 11, (0.18, 0.18, 0.2), font_arg, bold=False, max_width=510.0)
             y += 20.0
 
         y += 12.0
@@ -587,11 +609,7 @@ def export_comparison_report_pdf(
                         col = (0.72, 0.42, 0.06)
                     if len(snippet) > 130:
                         snippet = snippet[:127] + "..."
-                    if any(ord(c) > 127 for c in snippet):
-                        snip_arg, _sfobj = pdf_handler._resolve_stamp_font_spec("Helvetica", snippet, bold=False)
-                        p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **snip_arg)
-                    else:
-                        p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **font_arg)
+                    _draw_report_line(p, 32, ty, snippet, 8.5, col, font_arg, bold=False, max_width=780.0)
                     ty += 13.0
             if (idx + 1) % 16 == 0:
                 pdf_handler.shrink_mupdf_store(100)

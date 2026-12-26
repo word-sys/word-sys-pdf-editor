@@ -735,6 +735,18 @@ class TestAppImageUpdateMetadata(unittest.TestCase):
                         1,
                         f"Expected exactly 1 '{expected_line}' for {arch}, got lines={lines}",
                     )
+                self.assertIn("[Desktop Entry]", lines)
+                first_action_idx = next(
+                    (i for i, ln in enumerate(lines) if ln.startswith("[Desktop Action ")),
+                    len(lines),
+                )
+                for i, ln in enumerate(lines):
+                    if ln.startswith("X-AppImage-"):
+                        self.assertLess(
+                            i,
+                            first_action_idx,
+                            f"Metadata key '{ln}' must be inside [Desktop Entry], before [Desktop Action ...]",
+                        )
 
                 if validator:
                     val_res = subprocess.run(

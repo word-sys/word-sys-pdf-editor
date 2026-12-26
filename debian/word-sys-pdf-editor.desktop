@@ -1,13 +1,26 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=word-sys PDF Editor
+Name=word-sys's PDF Editor
 Comment=Edit text content in PDF files
 Exec=word-sys-pdf-editor %F
 Icon=f-pv1
 Terminal=false
 Categories=Office;Graphics;GTK;
 Keywords=PDF;Editor;Text;word-sys;
-MimeType=application/pdf;
+MimeType=application/pdf;application/epub+zip;application/x-fictionbook+xml;application/x-mobipocket-ebook;application/vnd.comicbook+zip;
 StartupNotify=true
 StartupWMClass=org.word_sys.pdfeditor
+Actions=new-document;merge-pdfs;compare-pdfs;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=word-sys-pdf-editor --gui-action new
+
+[Desktop Action merge-pdfs]
+Name=Merge PDFs
+Exec=word-sys-pdf-editor --gui-action merge
+
+[Desktop Action compare-pdfs]
+Name=Compare PDFs
+Exec=word-sys-pdf-editor --gui-action compare

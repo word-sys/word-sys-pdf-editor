@@ -6894,7 +6894,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             sess.doc = doc
             sess.has_acroforms = has_acroforms
             sess.is_repaired_file = getattr(doc, 'is_repaired', False)
-            sess.is_ebook = bool(getattr(doc, '_is_ebook', False))
+            sess.is_ebook = (getattr(doc, '_is_ebook', False) is True)
             sess.ebook_info = getattr(doc, '_ebook_info', None)
             sess.pdf_path = filepath
             sess.original_file_path = filepath
@@ -9308,6 +9308,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.exit_image_crop_mode()
         if hasattr(self, 'is_presentation_mode_active') and self.is_presentation_mode_active():
             self.exit_presentation_mode(sync_page=False)
+        if hasattr(self, 'is_page_organizer_active') and self.is_page_organizer_active():
+            self.set_page_organizer_mode(False)
+        if getattr(self, 'organizer_view', None) is not None and hasattr(self.organizer_view, 'clear'):
+            self.organizer_view.clear()
         if getattr(self, 'layers_sidebar', None) is not None:
             self.layers_sidebar.refresh(None)
         self.pdf_view.set_content_width(1)
@@ -11315,7 +11319,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 cr.rectangle(min_x, min_y, rw, rh)
                 cr.stroke()
 
-                # 4. Overlay Text centered in bounding box
+                # 4. Overlay Text centered in bounding box (PangoCairo for multi-script shaping)
                 otext = getattr(mark, 'overlay_text', '')
                 if otext and otext.strip():
                     cr.save()
@@ -11323,17 +11327,34 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     cr.set_source_rgb(tc[0], tc[1], tc[2])
                     target_sz = getattr(mark, 'font_size', 10.0) / self.zoom_level
                     target_sz = max(min(target_sz, rh * 0.7), 6.0)
-                    cr.set_font_size(target_sz)
-                    extents = cr.text_extents(otext)
-                    if extents.width > rw - (6.0 / self.zoom_level):
-                        scale_factor = (rw - (6.0 / self.zoom_level)) / max(extents.width, 1.0)
+                    max_w = max(1.0, rw - (6.0 / self.zoom_level))
+                    max_h = max(1.0, rh * 0.85)
+                    layout = PangoCairo.create_layout(cr)
+                    layout.set_text(otext, -1)
+                    desc = Pango.FontDescription("Sans Bold")
+                    desc.set_absolute_size(int(target_sz * Pango.SCALE))
+                    layout.set_font_description(desc)
+                    ink_rect, _logical_rect = layout.get_extents()
+                    ink_w = ink_rect.width / Pango.SCALE
+                    ink_h = ink_rect.height / Pango.SCALE
+                    scale_factor = 1.0
+                    if ink_w > max_w and ink_w > 0:
+                        scale_factor = min(scale_factor, max_w / ink_w)
+                    if ink_h > max_h and ink_h > 0:
+                        scale_factor = min(scale_factor, max_h / ink_h)
+                    if scale_factor < 1.0:
                         target_sz = max(target_sz * scale_factor, 5.0)
-                        cr.set_font_size(target_sz)
-                        extents = cr.text_extents(otext)
-                    tx = min_x + (rw - extents.width) / 2.0 - extents.x_bearing
-                    ty = min_y + (rh - extents.height) / 2.0 - extents.y_bearing
+                        desc.set_absolute_size(int(target_sz * Pango.SCALE))
+                        layout.set_font_description(desc)
+                        ink_rect, _logical_rect = layout.get_extents()
+                        ink_w = ink_rect.width / Pango.SCALE
+                        ink_h = ink_rect.height / Pango.SCALE
+                    ink_x = ink_rect.x / Pango.SCALE
+                    ink_y = ink_rect.y / Pango.SCALE
+                    tx = min_x + (rw - ink_w) / 2.0 - ink_x
+                    ty = min_y + (rh - ink_h) / 2.0 - ink_y
                     cr.move_to(tx, ty)
-                    cr.show_text(otext)
+                    PangoCairo.show_layout(cr, layout)
                     cr.restore()
 
                 cr.restore()

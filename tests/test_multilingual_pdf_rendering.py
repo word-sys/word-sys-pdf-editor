@@ -263,3 +263,190 @@ def test_ocr_engine_covers_all_20_ui_languages():
         assert tess_code in ocr_engine.SUPPORTED_LANGUAGES, (
             f"UI language '{ui_lang}' missing Tesseract code '{tess_code}' in ocr_engine.SUPPORTED_LANGUAGES"
         )
+
+
+def test_custom_cairo_stamp_renders_multilingual_text():
+    """Verify generate_cairo_stamp_png renders visible ink pixels for CJK, Hindi, and Arabic labels."""
+    import io
+    from PIL import Image
+    from word_sys_pdf_editor.stamp_manager import generate_cairo_stamp_png
+
+    for label in ("机密", "承認済", "대외비", "गोपनीय", "معتمد"):
+        png_bytes = generate_cairo_stamp_png(label, (0.8, 0.1, 0.1))
+        assert png_bytes and png_bytes.startswith(b"\x89PNG")
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            rgba = img.convert("RGBA")
+            w, h = rgba.size
+            # Inspect the interior region inside the double border where label text is drawn
+            interior = rgba.crop((18, 16, w - 18, h - 16))
+            ink_pixels = sum(1 for r, g, b, a in interior.getdata() if a > 120 and r > 140)
+            assert ink_pixels > 80, f"Stamp label {label!r} produced too few interior ink pixels: {ink_pixels}"
+
+
+def test_bw_compression_preserves_multilingual_searchable_text(tmp_path):
+    """Verify monochrome B&W scan compression preserves non-ASCII searchable text layers."""
+    from word_sys_pdf_editor.compressor import (
+        PRESET_MAX_BW,
+        compress_pdf_bytes,
+        get_preset_options,
+    )
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=595, height=400)
+        for y, txt in ((80.0, "机密 中文测试"), (140.0, "Конфиденциально текст"), (200.0, "Confidential 2026")):
+            obj = EditableText(x=50.0, y=y, text=txt, font_size=18.0, page_number=0)
+            obj.bbox = (50.0, y, 520.0, y + 28.0)
+            obj.color = (0.0, 0.0, 0.0)
+            obj.is_new = True
+            ok, err = pdf_handler._apply_single_object_to_page(doc, page, obj)
+            assert ok is True, err
+        raw_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    res = compress_pdf_bytes(raw_bytes, options=get_preset_options(PRESET_MAX_BW))
+    assert res.pdf_bytes
+    out_path = tmp_path / "bw_multi.pdf"
+    out_path.write_bytes(res.pdf_bytes)
+
+    with fitz.open(str(out_path)) as reopened:
+        extracted = (reopened[0].get_text() or "").replace("\xa0", " ")
+        assert "机密" in extracted, f"Missing Chinese text in B&W compressed PDF: {extracted!r}"
+        assert "Конфиденциально" in extracted, f"Missing Cyrillic text in B&W compressed PDF: {extracted!r}"
+        assert "Confidential" in extracted
+
+
+def test_redaction_overlay_and_measurement_labels_multilingual(tmp_path):
+    """Verify non-ASCII redaction overlay text and baked measurement labels render cleanly."""
+    from word_sys_pdf_editor.models import MeasurementObject, RedactionMark
+
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=595, height=420)
+        page.insert_text((60, 80), "TOP_SECRET_CN", fontsize=14, color=(0, 0, 0))
+        page.insert_text((60, 150), "TOP_SECRET_AR", fontsize=14, color=(0, 0, 0))
+
+        marks = {
+            0: [
+                RedactionMark(
+                    page_number=0,
+                    bbox=(50, 58, 260, 96),
+                    fill_color=(0.0, 0.0, 0.0),
+                    overlay_text="机密",
+                    text_color=(1.0, 1.0, 1.0),
+                    font_size=12.0,
+                ),
+                RedactionMark(
+                    page_number=0,
+                    bbox=(50, 128, 260, 166),
+                    fill_color=(0.0, 0.0, 0.0),
+                    overlay_text="سري للغاية",
+                    text_color=(1.0, 1.0, 1.0),
+                    font_size=12.0,
+                ),
+            ]
+        }
+        assert pdf_handler.apply_redaction_marks(doc, marks) is True
+
+        m_area = MeasurementObject(
+            measurement_type=MeasurementObject.TYPE_AREA,
+            points=[(60.0, 220.0), (220.0, 220.0), (220.0, 320.0), (60.0, 320.0)],
+            page_number=0,
+            label="16000.0 pt² 面积",
+        )
+        ok_m, err_m = pdf_handler._apply_single_object_to_page(doc, page, m_area)
+        assert ok_m is True, err_m
+
+        out_path = tmp_path / "redact_measure_multi.pdf"
+        doc.save(str(out_path))
+    finally:
+        doc.close()
+
+    with fitz.open(str(out_path)) as reopened:
+        rp = reopened[0]
+        extracted = (rp.get_text() or "").replace("\xa0", " ")
+        assert "TOP_SECRET_CN" not in extracted
+        assert "TOP_SECRET_AR" not in extracted
+        assert "机密" in extracted
+        assert "面积" in extracted
+        # Confirm white overlay pixels exist inside both black redaction boxes
+        for box in (fitz.Rect(52, 60, 258, 94), fitz.Rect(52, 130, 258, 164)):
+            pix = rp.get_pixmap(clip=box, dpi=120, colorspace=fitz.csGRAY)
+            bright = sum(1 for b in pix.samples if b > 180)
+            assert bright > 40, f"Expected bright overlay text pixels inside {box}, got {bright}"
+
+
+def test_comparison_report_cover_multilingual_filenames_and_snippets(tmp_path):
+    """Verify PDF comparison report cover and diff pages handle CJK and Arabic filenames and text."""
+    from word_sys_pdf_editor import pdf_compare
+
+    doc_a = fitz.open()
+    doc_b = fitz.open()
+    try:
+        pa = doc_a.new_page(width=400, height=300)
+        pb = doc_b.new_page(width=400, height=300)
+        oa = EditableText(x=40, y=80, text="中文 旧文本", font_size=14, page_number=0)
+        oa.bbox = (40, 80, 320, 110)
+        oa.is_new = True
+        ob = EditableText(x=40, y=80, text="中文 新文本 سري", font_size=14, page_number=0)
+        ob.bbox = (40, 80, 360, 110)
+        ob.is_new = True
+        assert pdf_handler._apply_single_object_to_page(doc_a, pa, oa)[0] is True
+        assert pdf_handler._apply_single_object_to_page(doc_b, pb, ob)[0] is True
+
+        report = pdf_compare.compare_documents(
+            doc_a,
+            doc_b,
+            doc_a_name="报告_سري_A.pdf",
+            doc_b_name="报告_سري_B.pdf",
+        )
+        out_pdf = tmp_path / "compare_multi.pdf"
+        ok, err = pdf_compare.export_comparison_report_pdf(doc_a, doc_b, report, str(out_pdf))
+        assert ok is True, err
+    finally:
+        doc_a.close()
+        doc_b.close()
+
+    with fitz.open(str(out_pdf)) as reopened:
+        assert len(reopened) >= 2
+        cover_txt = reopened[0].get_text() or ""
+        assert "报告" in cover_txt
+        diff_txt = reopened[1].get_text() or ""
+        assert "旧文本" in diff_txt
+        assert "新文本" in diff_txt
+
+
+def test_debian_desktop_and_control_sync():
+    """Verify debian packaging metadata stays synced with root desktop file and all 20 OCR locales."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parent.parent
+    deb_desktop = repo / "debian" / "word-sys-pdf-editor.desktop"
+    text = deb_desktop.read_text(encoding="utf-8")
+    assert "application/epub+zip;" in text
+    assert "[Desktop Action new-document]" in text
+    assert "[Desktop Action merge-pdfs]" in text
+    assert "[Desktop Action compare-pdfs]" in text
+
+    validator = shutil.which("desktop-file-validate")
+    if validator:
+        res = subprocess.run([validator, str(deb_desktop)], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"desktop-file-validate failed: {res.stdout} {res.stderr}"
+
+    control_txt = (repo / "debian" / "control").read_text(encoding="utf-8")
+    for pkg in (
+        "fonts-noto-cjk",
+        "tesseract-ocr-por",
+        "tesseract-ocr-pol",
+        "tesseract-ocr-ukr",
+        "tesseract-ocr-nld",
+        "tesseract-ocr-ces",
+        "tesseract-ocr-ind",
+        "tesseract-ocr-vie",
+        "tesseract-ocr-hin",
+        "tesseract-ocr-ara",
+    ):
+        assert pkg in control_txt, f"Missing {pkg} in debian/control"

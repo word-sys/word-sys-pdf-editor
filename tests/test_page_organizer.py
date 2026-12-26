@@ -603,3 +603,17 @@ class TestOrganizerVisualSyncAndEdgeCases:
             finally:
                 win.close_document()
                 win.destroy()
+
+    def test_close_document_exits_organizer_and_clears_texture_cache(self):
+        win, _sess, doc = _make_window_with_doc(["A", "B", "C"])
+        try:
+            org: PageOrganizerView = win.organizer_view
+            assert win.toggle_page_organizer(True) is True
+            assert win.is_page_organizer_active() is True
+            org._store_cached_texture((id(doc), 0, 0, 160, 0), object())  # type: ignore[arg-type]
+            assert len(org._texture_cache) > 0
+            win.close_document()
+            assert win.is_page_organizer_active() is False
+            assert len(org._texture_cache) == 0
+        finally:
+            win.destroy()

@@ -22,7 +22,8 @@ Recommends: ttf-dejavu-core | fonts-noto-core | fonts-liberation2,
             libpcsclite1,
             tesseract-ocr,
             tesseract-ocr-eng
-Suggests: opensc,
+Suggests: fonts-noto-cjk,
+          opensc,
           opensc-pkcs11,
           softhsm2,
           tesseract-ocr-tur,
@@ -34,13 +35,24 @@ Suggests: opensc,
           tesseract-ocr-jpn,
           tesseract-ocr-chi-sim,
           tesseract-ocr-chi-tra,
-          tesseract-ocr-kor
+          tesseract-ocr-kor,
+          tesseract-ocr-por,
+          tesseract-ocr-pol,
+          tesseract-ocr-ukr,
+          tesseract-ocr-nld,
+          tesseract-ocr-ces,
+          tesseract-ocr-ind,
+          tesseract-ocr-vie,
+          tesseract-ocr-hin,
+          tesseract-ocr-ara
 Description: word-sys PDF Editor - Modern GTK4/Libadwaita PDF Editor
- word-sys PDF Editor allows users to open PDF files, view pages with
- hardware-accelerated continuous scrolling, edit existing text blocks,
+ word-sys PDF Editor allows users to open PDF files and e-books, view pages
+ with hardware-accelerated continuous scrolling, edit existing text blocks,
  fill and build interactive AcroForm fields, apply cryptographic redactions,
- perform Optical Character Recognition (OCR) on scanned documents, and add
+ perform Optical Character Recognition (OCR) on scanned documents, run PDF/A
+ archival preflight checks, automate tasks via a headless CLI, and add
  annotations, stamps, sticky notes, and geometric measurements.
- It exports to DOCX, PPTX, ODT, ODP, and TXT formats using the pure-Python
+ It exports to 15 formats (DOCX, PPTX, ODT, ODP, RTF, TXT, HTML5, Markdown,
+ EPUB 3, SVG, Typst, LaTeX, JSON AST, CSV, and XLSX) using the pure-Python
  anyconvert engine and supports PAdES digital signatures, RFC 3161 timestamps,
  and PKCS#11 hardware tokens.
