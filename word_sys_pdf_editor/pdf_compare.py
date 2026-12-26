@@ -587,7 +587,11 @@ def export_comparison_report_pdf(
                         col = (0.72, 0.42, 0.06)
                     if len(snippet) > 130:
                         snippet = snippet[:127] + "..."
-                    p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **font_arg)
+                    if any(ord(c) > 127 for c in snippet):
+                        snip_arg, _sfobj = pdf_handler._resolve_stamp_font_spec("Helvetica", snippet, bold=False)
+                        p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **snip_arg)
+                    else:
+                        p.insert_text((32, ty), snippet, fontsize=8.5, color=col, **font_arg)
                     ty += 13.0
             if (idx + 1) % 16 == 0:
                 pdf_handler.shrink_mupdf_store(100)

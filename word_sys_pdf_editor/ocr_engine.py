@@ -28,6 +28,14 @@ SUPPORTED_LANGUAGES = {
     "chi_tra": {"name": "Chinese (Traditional)", "native": "繁體中文", "size_mb": 2.3},
     "kor": {"name": "Korean", "native": "한국어", "size_mb": 1.7},
     "ara": {"name": "Arabic", "native": "العربية", "size_mb": 1.4},
+    "por": {"name": "Portuguese", "native": "Português", "size_mb": 1.9},
+    "pol": {"name": "Polish", "native": "Polski", "size_mb": 2.4},
+    "ukr": {"name": "Ukrainian", "native": "Українська", "size_mb": 2.2},
+    "nld": {"name": "Dutch", "native": "Nederlands", "size_mb": 2.6},
+    "ces": {"name": "Czech", "native": "Čeština", "size_mb": 2.4},
+    "ind": {"name": "Indonesian", "native": "Bahasa Indonesia", "size_mb": 1.1},
+    "vie": {"name": "Vietnamese", "native": "Tiếng Việt", "size_mb": 1.2},
+    "hin": {"name": "Hindi", "native": "हिन्दी", "size_mb": 1.2},
 }
 
 DEFAULT_TESSDATA_REPO_URL = (

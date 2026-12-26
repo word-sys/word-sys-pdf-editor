@@ -2105,6 +2105,7 @@ def _get_font_args_for_pymupdf(text_obj, doc=None):
             )
 
     if font_to_embed_path:
+        used_fallback = False
         try:
             test_f = get_cached_fitz_font(font_to_embed_path)
             non_ascii_chars = [c for c in text_obj.text if ord(c) > 127]
@@ -2120,14 +2121,28 @@ def _get_font_args_for_pymupdf(text_obj, doc=None):
                     if style_cls == "serif"
                     else ("DejaVu Sans Mono" if style_cls == "monospace" else "DejaVu Sans")
                 )
+                resolved_fb = False
                 for cand_fb in (fb_family, "DejaVu Sans"):
                     fb_path = find_specific_font_variant(cand_fb, text_obj.is_bold, text_obj.is_italic)
                     if fb_path and fb_path != font_to_embed_path:
                         fb_f = get_cached_fitz_font(fb_path)
-                        if fb_f is not None and all(fb_f.has_glyph(ord(c)) for c in missing if ord(c) < 0x10000):
+                        if fb_f is not None and all(fb_f.has_glyph(ord(c)) for c in missing):
                             font_to_embed_path = fb_path
+                            used_fallback = True
+                            resolved_fb = True
                             print(f"DEBUG (FontHelper): Fallback to {cand_fb} for symbols: {missing}")
                             break
+                if not resolved_fb:
+                    fc_fb = find_font_for_missing_codepoints(
+                        [ord(c) for c in missing],
+                        is_bold=bool(text_obj.is_bold),
+                        is_italic=bool(text_obj.is_italic),
+                        style_class=style_cls,
+                    )
+                    if fc_fb and fc_fb != font_to_embed_path:
+                        font_to_embed_path = fc_fb
+                        used_fallback = True
+                        print(f"DEBUG (FontHelper): Fontconfig multi-script fallback: {fc_fb}")
         except Exception as e:
             print(f"DEBUG (FontHelper): Glyph check warning: {e}")
 
@@ -2137,7 +2152,11 @@ def _get_font_args_for_pymupdf(text_obj, doc=None):
         if not style_suffix: style_suffix = "Regular"
 
         safe_family_name = re.sub(r'\W+', '', text_obj.font_family_base or "UnknownFont")
-        internal_font_name = f"word-sys_{safe_family_name}_{style_suffix}"
+        if used_fallback:
+            h6 = hashlib.md5(font_to_embed_path.encode("utf-8", errors="ignore")).hexdigest()[:6]
+            internal_font_name = f"word-sys_{safe_family_name}_{h6}_{style_suffix}"
+        else:
+            internal_font_name = f"word-sys_{safe_family_name}_{style_suffix}"
         
         font_arg = {"fontfile": font_to_embed_path, "fontname": internal_font_name}
         print(f"DEBUG (FontHelper): Using TTF: {font_to_embed_path} as '{internal_font_name}'")
@@ -7818,6 +7837,7 @@ def _bake_rich_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool
 
 
 _RTL_CHAR_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
+_INDIC_COMPLEX_RE = re.compile(r"[\u0900-\u0DFF\u0E00-\u0EFF\u1000-\u109F]")
 
 
 def contains_rtl_script(text: Optional[str]) -> bool:
@@ -7825,6 +7845,276 @@ def contains_rtl_script(text: Optional[str]) -> bool:
     if not text:
         return False
     return bool(_RTL_CHAR_RE.search(str(text)))
+
+
+def contains_complex_shaping_script(text: Optional[str]) -> bool:
+    """Return True if `text` needs HarfBuzz/FriBidi shaping (RTL or Indic/SE-Asian scripts)."""
+    if not text:
+        return False
+    s = str(text)
+    return bool(_RTL_CHAR_RE.search(s) or _INDIC_COMPLEX_RE.search(s))
+
+
+_CURATED_SCRIPT_FALLBACK_FONTS: Tuple[str, ...] = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Regular.ttf",
+    "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+)
+
+
+@functools.lru_cache(maxsize=128)
+def _fc_match_font_for_codepoint(
+    cp: int,
+    is_bold: bool = False,
+    is_italic: bool = False,
+    style_class: str = "sans",
+) -> Optional[str]:
+    """Find an installed font file covering Unicode codepoint `cp` via Fontconfig or curated paths."""
+    fam_hint = "serif" if style_class == "serif" else ("monospace" if style_class == "monospace" else "sans-serif")
+    weight = "bold" if is_bold else "regular"
+    slant = "italic" if is_italic else "roman"
+    patterns = (
+        f"{fam_hint}:charset={cp:x}:weight={weight}:slant={slant}",
+        f":charset={cp:x}:weight={weight}",
+        f":charset={cp:x}",
+    )
+    for pat in patterns:
+        try:
+            proc = subprocess.run(
+                ["fc-match", "-f", "%{file}", pat],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            candidate = (proc.stdout or "").strip()
+            if candidate and os.path.isfile(candidate):
+                f_obj = get_cached_fitz_font(candidate)
+                if f_obj is not None and f_obj.has_glyph(cp):
+                    return candidate
+        except Exception:
+            continue
+
+    for fp in _CURATED_SCRIPT_FALLBACK_FONTS:
+        if os.path.isfile(fp):
+            f_obj = get_cached_fitz_font(fp)
+            if f_obj is not None and f_obj.has_glyph(cp):
+                return fp
+    return None
+
+
+def find_font_for_missing_codepoints(
+    codepoints: Sequence[int],
+    *,
+    is_bold: bool = False,
+    is_italic: bool = False,
+    style_class: str = "sans",
+) -> Optional[str]:
+    """Return the best single font file covering all (or most) non-ASCII `codepoints`."""
+    unique_cps = sorted(set(int(cp) for cp in codepoints if 127 < int(cp) < 0x110000))
+    if not unique_cps:
+        return None
+
+    best_path: Optional[str] = None
+    best_cov = 0
+    seen_paths: set[str] = set()
+
+    # Probe representative codepoints across distinct script blocks first
+    probes: List[int] = []
+    seen_blocks: set[int] = set()
+    for cp in unique_cps:
+        blk = cp >> 8
+        if blk not in seen_blocks:
+            seen_blocks.add(blk)
+            probes.append(cp)
+        if len(probes) >= 12:
+            break
+
+    for cp in probes:
+        cand = _fc_match_font_for_codepoint(cp, is_bold=is_bold, is_italic=is_italic, style_class=style_class)
+        if not cand or cand in seen_paths:
+            continue
+        seen_paths.add(cand)
+        f_obj = get_cached_fitz_font(cand)
+        if f_obj is None:
+            continue
+        cov = sum(1 for c in unique_cps if f_obj.has_glyph(c))
+        if cov == len(unique_cps):
+            return cand
+        if cov > best_cov:
+            best_cov = cov
+            best_path = cand
+    return best_path
+
+
+def collect_fonts_for_text(
+    text: str,
+    *,
+    preferred_path: Optional[str] = None,
+    is_bold: bool = False,
+    is_italic: bool = False,
+    style_class: str = "sans",
+    max_fonts: int = 8,
+) -> List[str]:
+    """Collect the minimal ordered list of distinct font files covering all non-ASCII glyphs in `text`."""
+    remaining = sorted(set(ord(ch) for ch in str(text or "") if ord(ch) > 127))
+    fonts: List[str] = []
+    seen: set[str] = set()
+
+    def _try_add(fp: Optional[str]) -> None:
+        nonlocal remaining
+        if not fp or fp in seen or not os.path.isfile(fp) or len(fonts) >= max_fonts:
+            return
+        f_obj = get_cached_fitz_font(fp)
+        if f_obj is None:
+            return
+        still_missing = [cp for cp in remaining if not f_obj.has_glyph(cp)]
+        if len(still_missing) < len(remaining) or not fonts:
+            fonts.append(fp)
+            seen.add(fp)
+            remaining = still_missing
+
+    if preferred_path:
+        _try_add(preferred_path)
+
+    # Prefer script-specific fonts for Arabic and Devanagari so shaping tables are optimal
+    s = str(text or "")
+    if contains_rtl_script(s):
+        _try_add(_find_arabic_capable_font_file(is_bold=is_bold))
+    if _INDIC_COMPLEX_RE.search(s):
+        for cp in remaining:
+            if 0x0900 <= cp <= 0x109F:
+                _try_add(_fc_match_font_for_codepoint(cp, is_bold=is_bold, is_italic=is_italic, style_class=style_class))
+                break
+
+    guard = 0
+    while remaining and len(fonts) < max_fonts and guard < max_fonts * 2:
+        guard += 1
+        cp = remaining[0]
+        cand = _fc_match_font_for_codepoint(cp, is_bold=is_bold, is_italic=is_italic, style_class=style_class)
+        if not cand or cand in seen:
+            remaining.pop(0)
+            continue
+        _try_add(cand)
+    return fonts
+
+
+def _build_htmlbox_font_assets(
+    font_files: Sequence[str],
+) -> Tuple[Any, str, str]:
+    """Build `(fitz.Archive, @font-face CSS, CSS font-family stack)` for `insert_htmlbox`."""
+    valid_files = [fp for fp in font_files if fp and os.path.isfile(fp)]
+    if not valid_files:
+        return None, "", "sans-serif"
+    archive = fitz.Archive()
+    added_dirs: set[str] = set()
+    faces: List[str] = []
+    fam_names: List[str] = []
+    for idx, fp in enumerate(valid_files):
+        d = os.path.dirname(fp)
+        if d and d not in added_dirs:
+            try:
+                archive.add(d)
+                added_dirs.add(d)
+            except Exception:
+                continue
+        fname = os.path.basename(fp)
+        fam = f"WSMultiFont{idx}"
+        faces.append(f'@font-face {{ font-family: "{fam}"; src: url({fname}); }}')
+        fam_names.append(f'"{fam}"')
+    fam_names.append("sans-serif")
+    return archive, " ".join(faces), ", ".join(fam_names)
+
+
+def _render_shaped_watermark_png(
+    text: str,
+    *,
+    font_family: str = "Sans",
+    font_size: float = 48.0,
+    color: Tuple[float, float, float] = (0.5, 0.5, 0.5),
+    opacity: float = 0.25,
+    angle: float = 45.0,
+    bold: bool = True,
+) -> Optional[Tuple[bytes, float, float]]:
+    """Render a complex-script or multi-script watermark via PangoCairo (full HarfBuzz/FriBidi shaping)."""
+    try:
+        import gi
+
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Pango, PangoCairo
+    except Exception:
+        return None
+
+    scale = 2.0
+    fs_px = max(8.0, float(font_size) * scale)
+    op = max(0.05, min(1.0, float(opacity)))
+    r, g, b = (max(0.0, min(1.0, float(c))) for c in (color or (0.5, 0.5, 0.5))[:3])
+    ang_rad = math.radians(float(angle))
+
+    tmp_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8)
+    try:
+        tmp_ctx = cairo.Context(tmp_surf)
+        layout = PangoCairo.create_layout(tmp_ctx)
+        layout.set_auto_dir(True)
+        layout.set_text(str(text), -1)
+        desc = Pango.FontDescription()
+        fam = str(font_family or "Sans").strip()
+        if fam.lower() in ("helvetica", "helv"):
+            fam = "Sans"
+        elif fam.lower() in ("times", "times-roman", "tiro"):
+            fam = "Serif"
+        elif fam.lower() in ("courier", "cour"):
+            fam = "Monospace"
+        desc.set_family(fam)
+        desc.set_absolute_size(fs_px * Pango.SCALE)
+        desc.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
+        layout.set_font_description(desc)
+        _ink, logical = layout.get_pixel_extents()
+        lw = max(2, int(logical.width) + 12)
+        lh = max(2, int(logical.height) + 12)
+    finally:
+        tmp_surf.finish()
+
+    cos_a = abs(math.cos(ang_rad))
+    sin_a = abs(math.sin(ang_rad))
+    out_w = max(8, int(math.ceil(lw * cos_a + lh * sin_a)) + 8)
+    out_h = max(8, int(math.ceil(lw * sin_a + lh * cos_a)) + 8)
+
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, out_w, out_h)
+    try:
+        ctx = cairo.Context(surf)
+        ctx.translate(out_w / 2.0, out_h / 2.0)
+        ctx.rotate(-ang_rad)
+        ctx.translate(-lw / 2.0, -lh / 2.0)
+        ctx.set_source_rgba(r, g, b, op)
+        layout = PangoCairo.create_layout(ctx)
+        layout.set_auto_dir(True)
+        layout.set_text(str(text), -1)
+        layout.set_font_description(desc)
+        ctx.move_to(6.0, 6.0)
+        PangoCairo.show_layout(ctx, layout)
+        surf.flush()
+        buf = io.BytesIO()
+        surf.write_to_png(buf)
+        return buf.getvalue(), out_w / scale, out_h / scale
+    except Exception:
+        return None
+    finally:
+        surf.finish()
 
 
 @functools.lru_cache(maxsize=8)
@@ -7880,8 +8170,8 @@ def _rgb_to_css_hex(color: Any) -> str:
         return "#000000"
 
 
-def _bake_rtl_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool, Optional[str]]:
-    """Bake Arabic/RTL/bidi EditableText using PyMuPDF's HarfBuzz/FriBidi-backed insert_htmlbox."""
+def _bake_shaped_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool, Optional[str]]:
+    """Bake RTL, Indic/complex-script, or multi-script EditableText via PyMuPDF insert_htmlbox."""
     if not hasattr(page, "insert_htmlbox"):
         return False, "insert_htmlbox unavailable"
 
@@ -7895,7 +8185,7 @@ def _bake_rtl_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool,
     line_spacing = max(0.8, min(4.0, float(getattr(obj, "line_spacing", 1.2) or 1.2)))
     align = (getattr(obj, "alignment", "left") or "left").lower()
     if align not in ("left", "center", "right", "justify"):
-        align = "right"
+        align = "right" if contains_rtl_script(obj.text or "") else "left"
     elif align == "left" and contains_rtl_script(obj.text or ""):
         # Default left-aligned pure RTL blocks naturally start on the right unless user centered/justified
         first_strong = ""
@@ -7909,20 +8199,18 @@ def _bake_rtl_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool,
         if first_strong == "rtl":
             align = "right"
 
-    font_file = _find_arabic_capable_font_file(is_bold=is_bold)
-    archive = None
-    font_face_css = ""
-    family_css = "sans-serif"
-    if font_file:
-        try:
-            archive = fitz.Archive(os.path.dirname(font_file))
-            fname = os.path.basename(font_file)
-            font_face_css = (
-                f'@font-face {{ font-family: "WSRTLFont"; src: url({fname}); }}'
-            )
-            family_css = '"WSRTLFont", sans-serif'
-        except Exception:
-            archive = None
+    style_cls = infer_font_style_class(
+        getattr(obj, "font_family_base", "") or "",
+        is_serif=bool(getattr(obj, "is_serif", False)),
+        is_monospace=bool(getattr(obj, "is_monospace", False)),
+    )
+    font_files = collect_fonts_for_text(
+        obj.text or "",
+        is_bold=is_bold,
+        is_italic=is_italic,
+        style_class=style_cls,
+    )
+    archive, font_face_css, family_css = _build_htmlbox_font_assets(font_files)
 
     has_rich = hasattr(obj, "has_rich_runs") and obj.has_rich_runs()
     if has_rich:
@@ -8013,15 +8301,34 @@ def _bake_rtl_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool,
         return False, str(exc)
 
 
+_bake_rtl_editable_text_to_page = _bake_shaped_editable_text_to_page
+
+
+def _needs_shaped_or_multifont_bake(text: str, is_bold: bool = False, is_italic: bool = False) -> bool:
+    """Return True when `text` needs HarfBuzz shaping or multi-font archive fallback."""
+    if not text:
+        return False
+    if contains_complex_shaping_script(text):
+        return True
+    non_ascii = [ord(c) for c in text if ord(c) > 127]
+    if not non_ascii:
+        return False
+    return len(collect_fonts_for_text(text, is_bold=is_bold, is_italic=is_italic)) > 1
+
+
 def _apply_single_object_to_page(doc, page, obj):
     """Render a single object (text, image, shape, stroke) onto a PDF page with transforms."""
     rot = getattr(obj, "rotation", 0.0) % 360.0
 
     if isinstance(obj, EditableText):
         if obj.text:
-            if contains_rtl_script(obj.text) and hasattr(page, "insert_htmlbox"):
-                rtl_ok, _rtl_err = _bake_rtl_editable_text_to_page(doc, page, obj)
-                if rtl_ok:
+            if hasattr(page, "insert_htmlbox") and _needs_shaped_or_multifont_bake(
+                obj.text,
+                is_bold=bool(getattr(obj, "is_bold", False)),
+                is_italic=bool(getattr(obj, "is_italic", False)),
+            ):
+                shaped_ok, _shaped_err = _bake_shaped_editable_text_to_page(doc, page, obj)
+                if shaped_ok:
                     return True, None
             has_rich = hasattr(obj, "has_rich_runs") and obj.has_rich_runs()
             cspace_box = float(getattr(obj, "char_spacing", 0.0) or 0.0)
@@ -10902,7 +11209,7 @@ def _resolve_stamp_font_spec(
         base14 = "hebo" if bold else "helv"
         ttf_hint = "DejaVu Sans"
 
-    non_ascii = [ord(ch) for ch in str(text or "") if 127 < ord(ch) < 0x10000]
+    non_ascii = [ord(ch) for ch in str(text or "") if 127 < ord(ch) < 0x110000]
     needs_unicode = bool(non_ascii)
 
     if (not is_base14_alias) or needs_unicode:
@@ -10946,6 +11253,21 @@ def _resolve_stamp_font_spec(
                 chosen_path = p
                 chosen_font = f_test
                 break
+
+        if chosen_path is None and needs_unicode:
+            try:
+                fc_path = find_font_for_missing_codepoints(
+                    non_ascii,
+                    is_bold=bool(bold),
+                    style_class=("serif" if fam_low in ("times", "times-roman", "times new roman", "serif", "tiro") else ("monospace" if fam_low in ("courier", "courier new", "monospace", "cour") else "sans")),
+                )
+                if fc_path and os.path.isfile(fc_path):
+                    fc_font = get_cached_fitz_font(fc_path)
+                    if fc_font is not None:
+                        chosen_path = fc_path
+                        chosen_font = fc_font
+            except Exception:
+                pass
 
         if chosen_path is None and needs_unicode:
             try:
@@ -11109,6 +11431,23 @@ def apply_text_watermark(
         rgb = (0.5, 0.5, 0.5)
 
     font_arg, font_obj = _resolve_stamp_font_spec(font_family=font_family, text=wm_text, bold=bool(bold))
+    non_ascii_wm = [ord(ch) for ch in wm_text if ord(ch) > 127]
+    needs_shaped_wm = bool(
+        contains_complex_shaping_script(wm_text)
+        or (non_ascii_wm and not all(font_obj.has_glyph(cp) for cp in non_ascii_wm))
+    )
+    shaped_wm_asset = None
+    if needs_shaped_wm:
+        shaped_wm_asset = _render_shaped_watermark_png(
+            wm_text,
+            font_family=font_family,
+            font_size=fs,
+            color=rgb,
+            opacity=op,
+            angle=ang,
+            bold=bool(bold),
+        )
+
     try:
         text_w = float(font_obj.text_length(wm_text, fontsize=fs))
     except Exception:
@@ -11120,7 +11459,38 @@ def apply_text_watermark(
         for p_idx in valid:
             page = doc.load_page(p_idx)
             rect = page.rect
-            if not tiled:
+            if shaped_wm_asset is not None:
+                png_bytes, img_w_pt, img_h_pt = shaped_wm_asset
+                if not tiled:
+                    cx = rect.x0 + rect.width / 2.0
+                    cy = rect.y0 + rect.height / 2.0
+                    img_rect = fitz.Rect(
+                        cx - img_w_pt / 2.0,
+                        cy - img_h_pt / 2.0,
+                        cx + img_w_pt / 2.0,
+                        cy + img_h_pt / 2.0,
+                    )
+                    page.insert_image(img_rect, stream=png_bytes, overlay=bool(overlay))
+                else:
+                    step_x = max(img_w_pt * 1.3, rect.width * 0.38, 110.0)
+                    step_y = max(img_h_pt * 1.5, rect.height * 0.24, 90.0)
+                    row_idx = 0
+                    y = rect.y0 + step_y * 0.45
+                    while y < rect.y1 + step_y * 0.25:
+                        x_offset = (step_x * 0.5) if (row_idx % 2 == 1) else 0.0
+                        x = rect.x0 + x_offset + step_x * 0.2
+                        while x < rect.x1 + step_x * 0.25:
+                            img_rect = fitz.Rect(
+                                x - img_w_pt / 2.0,
+                                y - img_h_pt / 2.0,
+                                x + img_w_pt / 2.0,
+                                y + img_h_pt / 2.0,
+                            )
+                            page.insert_image(img_rect, stream=png_bytes, overlay=bool(overlay))
+                            x += step_x
+                        y += step_y
+                        row_idx += 1
+            elif not tiled:
                 cx = rect.x0 + rect.width / 2.0
                 cy = rect.y0 + rect.height / 2.0
                 origin = fitz.Point(cx - text_w / 2.0, cy + text_h / 2.0)
@@ -11429,15 +11799,41 @@ def apply_headers_footers(
                 else:
                     y = max(rect.y0 + fs, rect.y1 - min(m_bot, rect.height * 0.4))
 
-                page.insert_text(
-                    fitz.Point(x, y),
-                    rendered,
-                    fontsize=fs,
-                    color=rgb,
-                    fill_opacity=op,
-                    overlay=True,
-                    **font_arg,
-                )
+                if hasattr(page, "insert_htmlbox") and contains_complex_shaping_script(rendered):
+                    import html as _html_mod
+
+                    h_align = "left" if zone_key.endswith("_left") else ("right" if zone_key.endswith("_right") else "center")
+                    box_y0 = rect.y0 + min(m_top, rect.height * 0.4) if zone_key.startswith("top_") else max(rect.y0 + 2.0, rect.y1 - min(m_bot, rect.height * 0.4) - fs * 1.5)
+                    box_rect = fitz.Rect(
+                        rect.x0 + min(m_side, rect.width * 0.4),
+                        box_y0,
+                        max(rect.x0 + 20.0, rect.x1 - min(m_side, rect.width * 0.4)),
+                        box_y0 + fs * 1.8 + 4.0,
+                    )
+                    ff_files = collect_fonts_for_text(rendered)
+                    arch_hf, fface_hf, fam_hf = _build_htmlbox_font_assets(ff_files)
+                    col_hex = _rgb_to_css_hex(rgb)
+                    css_hf = (
+                        f"{fface_hf} body, div {{ margin:0; padding:0; font-family:{fam_hf}; "
+                        f"font-size:{fs:.2f}pt; color:{col_hex}; opacity:{op:.2f}; text-align:{h_align}; }}"
+                    )
+                    page.insert_htmlbox(
+                        box_rect,
+                        f'<div dir="auto">{_html_mod.escape(rendered)}</div>',
+                        css=css_hf,
+                        archive=arch_hf,
+                        overlay=True,
+                    )
+                else:
+                    page.insert_text(
+                        fitz.Point(x, y),
+                        rendered,
+                        fontsize=fs,
+                        color=rgb,
+                        fill_opacity=op,
+                        overlay=True,
+                        **font_arg,
+                    )
 
         try:
             doc._is_modified = True
@@ -11954,13 +12350,38 @@ def _bake_single_form_field_vector(page, field: AcroFormField) -> bool:
                 sz = float(seg["size"])
                 fitz_font = seg["fitz_font"]
 
-                page.insert_text(
-                    fitz.Point(seg_x, cur_y),
-                    txt,
-                    fontsize=sz,
-                    fontname=fitz_font,
-                    color=(r, g, b),
-                )
+                if hasattr(page, "insert_htmlbox") and contains_complex_shaping_script(txt):
+                    import html as _html_mod
+
+                    h_align = "center" if align == 1 else ("right" if align == 2 else "left")
+                    ff_files = collect_fonts_for_text(txt, is_bold=bool(seg.get("bold", False)))
+                    arch_f, fface_f, fam_f = _build_htmlbox_font_assets(ff_files)
+                    col_hex = _rgb_to_css_hex((r, g, b))
+                    css_f = f"{fface_f} body, div {{ margin:0; padding:0; font-family:{fam_f}; font-size:{sz:.2f}pt; color:{col_hex}; text-align:{h_align}; }}"
+                    page.insert_htmlbox(
+                        fitz.Rect(x0 + pad_x, cur_y - sz, x1 - pad_x, cur_y + sz * 0.6),
+                        f'<div dir="auto">{_html_mod.escape(txt)}</div>',
+                        css=css_f,
+                        archive=arch_f,
+                        overlay=True,
+                    )
+                elif any(ord(c) >= 128 for c in txt):
+                    u_arg, _u_fobj = _resolve_stamp_font_spec(text=txt, bold=bool(seg.get("bold", False)))
+                    page.insert_text(
+                        fitz.Point(seg_x, cur_y),
+                        txt,
+                        fontsize=sz,
+                        color=(r, g, b),
+                        **u_arg,
+                    )
+                else:
+                    page.insert_text(
+                        fitz.Point(seg_x, cur_y),
+                        txt,
+                        fontsize=sz,
+                        fontname=fitz_font,
+                        color=(r, g, b),
+                    )
 
                 if seg["underline"] and seg_w > 0.0:
                     ul_h = max(0.5, sz * 0.065)
@@ -11995,12 +12416,17 @@ def _bake_single_form_field_vector(page, field: AcroFormField) -> bool:
     if ftype in ("combobox", "listbox") and field.value:
         base_size = float(field.text_fontsize) if field.text_fontsize and field.text_fontsize > 0 else 11.0
         base_color = normalize_color(field.text_color) if field.text_color is not None else (0.0, 0.0, 0.0)
+        cb_text = str(field.value)
+        if any(ord(c) >= 128 for c in cb_text):
+            cb_arg, _cb_fobj = _resolve_stamp_font_spec(text=cb_text)
+        else:
+            cb_arg = {"fontname": "helv"}
         page.insert_text(
             fitz.Point(x0 + 3.0, y0 + max(base_size, (h + base_size * 0.65) / 2.0)),
-            str(field.value),
+            cb_text,
             fontsize=base_size,
-            fontname="helv",
             color=base_color,
+            **cb_arg,
         )
         return True
 
@@ -13097,6 +13523,7 @@ def embed_ocr_text_layer_on_page(
 
         unicode_font_path = None
         unicode_font_obj = None
+        ocr_font_cache: Dict[str, Tuple[str, Any]] = {}
         rot = int(page.rotation) % 360
         derot_mat = ~page.rotation_matrix if rot != 0 else None
 
@@ -13123,6 +13550,11 @@ def embed_ocr_text_layer_on_page(
             unit_w = 0.0
 
             if needs_unicode:
+                non_ascii_cps = [ord(c) for c in text if ord(c) >= 128]
+                chosen_path = None
+                chosen_obj = None
+                chosen_name = "word_sys_ocr_u"
+
                 if unicode_font_path is None:
                     unicode_font_path = get_default_unicode_font_path() or ""
                     if unicode_font_path:
@@ -13130,14 +13562,37 @@ def embed_ocr_text_layer_on_page(
                             unicode_font_obj = get_cached_fitz_font(unicode_font_path)
                         except Exception:
                             unicode_font_obj = None
-                if unicode_font_path:
+
+                if unicode_font_path and unicode_font_obj is not None and all(
+                    unicode_font_obj.has_glyph(cp) for cp in non_ascii_cps
+                ):
+                    chosen_path = unicode_font_path
+                    chosen_obj = unicode_font_obj
+                else:
+                    fc_ocr_path = find_font_for_missing_codepoints(non_ascii_cps)
+                    if fc_ocr_path:
+                        cached_entry = ocr_font_cache.get(fc_ocr_path)
+                        if cached_entry is not None:
+                            chosen_name, chosen_obj = cached_entry
+                            chosen_path = fc_ocr_path
+                        else:
+                            h6 = hashlib.md5(fc_ocr_path.encode("utf-8", errors="ignore")).hexdigest()[:6]
+                            chosen_name = f"ws_ocr_{h6}"
+                            chosen_obj = get_cached_fitz_font(fc_ocr_path)
+                            ocr_font_cache[fc_ocr_path] = (chosen_name, chosen_obj)
+                            chosen_path = fc_ocr_path
+                    elif unicode_font_path:
+                        chosen_path = unicode_font_path
+                        chosen_obj = unicode_font_obj
+
+                if chosen_path:
                     font_kwargs = {
-                        "fontfile": unicode_font_path,
-                        "fontname": "word_sys_ocr_u",
+                        "fontfile": chosen_path,
+                        "fontname": chosen_name,
                     }
-                    if unicode_font_obj is not None:
+                    if chosen_obj is not None:
                         try:
-                            unit_w = unicode_font_obj.text_length(text, fontsize=1.0)
+                            unit_w = chosen_obj.text_length(text, fontsize=1.0)
                         except Exception:
                             unit_w = 0.0
                 else:
