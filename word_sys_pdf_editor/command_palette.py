@@ -248,6 +248,7 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
     items: List[PaletteItem] = [
         PaletteItem("action:new", _("btn_new"), cat_action, "Ctrl+N", keywords="new document create blank", callback=lambda: _activate_action("new"), priority=20),
         PaletteItem("action:open", _("btn_open"), cat_action, "Ctrl+O", keywords="open file pdf load", callback=lambda: _activate_action("open"), priority=20),
+        PaletteItem("action:batch_processing", _("menu_batch_processing"), cat_action, "", keywords="batch queue bulk folder compress ocr watermark protect flatten scan cleanup convert export", callback=lambda: _activate_action("batch_processing"), priority=18),
         PaletteItem("action:preferences", _("menu_preferences"), cat_action, "Ctrl+,", keywords="settings options config preferences", callback=lambda: _activate_action("preferences"), priority=15),
         PaletteItem("action:quick_guide", _("menu_quick_guide"), cat_action, "F1", keywords="help manual guide shortcuts", callback=lambda: _activate_action("quick_guide"), priority=10),
         PaletteItem("view:night", _("reading_mode_night"), cat_view, "Ctrl+Alt+I", keywords="night dark invert reading mode theme", callback=lambda: _activate_action("toggle_night_reading"), priority=18),

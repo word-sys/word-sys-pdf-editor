@@ -244,6 +244,7 @@ HAMBURGER_DOCUMENT_ACTION_KEYS: Tuple[str, ...] = (
     "sanitize_document",
     "ocr_document",
     "scan_cleanup",
+    "batch_processing",
     "export_submenu",
 )
 
@@ -274,6 +275,7 @@ HAMBURGER_ITEM_LABELS: Dict[str, str] = {
     "sanitize_document": "menu_sanitize_document",
     "ocr_document": "menu_ocr_document",
     "scan_cleanup": "menu_scan_cleanup",
+    "batch_processing": "menu_batch_processing",
     "export_submenu": "menu_export",
     "toggle_continuous_scroll": "menu_toggle_continuous_scroll",
     "toggle_eco_mode": "menu_toggle_eco_mode",

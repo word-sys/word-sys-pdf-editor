@@ -5617,6 +5617,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_scan_cleanup.connect('activate', self.on_scan_cleanup)
         self.add_action(action_scan_cleanup)
 
+        action_batch = Gio.SimpleAction.new('batch_processing', None)
+        action_batch.connect('activate', self.on_batch_processing)
+        self.add_action(action_batch)
+
         action_export_ocr_pdf = Gio.SimpleAction.new('export_ocr_pdf', None)
         action_export_ocr_pdf.connect('activate', self.on_export_ocr_pdf)
         self.add_action(action_export_ocr_pdf)
@@ -17806,6 +17810,43 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._scan_cleanup_dialog = None
         return False
 
+    def on_batch_processing(self, _action=None, _param=None, present: bool = True):
+        """Show the Batch Processing Queue dialog."""
+        from .batch_dialog import BatchProcessingDialog
+
+        existing = getattr(self, "_batch_dialog", None)
+        if existing is not None:
+            try:
+                if existing.get_visible():
+                    if present:
+                        existing.present()
+                    return existing
+            except Exception:
+                pass
+            self._batch_dialog = None
+
+        open_path = None
+        if self.doc and getattr(self._active_session, "is_ebook", False) is not True:
+            cur_fp = getattr(self, "current_file_path", None)
+            if cur_fp and os.path.isfile(cur_fp) and str(cur_fp).lower().endswith(".pdf"):
+                open_path = cur_fp
+
+        dlg = BatchProcessingDialog(
+            parent_window=self,
+            open_file_path=open_path,
+            initial_output_dir=os.path.dirname(open_path) if open_path else "",
+        )
+        dlg.connect("close-request", self._on_batch_dialog_closed)
+        dlg.connect("destroy", self._on_batch_dialog_closed)
+        self._batch_dialog = dlg
+        if present:
+            dlg.present()
+        return dlg
+
+    def _on_batch_dialog_closed(self, dialog=None):
+        self._batch_dialog = None
+        return False
+
     def begin_streaming_ocr_session(
         self,
         language: str = "eng",
@@ -23743,6 +23784,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 ("sanitize_document", "menu_sanitize_document", "win.sanitize_document"),
                 ("ocr_document", "menu_ocr_document", "win.ocr_document"),
                 ("scan_cleanup", "menu_scan_cleanup", "win.scan_cleanup"),
+                ("batch_processing", "menu_batch_processing", "win.batch_processing"),
             ]
             for item_key, label_key, action_name in doc_actions:
                 if visible_items.get(item_key, True):
@@ -24231,6 +24273,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
             self._merge_dialog = None
+        if getattr(self, "_batch_dialog", None) is not None:
+            try:
+                self._batch_dialog.cancel_batch()
+                self._batch_dialog.close()
+            except Exception:
+                pass
+            self._batch_dialog = None
 
         modified_sessions = [s for s in self.sessions if s and s.is_modified and s.doc is not None]
         for s in modified_sessions:
