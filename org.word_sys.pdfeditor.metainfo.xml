@@ -88,6 +88,11 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.14.0" date="2026-12-26">
+      <description>
+        <p>Major expansion release adding 15-format native anyconvert exports, built-in E-Book Reader and conversion, Export OCR to Searchable PDF, Scan Cleanup and Auto-Deskew, Full-Canvas Page Organizer (Arranger Mode), In-Place Image Editing, Smart Table Extraction (CSV/TSV/XLSX), Presentation Mode (F5), Batch Processing Queue, Crash Recovery and Session Restore, PDF/A-2b/3b Preflight and Archival Export, Keyboard Shortcuts Remapper, configurable default tool colors, movable/resizable Sticky Notes in View and Edit Mode, Headless CLI mode, live watermark/header previews, multi-file drop prompt, 20-language localization including Arabic RTL, and complete multi-script PDF/printing rendering.</p>
+      </description>
+    </release>
     <release version="1.13.0" date="2026-12-15">
       <description>
         <p>Major performance, rich text editing, and reading toolkit release adding seamless in-place rich text box editing with 8 resize handles and per-run formatting, View-Mode zero-extraction fast scrolling for large scanned PDFs, Collapsible Left Sidebar with Bookmarks/TOC Editor and clickable Found Texts results, Detachable Floating Palettes, Dark/Sepia Reading Filters, Book Spread, Dual-Pane Split View, Visual Page Crop, Document Properties and Xref Inspector, Command Palette, PDF Layers, Split/Imposition, Batch Watermarks/Bates, PDF Compare, 10-language localization (adding Japanese, Chinese, and Korean), and AppImage zsync update metadata.</p>

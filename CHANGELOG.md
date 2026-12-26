@@ -2,6 +2,46 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.14.0] - 2026-12-26
+
+### Added
+- **Expanded `anyconvert` Export Suite (15 Formats)**:
+  - Upgraded to `anyconvert>=0.1.16` and exposed all 15 export formats grouped by category: Office & Documents (`DOCX`, `PPTX`, `ODT`, `ODP`, `RTF`, `TXT`), Web & Publishing (`HTML5`, `Markdown GFM`, `EPUB 3`, `SVG`), Typesetting & Structured (`Typst`, `LaTeX`, `JSON AST`), and Tabular / Data (`CSV`, `XLSX`).
+- **Built-In E-Book Reader & Reflow Engine**:
+  - Open `EPUB 3`, `FB2`, `MOBI`, `HTML`, `CBZ`, `XPS`, `SVG`, `Markdown`, `TXT`, `DOCX`, `ODT`, and `RTF` directly with adjustable font family, size, line height, margins, live reading progress percentage, reading-position restore, multi-script Noto CJK/Arabic/Devanagari CSS fallbacks, and one-click conversion to/from PDF.
+- **Export OCR to Searchable PDF & Scan Cleanup Engine**:
+  - Added dedicated Export OCR to Searchable PDF workflow with custom page ranges, DPI control, and optional plain-text sidecar output without overwriting the source file.
+  - Added Scan Cleanup & Auto-Deskew (`scan_cleanup.py`) with skew angle correction, black-border trimming, background whitening, despeckle, adaptive grayscale/B&W presets, and live before/after preview.
+- **Page Organizer, In-Place Image Editing, Table Extraction & Presentation Mode**:
+  - Added Full-Canvas Page Organizer (Arranger Mode) with rubber-band multi-select, bulk drag/drop reorder, reverse, duplicate, delete, insert, extract, and Odd/Even Interleave for duplex scans.
+  - Added In-Place Image Editing (non-destructive crop, rotate 90°, flip H/V, opacity, grayscale, in-place replace, Save Image As PNG/JPEG with alpha preservation).
+  - Added Smart Table Extraction (`PDF -> CSV / TSV / XLSX`) powered by PyMuPDF `find_tables()` with on-canvas previews and include/exclude toggles.
+  - Added fullscreen Presentation / Slideshow Mode (`F5`) with timer, blank screen toggles (`B`/`W`), laser pointer, and ephemeral ink markup.
+- **Automation, Reliability, Archival & Power-User Controls**:
+  - Added Batch Processing Queue (`batch_processor.py` / `batch_dialog.py`) with error isolation, pause/cancel, and bounded memory trimming between files.
+  - Added atomic Crash Recovery snapshots & optional Restore Previous Session on startup.
+  - Added PDF/A-2b / PDF/A-3b Preflight & Archival Export (`pdfa_engine.py` / `pdfa_dialog.py`).
+  - Added Keyboard Shortcuts Remapper tab in Preferences with conflict detection, swap/reset, and live rebinding across window, palette, and Quick Start Guide (`F1`).
+  - Added Headless CLI mode (`--info`, `--merge`, `--split`, `--compress`, `--ocr`, `--export`, `--pdfa`, `--watermark`, `--extract-tables`, `-V`/`--version`, `--help`, `--json`, `--force`) and `[Desktop Action ...]` entries across desktop files.
+  - Added configurable default tool colors in Preferences, live watermark & header/footer preview canvases, and multi-file drag-and-drop prompt ("Open in Separate Tabs" vs "Merge into One PDF").
+- **20-Language Localization & Arabic RTL Milestone**:
+  - Added `pt_BR`, `pl`, `uk`, `nl`, `cs`, `id`, `vi`, `hi`, `zh_TW`, and Arabic (`ar`) with full GTK4 RTL mirroring, mirrored icons, and exact 20-locale symmetry across UI JSONs and modernized READMEs.
+
+### Performance & Memory
+- Deferred heavy on-demand dialog imports (`quick_guide_dialog`, `protect_dialog`, `stamp_manager`, `split_view`) in `window.py` to improve cold startup time and reduce idle RSS.
+- Freed intermediate `pdf_bytes` immediately and triggered `fitz.TOOLS.store_shrink(100)` when opening large illustrated e-books.
+- Added `pdf_handler.clear_fitz_font_cache()` and invoked it during batch processing memory trim intervals.
+- Exited Page Organizer mode and cleared its `_texture_cache` on `close_document()`.
+
+### Fixed & Changed
+- Fixed missing glyphs (`□□` tofu boxes) and complex-script shaping across all 20 languages in text baking, watermarks, headers/footers, flattened AcroForms, OCR text layers, B&W compression, Cairo rubber stamps, redaction overlays, measurement labels, comparison report PDFs, and printing.
+- Fixed Sticky Note deletion from the popover Trash icon, enabled Sticky Notes in both View Mode and Edit Mode, excluded sticky notes from Edit Mode shape extraction, and added direct mouse drag-move and aspect-ratio resize.
+- Fixed AppImage `.desktop` metadata injection in `build-appimage.sh` so `X-AppImage-*` keys stay strictly inside `[Desktop Entry]` (before `[Desktop Action ...]`).
+- Synced `debian/word-sys-pdf-editor.desktop` (e-book MIME types + Desktop Actions) and updated `debian/control` (`fonts-noto-cjk` + all 20 Tesseract language packages).
+- Fixed `window._finish_loading` `_is_ebook` strict boolean check and cleaned up stale Debian build artifacts; added `*.AppImage.zsync` to `.gitignore`.
+
+---
+
 ## [1.13.0] - 2026-12-15
 
 ### Added

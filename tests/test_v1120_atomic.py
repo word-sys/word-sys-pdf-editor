@@ -209,16 +209,17 @@ class TestDeleteConfirmationSuppression(unittest.TestCase):
                 (AcroFormField(field_id="f1", xref=10, page_number=0, rect=(0, 0, 50, 20), field_name="sig1", field_type="text"), "Delete Form Field"),
                 (MeasurementObject(measurement_type="distance", points=[(0, 0), (20, 0)], page_number=0), "Delete Measurement"),
             ]
-            for obj, expected_title in objects_and_titles:
-                mock_win = MagicMock()
-                mock_win.editing_text_obj = None
-                mock_win.context_popover = None
-                with patch("word_sys_pdf_editor.ui_components.show_confirm_dialog", return_value=(False, False)) as mock_dialog:
-                    PdfEditorWindow._handle_delete_with_confirmation(mock_win, obj, "delete_confirm_title")
-                    mock_dialog.assert_called_once()
-                    args = mock_dialog.call_args[0]
-                    self.assertEqual(args[2], expected_title)
-                    self.assertNotEqual(args[2], "Delete Page")
+            with patch("word_sys_pdf_editor.i18n._active_lang", "en"):
+                for obj, expected_title in objects_and_titles:
+                    mock_win = MagicMock()
+                    mock_win.editing_text_obj = None
+                    mock_win.context_popover = None
+                    with patch("word_sys_pdf_editor.ui_components.show_confirm_dialog", return_value=(False, False)) as mock_dialog:
+                        PdfEditorWindow._handle_delete_with_confirmation(mock_win, obj, "delete_confirm_title")
+                        mock_dialog.assert_called_once()
+                        args = mock_dialog.call_args[0]
+                        self.assertEqual(args[2], expected_title)
+                        self.assertNotEqual(args[2], "Delete Page")
         finally:
             set_setting("confirm_delete_objects", original)
 

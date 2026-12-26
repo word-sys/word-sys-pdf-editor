@@ -333,6 +333,15 @@ def test_keyboard_shortcuts_stamp_distance_area():
     mock_win.form_field_builder_overlay = None
     mock_win.selected_form_field = None
     mock_win.is_space_pressed = False
+    mock_win.is_saving = False
+    mock_win.search_bar = None
+    mock_win._active_shortcut_bindings = None
+    mock_win._custom_shortcut_overrides = None
+    mock_win._active_editing_form_field = None
+    mock_win._link_popover = None
+    mock_win.more_format_popover = None
+    mock_win.is_presentation_mode_active.return_value = False
+    mock_win.is_page_organizer_active.return_value = False
     mock_win.get_focus.return_value = None
 
     # Test lowercase k and uppercase K for stamp

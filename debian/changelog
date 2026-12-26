@@ -1,3 +1,17 @@
+word-sys-pdf-editor (1.14.0) bookworm; urgency=medium
+
+  * Expanded native pure-Python anyconvert export suite from 5 to 15 formats (DOCX, PPTX, ODT, ODP, RTF, TXT, HTML5, Markdown GFM, EPUB 3, SVG, Typst, LaTeX, JSON AST, CSV, and XLSX) with upgraded anyconvert>=0.1.16
+  * Added built-in E-Book Reader & conversion engine supporting EPUB 3, FB2, MOBI, HTML, CBZ, XPS, SVG, Markdown, TXT, DOCX, ODT, and RTF with reflow typography, reading progress percentage, position restore, and one-click PDF/EPUB conversion
+  * Added dedicated Export OCR to Searchable PDF workflow with optional plain-text sidecar and Scan Cleanup & Auto-Deskew engine (border trim, paper whitening, despeckle, adaptive grayscale/B&W)
+  * Added configurable default colors for text and annotation tools in Preferences and overhauled Sticky Notes (fixed Trash deletion, enabled View & Edit Mode access, interactive drag-move and aspect-ratio resize)
+  * Added Smart Table Extraction (CSV/TSV/XLSX via PyMuPDF find_tables), Full-Canvas Page Organizer (Arranger Mode with Odd/Even Interleave), In-Place Image Editing, and Presentation / Slideshow Mode (F5) with laser pointer
+  * Added Batch Processing Queue, atomic Crash Recovery & Session Restore, PDF/A-2b/3b Preflight & Archival Export, Keyboard Shortcuts Remapper in Preferences, and Headless CLI mode (--info, --merge, --split, --compress, --ocr, --export, --pdfa, --watermark, --extract-tables) with Desktop Actions
+  * Expanded localization from 10 to 20 languages (added pt-BR, pl, uk, nl, cs, id, vi, hi, zh-TW, and Arabic with full GTK4 RTL mirroring) and completed multi-script HarfBuzz/FriBidi/Fontconfig rendering across PDF baking, watermarks, printing, OCR, B&W compression, stamps, redactions, and comparison reports
+  * Added live watermark & header/footer preview canvases, multi-file drag-and-drop open/merge prompt, deferred on-demand dialog imports, and modernized all 20 localized READMEs
+  * Fixed AppImage .desktop X-AppImage-* metadata placement inside [Desktop Entry], synced Debian packaging metadata and Tesseract language suggestions, and fixed Page Organizer cleanup on document close
+
+ -- Barın Güzeldemirci <baringuzeldemir@gmail.com>  Sat, 26 Dec 2026 15:00:00 +0300
+
 word-sys-pdf-editor (1.13.0) bookworm; urgency=medium
 
   * Added seamless in-place rich text box editing with 8 resize handles, partial-selection formatting, per-run links/fonts/sizes/colors, and More Format popover (superscript, subscript, lists, justify, spacing, horizontal scale)

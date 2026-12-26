@@ -912,6 +912,76 @@ class TestOcrStartupAndBatchBenchmarks(unittest.TestCase):
         for mod_name, is_loaded in loaded.items():
             self.assertFalse(is_loaded, f"On-demand module {mod_name} should not be eagerly imported by window.py")
 
+    def test_v1140_feature_latency_and_memory_budgets(self):
+        """E-book open, scan cleanup, batch compress, and multi-format exports stay within latency budgets."""
+        from pathlib import Path
+        from PIL import Image
+        import pymupdf as fitz
+        from word_sys_pdf_editor import batch_processor as bp
+        from word_sys_pdf_editor import ebook_engine, pdf_handler, scan_cleanup
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+
+            # 1. E-book open latency
+            md_path = tmp / "bench.md"
+            md_path.write_text("# Chapter 1\n\n" + ("Sample paragraph text. " * 40 + "\n\n") * 8, encoding="utf-8")
+            t0 = time.perf_counter()
+            eb_doc, _meta, err = ebook_engine.open_ebook_as_pdf(str(md_path))
+            eb_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertIsNone(err)
+            self.assertIsNotNone(eb_doc)
+            try:
+                self.assertGreater(len(eb_doc), 0)
+            finally:
+                eb_doc.close()
+            self.assertLess(eb_ms, 2000.0, f"E-book open took {eb_ms:.1f} ms")
+
+            # 2. Scan cleanup latency
+            scan_img = Image.new("RGB", (600, 800), (242, 238, 225))
+            t0 = time.perf_counter()
+            cleaned_img, _report = scan_cleanup.cleanup_image(
+                scan_img,
+                scan_cleanup.ScanCleanupOptions(auto_deskew=True, remove_borders=True, whiten_background=True),
+            )
+            sc_ms = (time.perf_counter() - t0) * 1000.0
+            cleaned_img.close()
+            scan_img.close()
+            self.assertLess(sc_ms, 2000.0, f"Scan cleanup took {sc_ms:.1f} ms")
+
+            # 3. Batch compress 4 PDFs latency
+            batch_inputs = []
+            for i in range(4):
+                p = tmp / f"b_{i}.pdf"
+                d = fitz.open()
+                pg = d.new_page(width=400, height=500)
+                pg.insert_text((40, 80), f"Batch page {i}", fontsize=14)
+                d.save(str(p))
+                d.close()
+                batch_inputs.append(str(p))
+            t0 = time.perf_counter()
+            summary = bp.run_batch_queue(
+                batch_inputs,
+                bp.BatchJobConfig(operation=bp.OP_COMPRESS, output_dir=str(tmp / "batch_out"), filename_pattern="{stem}_c"),
+            )
+            batch_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertEqual(summary.succeeded, 4)
+            self.assertLess(batch_ms, 4000.0, f"Batch queue took {batch_ms:.1f} ms")
+
+            # 4. Multi-format anyconvert exports (md, html, json) latency
+            src_pdf = batch_inputs[0]
+            t0 = time.perf_counter()
+            for fmt in ("md", "html", "json"):
+                ok, exp_err = pdf_handler.export_document(
+                    doc=None,
+                    source_pdf_path=src_pdf,
+                    output_path=str(tmp / f"out.{fmt}"),
+                    target_format=fmt,
+                )
+                self.assertTrue(ok, f"Export to {fmt} failed: {exp_err}")
+            exp_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(exp_ms, 4000.0, f"Multi-format export took {exp_ms:.1f} ms")
+
 
 if __name__ == "__main__":
     unittest.main()

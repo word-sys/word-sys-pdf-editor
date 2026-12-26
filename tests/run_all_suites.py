@@ -1,6 +1,6 @@
 """Unified Multi-Suite Automated Regression Runner for word-sys-pdf-editor.
 
-Provides categorized suite discovery and execution across all 49 automated test suites:
+Provides categorized suite discovery and execution across all 61 automated test suites:
 - AcroForms & Form Builder
 - Corporate Tools (Stamps, Sticky Notes, Measurements, Compression, Merge & Export,
   Document Properties & Inspector, Split/Imposition, Watermarks/Headers/Bates, PDF Compare)

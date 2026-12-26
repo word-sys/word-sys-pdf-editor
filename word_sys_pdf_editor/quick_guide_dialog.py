@@ -336,6 +336,11 @@ class QuickGuideDialog(Adw.Window):
             "guide_tool_image_title", "guide_tool_image_desc",
             "insert-image-symbolic", "I",
         )
+        self._add_feature_row(
+            tab_id, grp_shapes, rows_shapes,
+            "guide_v114_image_editing_title", "guide_v114_image_editing_desc",
+            "image-crop-symbolic",
+        )
         page.add(grp_shapes)
         self._tab_groups[tab_id].append((grp_shapes, rows_shapes))
 
@@ -368,6 +373,11 @@ class QuickGuideDialog(Adw.Window):
             tab_id, grp_annot, rows_annot,
             "guide_tool_rich_forms_title", "guide_tool_rich_forms_desc",
             "format-text-bold-symbolic", "Ctrl + B", "Ctrl + I", "Ctrl + U",
+        )
+        self._add_feature_row(
+            tab_id, grp_annot, rows_annot,
+            "guide_v114_default_colors_title", "guide_v114_default_colors_desc",
+            "applications-graphics-symbolic",
         )
         page.add(grp_annot)
         self._tab_groups[tab_id].append((grp_annot, rows_annot))
@@ -424,6 +434,11 @@ class QuickGuideDialog(Adw.Window):
             tab_id, grp_nav, rows_nav,
             "guide_reading_spread_split_title", "guide_reading_spread_split_desc",
             "weather-clear-night-symbolic", "Ctrl + Alt + I", "F8",
+        )
+        self._add_feature_row(
+            tab_id, grp_nav, rows_nav,
+            "guide_v114_ebook_reader_title", "guide_v114_ebook_reader_desc",
+            "x-office-document-symbolic",
         )
         self._add_feature_row(
             tab_id, grp_nav, rows_nav,
@@ -523,6 +538,16 @@ class QuickGuideDialog(Adw.Window):
             "guide_export_title", "guide_export_desc",
             "document-save-as-symbolic",
         )
+        self._add_feature_row(
+            tab_id, grp_pages, rows_pages,
+            "guide_v114_organizer_presentation_title", "guide_v114_organizer_presentation_desc",
+            "view-grid-symbolic", "F5",
+        )
+        self._add_feature_row(
+            tab_id, grp_pages, rows_pages,
+            "guide_v114_tables_batch_title", "guide_v114_tables_batch_desc",
+            "utilities-terminal-symbolic",
+        )
         page.add(grp_pages)
         self._tab_groups[tab_id].append((grp_pages, rows_pages))
 
@@ -554,6 +579,11 @@ class QuickGuideDialog(Adw.Window):
             "guide_ocr_languages_title", "guide_ocr_languages_desc",
             "preferences-desktop-locale-symbolic",
         )
+        self._add_feature_row(
+            tab_id, grp_ocr, rows_ocr,
+            "guide_v114_ocr_scan_title", "guide_v114_ocr_scan_desc",
+            "document-properties-symbolic",
+        )
         page.add(grp_ocr)
         self._tab_groups[tab_id].append((grp_ocr, rows_ocr))
 
@@ -580,6 +610,11 @@ class QuickGuideDialog(Adw.Window):
             tab_id, grp_sec, rows_sec,
             "guide_sec_encryption_title", "guide_sec_encryption_desc",
             "dialog-password-symbolic",
+        )
+        self._add_feature_row(
+            tab_id, grp_sec, rows_sec,
+            "guide_v114_pdfa_shortcuts_title", "guide_v114_pdfa_shortcuts_desc",
+            "input-keyboard-symbolic",
         )
         page.add(grp_sec)
         self._tab_groups[tab_id].append((grp_sec, rows_sec))

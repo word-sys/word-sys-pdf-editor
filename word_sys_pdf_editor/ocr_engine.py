@@ -313,9 +313,10 @@ def download_language_model(
     target_file = dest_dir / filename
     temp_file = dest_dir / f"{filename}.tmp_{os.getpid()}"
 
+    from .constants import APP_VERSION
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "word-sys-pdf-editor/1.13.0 (X11; Linux)"},
+        headers={"User-Agent": f"word-sys-pdf-editor/{APP_VERSION} (X11; Linux)"},
     )
 
     try:
