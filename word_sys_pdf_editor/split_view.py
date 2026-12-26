@@ -231,11 +231,13 @@ class SecondaryPdfViewport(Gtk.Box):
             hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
         )
+        self.scroll_window.set_direction(Gtk.TextDirection.LTR)
         v_adj = self.scroll_window.get_vadjustment()
         if v_adj is not None:
             v_adj.connect("value-changed", self._on_vscroll_changed)
 
         self.drawing_area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self.drawing_area.set_direction(Gtk.TextDirection.LTR)
         self.drawing_area.set_content_width(1)
         self.drawing_area.set_content_height(1)
         self.drawing_area.set_draw_func(self._on_draw)

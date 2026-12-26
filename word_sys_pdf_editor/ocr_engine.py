@@ -27,6 +27,7 @@ SUPPORTED_LANGUAGES = {
     "chi_sim": {"name": "Chinese (Simplified)", "native": "简体中文", "size_mb": 2.4},
     "chi_tra": {"name": "Chinese (Traditional)", "native": "繁體中文", "size_mb": 2.3},
     "kor": {"name": "Korean", "native": "한국어", "size_mb": 1.7},
+    "ara": {"name": "Arabic", "native": "العربية", "size_mb": 1.4},
 }
 
 DEFAULT_TESSDATA_REPO_URL = (

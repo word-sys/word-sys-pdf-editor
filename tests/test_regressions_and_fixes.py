@@ -2711,10 +2711,10 @@ class TestPreferencesWindowGeneralAndWorkflow:
         prefs = PreferencesWindow(editor_window=mock_win, settings_manager=mgr)
         try:
             # Verify Page 1 controls
-            assert len(prefs._lang_codes) == 19
+            assert len(prefs._lang_codes) == 20
             assert set(prefs._lang_codes) == {
                 "en", "tr", "de", "fr", "es", "it", "ru", "ja", "zh", "zh_TW", "ko",
-                "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi",
+                "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi", "ar",
             }
 
             prefs.continuous_scroll_switch.set_active(False)

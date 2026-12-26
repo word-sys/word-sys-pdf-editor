@@ -28,6 +28,7 @@ _NAME_TO_CODE = {
     "STRINGS_VI": "vi",
     "STRINGS_HI": "hi",
     "STRINGS_ZH_TW": "zh_TW",
+    "STRINGS_AR": "ar",
 }
 
 _CANONICAL_CODES: Dict[str, str] = {

@@ -16,7 +16,7 @@ class TestI18n(unittest.TestCase):
         langs = dict(get_supported_languages())
         expected = [
             "en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "zh_TW", "ko",
-            "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi",
+            "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi", "ar",
         ]
         self.assertEqual(len(langs), len(expected))
         for code in expected:
@@ -59,7 +59,7 @@ class TestI18n(unittest.TestCase):
             "README.md", "README.tr.md", "README.fr.md", "README.de.md", "README.es.md",
             "README.it.md", "README.ru.md", "README.ja.md", "README.zh.md", "README.zh-TW.md",
             "README.ko.md", "README.pt-BR.md", "README.pl.md", "README.uk.md", "README.nl.md",
-            "README.cs.md", "README.id.md", "README.vi.md", "README.hi.md",
+            "README.cs.md", "README.id.md", "README.vi.md", "README.hi.md", "README.ar.md",
         ]
         for fname in readme_files:
             fpath = os.path.join(repo_root, fname)
@@ -914,6 +914,8 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertEqual(_normalize_lang_code("id_ID.UTF-8"), "id")
         self.assertEqual(_normalize_lang_code("vi_VN.UTF-8"), "vi")
         self.assertEqual(_normalize_lang_code("hi_IN.UTF-8"), "hi")
+        self.assertEqual(_normalize_lang_code("ar_SA.UTF-8"), "ar")
+        self.assertEqual(_normalize_lang_code("ar_EG"), "ar")
         self.assertEqual(_normalize_lang_code("en_US.UTF-8"), "en")
         self.assertIsNone(_normalize_lang_code("C"))
         self.assertIsNone(_normalize_lang_code("POSIX"))
@@ -950,6 +952,9 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
 
         with patch("gi.repository.GLib.get_language_names", return_value=["hi_IN.UTF-8", "hi"]):
             self.assertEqual(_detect_system_language(), "hi")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["ar_SA.UTF-8", "ar"]):
+            self.assertEqual(_detect_system_language(), "ar")
 
         with patch("gi.repository.GLib.get_language_names", return_value=["ko_KR.UTF-8", "ko"]):
             self.assertEqual(_detect_system_language(), "ko")
@@ -1032,7 +1037,7 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertIsNotNone(view.lang_menu_btn)
         self.assertIsNotNone(view._lang_dropdown)
         self.assertTrue(view.lang_menu_btn.has_css_class("pill"))
-        self.assertEqual(len(view._languages), 19)
+        self.assertEqual(len(view._languages), 20)
 
         # Update display
         view.update_language_display("tr")
@@ -1058,6 +1063,9 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
 
         view.update_language_display("hi")
         self.assertEqual(view.lang_btn_label.get_text(), "हिन्दी")
+
+        view.update_language_display("ar")
+        self.assertEqual(view.lang_btn_label.get_text(), "العربية")
 
         view.update_language_display("ko")
         self.assertEqual(view.lang_btn_label.get_text(), "한국어")

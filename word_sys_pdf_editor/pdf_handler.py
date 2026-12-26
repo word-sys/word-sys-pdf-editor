@@ -14,6 +14,7 @@ import stat
 import sys
 from pathlib import Path
 import math
+import functools
 import subprocess
 import shutil
 import tempfile
@@ -7816,12 +7817,212 @@ def _bake_rich_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool
     return True, None
 
 
+_RTL_CHAR_RE = re.compile(r"[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]")
+
+
+def contains_rtl_script(text: Optional[str]) -> bool:
+    """Return True if `text` contains any Arabic, Hebrew, Syriac, or other RTL script code point."""
+    if not text:
+        return False
+    return bool(_RTL_CHAR_RE.search(str(text)))
+
+
+@functools.lru_cache(maxsize=8)
+def _find_arabic_capable_font_file(is_bold: bool = False) -> Optional[str]:
+    """Locate a system TrueType/OpenType font file with Arabic shaping support."""
+    query = ":lang=ar:weight=bold" if is_bold else ":lang=ar:weight=regular"
+    try:
+        proc = subprocess.run(
+            ["fc-match", "-f", "%{file}", query],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        candidate = (proc.stdout or "").strip()
+        if candidate and os.path.isfile(candidate):
+            try:
+                f_obj = fitz.Font(fontfile=candidate)
+                if f_obj.has_glyph(ord("م")):
+                    return candidate
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    fallbacks = (
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf" if is_bold else "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf" if is_bold else "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if is_bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    )
+    for fp in fallbacks:
+        if os.path.isfile(fp):
+            try:
+                f_obj = fitz.Font(fontfile=fp)
+                if f_obj.has_glyph(ord("م")):
+                    return fp
+            except Exception:
+                continue
+    return None
+
+
+def _rgb_to_css_hex(color: Any) -> str:
+    try:
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        ri = max(0, min(255, int(round(r * 255.0))))
+        gi = max(0, min(255, int(round(g * 255.0))))
+        bi = max(0, min(255, int(round(b * 255.0))))
+        return f"#{ri:02x}{gi:02x}{bi:02x}"
+    except Exception:
+        return "#000000"
+
+
+def _bake_rtl_editable_text_to_page(doc, page, obj: EditableText) -> Tuple[bool, Optional[str]]:
+    """Bake Arabic/RTL/bidi EditableText using PyMuPDF's HarfBuzz/FriBidi-backed insert_htmlbox."""
+    if not hasattr(page, "insert_htmlbox"):
+        return False, "insert_htmlbox unavailable"
+
+    import html as _html_mod
+
+    base_fs = max(4.0, float(getattr(obj, "font_size", 11.0) or 11.0))
+    is_bold = bool(getattr(obj, "is_bold", False))
+    is_italic = bool(getattr(obj, "is_italic", False))
+    is_under = bool(getattr(obj, "is_underline", False))
+    is_strike = bool(getattr(obj, "is_strikethrough", False))
+    line_spacing = max(0.8, min(4.0, float(getattr(obj, "line_spacing", 1.2) or 1.2)))
+    align = (getattr(obj, "alignment", "left") or "left").lower()
+    if align not in ("left", "center", "right", "justify"):
+        align = "right"
+    elif align == "left" and contains_rtl_script(obj.text or ""):
+        # Default left-aligned pure RTL blocks naturally start on the right unless user centered/justified
+        first_strong = ""
+        for ch in (obj.text or ""):
+            if _RTL_CHAR_RE.match(ch):
+                first_strong = "rtl"
+                break
+            if ch.isalpha():
+                first_strong = "ltr"
+                break
+        if first_strong == "rtl":
+            align = "right"
+
+    font_file = _find_arabic_capable_font_file(is_bold=is_bold)
+    archive = None
+    font_face_css = ""
+    family_css = "sans-serif"
+    if font_file:
+        try:
+            archive = fitz.Archive(os.path.dirname(font_file))
+            fname = os.path.basename(font_file)
+            font_face_css = (
+                f'@font-face {{ font-family: "WSRTLFont"; src: url({fname}); }}'
+            )
+            family_css = '"WSRTLFont", sans-serif'
+        except Exception:
+            archive = None
+
+    has_rich = hasattr(obj, "has_rich_runs") and obj.has_rich_runs()
+    if has_rich:
+        parts: List[str] = []
+        for run in obj.get_effective_runs():
+            r_text = _html_mod.escape(run.text or "").replace("\n", "<br>")
+            if not r_text:
+                continue
+            r_fs = float(run.font_size if run.font_size is not None else base_fs)
+            r_col = _rgb_to_css_hex(run.color if run.color is not None else obj.color)
+            styles = [f"font-size:{r_fs:.2f}pt", f"color:{r_col}"]
+            if run.bold:
+                styles.append("font-weight:bold")
+            if run.italic:
+                styles.append("font-style:italic")
+            decos = []
+            if run.underline:
+                decos.append("underline")
+            if run.strikethrough:
+                decos.append("line-through")
+            if decos:
+                styles.append(f"text-decoration:{' '.join(decos)}")
+            if run.superscript:
+                styles.append("vertical-align:super")
+            elif run.subscript:
+                styles.append("vertical-align:sub")
+            parts.append(f'<span style="{";".join(styles)}">{r_text}</span>')
+        inner_html = "".join(parts)
+    else:
+        inner_html = _html_mod.escape(obj.text or "").replace("\n", "<br>")
+
+    base_color = _rgb_to_css_hex(obj.color)
+    base_decos = []
+    if is_under:
+        base_decos.append("underline")
+    if is_strike:
+        base_decos.append("line-through")
+    deco_css = f"text-decoration:{' '.join(base_decos)};" if base_decos else ""
+    weight_css = "font-weight:bold;" if is_bold else ""
+    style_css = "font-style:italic;" if is_italic else ""
+
+    css = (
+        f"{font_face_css} "
+        f"body, div {{ margin:0; padding:0; font-family:{family_css}; "
+        f"font-size:{base_fs:.2f}pt; line-height:{line_spacing:.2f}; "
+        f"color:{base_color}; text-align:{align}; {weight_css} {style_css} {deco_css} }}"
+    )
+    html_markup = f'<div dir="auto">{inner_html}</div>'
+
+    if obj.bbox and len(obj.bbox) == 4:
+        x0, y0, x1, y1 = float(obj.bbox[0]), float(obj.bbox[1]), float(obj.bbox[2]), float(obj.bbox[3])
+    else:
+        x0 = float(getattr(obj, "x", 50.0))
+        y0 = float(getattr(obj, "y", 50.0))
+        x1 = x0 + max(180.0, base_fs * 12.0)
+        y1 = y0 + max(base_fs * 1.8, 24.0)
+
+    line_count = max(1, (obj.text or "").count("\n") + 1)
+    min_w = max(40.0, x1 - x0)
+    min_h = max(y1 - y0, base_fs * line_spacing * line_count * 1.35 + 4.0)
+    rect = fitz.Rect(x0, y0, x0 + min_w, y0 + min_h)
+
+    rot = int(round(getattr(obj, "rotation", 0.0) or 0.0)) % 360
+    rot_arg = rot if rot in (0, 90, 180, 270) else 0
+
+    try:
+        spare_h, scale = page.insert_htmlbox(
+            rect,
+            html_markup,
+            css=css,
+            archive=archive,
+            rotate=rot_arg,
+            overlay=True,
+        )
+        if spare_h is not None and spare_h < 0:
+            # Retry with extra vertical slack so Arabic diacritics/descenders never clip
+            tall_rect = fitz.Rect(rect.x0, rect.y0, rect.x1, rect.y0 + min_h * 1.8 + 16.0)
+            page.insert_htmlbox(
+                tall_rect,
+                html_markup,
+                css=css,
+                archive=archive,
+                rotate=rot_arg,
+                overlay=True,
+            )
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+
+
 def _apply_single_object_to_page(doc, page, obj):
     """Render a single object (text, image, shape, stroke) onto a PDF page with transforms."""
     rot = getattr(obj, "rotation", 0.0) % 360.0
 
     if isinstance(obj, EditableText):
         if obj.text:
+            if contains_rtl_script(obj.text) and hasattr(page, "insert_htmlbox"):
+                rtl_ok, _rtl_err = _bake_rtl_editable_text_to_page(doc, page, obj)
+                if rtl_ok:
+                    return True, None
             has_rich = hasattr(obj, "has_rich_runs") and obj.has_rich_runs()
             cspace_box = float(getattr(obj, "char_spacing", 0.0) or 0.0)
             hscale_box = float(getattr(obj, "horizontal_scale", 100.0) or 100.0)

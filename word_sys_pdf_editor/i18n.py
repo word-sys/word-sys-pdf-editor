@@ -28,7 +28,10 @@ SUPPORTED_LANGUAGES = [
     ("id", "Bahasa Indonesia"),
     ("vi", "Tiếng Việt"),
     ("hi", "हिन्दी"),
+    ("ar", "العربية"),
 ]
+
+RTL_LANGUAGE_CODES: frozenset[str] = frozenset({"ar", "fa", "he", "iw", "ur"})
 
 _UNLOADED = object()
 
@@ -199,6 +202,27 @@ def get_language() -> str:
 get_current_locale = get_language
 
 
+def is_rtl_language(lang: str | None = None) -> bool:
+    """Return True if `lang` (or the active UI language) uses right-to-left layout."""
+    code = _normalize_lang_code(lang if lang is not None else _active_lang) or str(lang or _active_lang).lower()
+    return code in RTL_LANGUAGE_CODES
+
+
+def apply_gtk_text_direction(lang: str | None = None) -> bool:
+    """Apply GTK4 default widget direction (RTL/LTR) matching `lang` and return whether RTL is active."""
+    rtl = is_rtl_language(lang)
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        Gtk.Widget.set_default_direction(Gtk.TextDirection.RTL if rtl else Gtk.TextDirection.LTR)
+    except Exception:
+        pass
+    return rtl
+
+
 def set_language(lang: str, restart: bool = True):
     global _active_lang
     if lang not in _STRINGS:
@@ -210,6 +234,8 @@ def set_language(lang: str, restart: bool = True):
     if restart:
         import sys
         os.execv(sys.executable, [sys.executable] + sys.argv)
+    else:
+        apply_gtk_text_direction(_active_lang)
 
 
 def _(key: str, *args) -> str:

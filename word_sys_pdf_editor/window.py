@@ -3205,6 +3205,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.pdf_scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True,
                                             hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                             vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        self.pdf_scroll.set_direction(Gtk.TextDirection.LTR)
         v_adj = self.pdf_scroll.get_vadjustment()
         if v_adj:
             v_adj.connect("value-changed", self._on_canvas_scrolled)
@@ -3213,6 +3214,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             h_adj.connect("value-changed", self._on_canvas_scrolled)
         self.pdf_view = VirtualDrawingArea(content_width=1, content_height=1,
                                            hexpand=True, vexpand=True)
+        self.pdf_view.set_direction(Gtk.TextDirection.LTR)
         self.pdf_view.get_viewport_rect_cb = self.get_visible_viewport_rect
         self.pdf_view.is_virtualization_required_cb = self._is_canvas_virtualization_required
         self.pdf_view.set_draw_func(self.draw_pdf_page)
@@ -3239,9 +3241,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self._style_mgr_handler_ids = ()
 
         self.pdf_overlay = Gtk.Overlay()
+        self.pdf_overlay.set_direction(Gtk.TextDirection.LTR)
         self.pdf_overlay.set_child(self.pdf_view)
 
         self.pdf_viewport = Gtk.Viewport()
+        self.pdf_viewport.set_direction(Gtk.TextDirection.LTR)
         self.pdf_viewport.set_scroll_to_focus(False)
         self.pdf_viewport.set_child(self.pdf_overlay)
         self.pdf_scroll.set_child(self.pdf_viewport)
@@ -3787,7 +3791,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.text_format_box.append(self.strikethrough_button)
 
         align_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        align_box.set_direction(Gtk.TextDirection.LTR)
         align_box.add_css_class("linked")
+        self.align_box = align_box
 
         self.align_left_button = Gtk.ToggleButton(icon_name="format-justify-left-symbolic")
         self.align_left_button.set_tooltip_text(_("align_left_tip"))
@@ -15293,6 +15299,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._inline_editor_base_h = ed_h
 
         frame = Gtk.Frame()
+        frame.set_direction(Gtk.TextDirection.LTR)
         frame.add_css_class("inline-editor-frame")
         frame.set_halign(Gtk.Align.START)
         frame.set_valign(Gtk.Align.START)
@@ -15301,6 +15308,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         frame.set_size_request(ed_w, ed_h)
 
         tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        if pdf_handler.contains_rtl_script(text_obj.text or ""):
+            tv.set_direction(Gtk.TextDirection.RTL)
+        else:
+            tv.set_direction(Gtk.TextDirection.LTR)
         tv.set_left_margin(list_indent_px)
         tv.set_right_margin(0)
         tv.set_top_margin(2)
@@ -26388,6 +26399,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 popover_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
                 align_popover_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                align_popover_box.set_direction(Gtk.TextDirection.LTR)
                 align_popover_box.add_css_class("linked")
                 btn_al_l = Gtk.Button(icon_name="format-justify-left-symbolic")
                 btn_al_l.set_tooltip_text(_("align_left_tip"))

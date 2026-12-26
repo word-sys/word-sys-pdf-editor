@@ -390,6 +390,9 @@ def main():
     _suppress_glib_noise()
     Adw.init()
 
+    from .i18n import apply_gtk_text_direction
+    apply_gtk_text_direction(lang)
+
     from . import utils
     utils.register_bundled_icon_theme_path()
 

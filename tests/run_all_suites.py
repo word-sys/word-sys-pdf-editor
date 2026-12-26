@@ -80,6 +80,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_images_and_patches.py",
         "test_in_place_image_editing.py",
         "test_i18n_and_locales.py",
+        "test_rtl_and_arabic.py",
         "test_page_crop_tool.py",
         "test_rich_text_boxes.py",
     ],

@@ -459,6 +459,7 @@ class TestOcrOptimizationAndLazyLocales(unittest.TestCase):
         self.assertIn("sig_hw_unlock", locales.STRINGS_PT_BR)
         self.assertIn("sig_hw_unlock", locales.STRINGS_PL)
         self.assertIn("sig_hw_unlock", locales.STRINGS_UK)
+        self.assertIn("sig_hw_unlock", locales.STRINGS_AR)
         self.assertIn("properties_loading", i18n._STRINGS["de"])
         self.assertIn("compare_working", i18n._STRINGS["es"])
         self.assertIn("ocr_scanning_pages", i18n._STRINGS["ru"])

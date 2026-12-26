@@ -150,6 +150,7 @@ class PresentationView(Gtk.Overlay):
 
     def _build_ui(self) -> None:
         self.canvas = Gtk.DrawingArea()
+        self.canvas.set_direction(Gtk.TextDirection.LTR)
         self.canvas.set_hexpand(True)
         self.canvas.set_vexpand(True)
         self.canvas.set_focusable(True)

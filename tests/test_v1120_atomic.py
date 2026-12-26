@@ -232,7 +232,7 @@ class TestLanguageSupport(unittest.TestCase):
             codes,
             [
                 "en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "zh_TW", "ko",
-                "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi",
+                "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi", "ar",
             ],
         )
 
