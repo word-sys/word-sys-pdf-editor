@@ -65,6 +65,17 @@ from .split_view import SecondaryPdfViewport, normalize_split_orientation
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 from .settings_manager import DEFAULT_TOOL_COLORS, hex_to_rgb_tuple
+from .shortcuts_manager import (
+    SHORTCUT_DEFINITIONS,
+    DEFAULT_SHORTCUT_BINDINGS,
+    ShortcutSpec,
+    format_accelerator_label,
+    get_effective_action_accels,
+    is_legacy_tool_alias_available,
+    match_shortcut_event,
+    resolve_effective_bindings,
+    validate_custom_shortcuts,
+)
 from .recovery_manager import RecoveryManager, RecoverySnapshot, SessionTabState
 
 
@@ -1213,6 +1224,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._recovery_debounce_timer_id = None
         self._recovery_dialog = None
         self._recovery_write_in_progress = False
+        self._custom_shortcut_overrides: Dict[str, str] = {}
+        self._active_shortcut_bindings: Dict[str, str] = dict(DEFAULT_SHORTCUT_BINDINGS)
+        self._subscribed_shortcuts_mgr = None
+        self._unsub_custom_shortcuts = None
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -1220,6 +1235,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._register_floating_palettes()
         self._setup_controllers()
         self._connect_actions()
+        self.apply_custom_shortcuts()
         self._apply_css()
         self._update_ui_state()
         self.connect("destroy", self._on_window_destroyed)
@@ -1283,6 +1299,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_unsub_toolbar_order",
             "_unsub_toolbar_vis",
             "_unsub_palette_dock_mgr",
+            "_unsub_custom_shortcuts",
         ):
             unsub = getattr(self, unsub_attr, None)
             if callable(unsub):
@@ -5904,40 +5921,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         action_find.connect('activate', lambda a, p: self.toggle_search_bar())
         self.add_action(action_find)
 
-        app = self.get_application()
-        if app:
-            app.set_accels_for_action("win.find", ["<Control>f"])
-            app.set_accels_for_action("win.new", ["<Control>n"])
-            app.set_accels_for_action("win.open", ["<Control>o"])
-            app.set_accels_for_action("win.close_tab", ["<Control>w"])
-            app.set_accels_for_action("win.next_tab", ["<Control>Page_Down", "<Control>Tab"])
-            app.set_accels_for_action("win.prev_tab", ["<Control>Page_Up", "<Control><Shift>Tab", "<Control><Shift>ISO_Left_Tab"])
-            app.set_accels_for_action("win.save", ["<Control>s"])
-            app.set_accels_for_action("win.save_as", ["<Control><Shift>s"])
-            app.set_accels_for_action("win.merge_documents", ["<Control><Shift>m"])
-            app.set_accels_for_action("win.undo", ["<Control>z"])
-            app.set_accels_for_action("win.redo", ["<Control>y", "<Control><Shift>z"])
-            app.set_accels_for_action("win.print", ["<Control>p"])
-            app.set_accels_for_action("win.preferences", ["<Control>comma"])
-            app.set_accels_for_action("win.quick_guide", ["F1"])
-            app.set_accels_for_action("win.toggle_annotations", ["F7"])
-            app.set_accels_for_action("win.toggle_split_view", ["F8"])
-            app.set_accels_for_action("win.presentation_mode", ["F5"])
-            app.set_accels_for_action("win.toggle_left_sidebar", ["F9", "<Control>backslash"])
-            app.set_accels_for_action("win.toggle_continuous_scroll", ["<Control><Shift>c"])
-            app.set_accels_for_action("win.toggle_ocr_overlay", ["<Control><Shift>u"])
-            app.set_accels_for_action("win.toggle_night_reading", ["<Control><Alt>i"])
-            app.set_accels_for_action("win.document_properties", ["<Control>i"])
-            app.set_accels_for_action("win.command_palette", ["<Control>k", "<Control><Shift>p"])
-            app.set_accels_for_action("win.go_to_page", ["<Control>g"])
-            app.set_accels_for_action("win.nav_back", ["<Alt>Left"])
-            app.set_accels_for_action("win.nav_forward", ["<Alt>Right"])
-            app.set_accels_for_action("win.rotate_page_cw", ["<Control><Shift>r"])
-            app.set_accels_for_action("win.rotate_page_ccw", ["<Control><Shift>l"])
-            app.set_accels_for_action("win.bring_to_front", ["<Control><Shift>bracketright"])
-            app.set_accels_for_action("win.send_to_back", ["<Control><Shift>bracketleft"])
-            app.set_accels_for_action("win.bring_forward", ["<Control>bracketright"])
-            app.set_accels_for_action("win.send_backward", ["<Control>bracketleft"])
+        self.apply_custom_shortcuts()
 
         action_rotate_cw = Gio.SimpleAction.new('rotate_page_cw', None)
         action_rotate_cw.connect('activate', lambda a, p: self.rotate_current_page(90))
@@ -21367,11 +21351,132 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Explicitly commit pending inline text edits and dismiss the editor."""
         self._apply_and_hide_editor(force_apply=True)
 
+    def apply_custom_shortcuts(self, settings_manager=None) -> None:
+        """Apply persisted custom keyboard shortcuts to Gio actions, event dispatch, and toolbar tooltips."""
+        from .settings_manager import get_settings_manager
+
+        mgr = settings_manager or getattr(self, "_settings_manager", None) or get_settings_manager()
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+
+        if getattr(self, "_subscribed_shortcuts_mgr", None) is not mgr:
+            old_unsub = getattr(self, "_unsub_custom_shortcuts", None)
+            if callable(old_unsub):
+                try:
+                    old_unsub()
+                except Exception:
+                    pass
+            self._subscribed_shortcuts_mgr = mgr
+            self._unsub_custom_shortcuts = mgr.subscribe(
+                lambda _k, _v: self.apply_custom_shortcuts(),
+                key="custom_shortcuts",
+            )
+
+        overrides = validate_custom_shortcuts(mgr.get("custom_shortcuts", {}))
+        self._custom_shortcut_overrides = overrides
+        self._active_shortcut_bindings = resolve_effective_bindings(overrides)
+
+        app = self.get_application()
+        if app:
+            for spec in SHORTCUT_DEFINITIONS:
+                if spec.kind == "action":
+                    app.set_accels_for_action(
+                        spec.target,
+                        get_effective_action_accels(spec, overrides),
+                    )
+
+        self._update_tool_button_tooltips()
+
+    def _update_tool_button_tooltips(self) -> None:
+        """Refresh toolbar button tooltips to display each tool's active keyboard shortcut."""
+        btn_map = getattr(self, "tool_buttons_by_id", None) or {}
+        bindings = getattr(self, "_active_shortcut_bindings", None) or DEFAULT_SHORTCUT_BINDINGS
+        for tool_id, btn in btn_map.items():
+            if btn is None:
+                continue
+            base_tip = getattr(btn, "_base_tooltip", "") or ""
+            clean_base = re.sub(r"\s*\([^()]*\)\s*$", "", base_tip).strip()
+            accel = bindings.get(f"tool.{tool_id}", "")
+            sc_label = format_accelerator_label(accel, compact=True) if accel else ""
+            if sc_label:
+                btn.set_tooltip_text(f"{clean_base} ({sc_label})")
+            else:
+                btn.set_tooltip_text(clean_base)
+
+    def _dispatch_action_shortcut(self, spec: ShortcutSpec) -> bool:
+        """Dispatch a matched action ShortcutSpec directly on the window/application."""
+        target = spec.target
+        if target == "win.presentation_mode":
+            if self.doc is not None and not getattr(self.doc, 'is_closed', False) and len(self.doc) > 0:
+                self.start_presentation_mode()
+                return True
+            return False
+        if target == "win.find":
+            self.toggle_search_bar()
+            return True
+        if target == "win.toggle_annotations":
+            self.toggle_annotations_sidebar()
+            return True
+        if target == "win.toggle_left_sidebar":
+            if self.doc is not None:
+                self.toggle_left_sidebar()
+            return True
+        if target == "win.preferences":
+            self.on_preferences_activated()
+            return True
+        if target == "win.new":
+            self.on_new_clicked(None)
+            return True
+        if target == "win.open":
+            self.on_open_clicked(None)
+            return True
+        if target == "win.close_tab":
+            self.on_close_tab()
+            return True
+        if target == "win.next_tab":
+            self.on_next_tab()
+            return True
+        if target == "win.prev_tab":
+            self.on_prev_tab()
+            return True
+        if target == "win.save":
+            self.on_save_clicked(None)
+            return True
+        if target == "win.undo":
+            self.on_undo_clicked(None)
+            return True
+        if target == "win.redo":
+            self.on_redo_clicked(None)
+            return True
+        if target == "win.bring_to_front":
+            return bool(self.reorder_selected_object("front"))
+        if target == "win.bring_forward":
+            return bool(self.reorder_selected_object("forward"))
+        if target == "win.send_backward":
+            return bool(self.reorder_selected_object("backward"))
+        if target == "win.send_to_back":
+            return bool(self.reorder_selected_object("back"))
+        if target == "app.quit":
+            app = self.get_application()
+            if app:
+                app.activate_action("quit", None)
+                return True
+            return False
+        if target.startswith("win."):
+            action_name = target[4:]
+            act = self.lookup_action(action_name) if hasattr(self, "lookup_action") else None
+            if act is not None and not act.get_enabled():
+                return False
+            self.activate_action(action_name, None)
+            return True
+        return False
+
     def on_key_pressed(self, controller, keyval, keycode, state):
         """Handle global keyboard shortcuts (undo/redo, delete, zoom, navigation, escape)."""
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
         shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(state & Gdk.ModifierType.ALT_MASK)
+        super_mod = bool(state & Gdk.ModifierType.SUPER_MASK)
 
         if hasattr(self, 'is_presentation_mode_active') and self.is_presentation_mode_active():
             pres = getattr(self, 'presentation_view', None)
@@ -21379,14 +21484,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return bool(pres.handle_key_pressed(keyval, state))
             return True
 
-        if keyval == Gdk.KEY_F5:
-            if self.doc is not None and not getattr(self.doc, 'is_closed', False) and len(self.doc) > 0:
-                self.start_presentation_mode()
-                return True
-
-        if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
-            self.toggle_search_bar()
-            return True
+        bindings = getattr(self, "_active_shortcut_bindings", None) or DEFAULT_SHORTCUT_BINDINGS
+        overrides = getattr(self, "_custom_shortcut_overrides", None)
 
         if keyval == Gdk.KEY_F3:
             if shift:
@@ -21400,18 +21499,67 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.close_search_bar()
                 return True
 
-        if keyval == Gdk.KEY_F7:
-            self.toggle_annotations_sidebar()
-            return True
+        focus_w_early = self.get_focus()
+        early_link_pop = getattr(self, '_link_popover', None)
+        early_more_pop = getattr(self, 'more_format_popover', None)
+        early_link_vis = False
+        if early_link_pop is not None:
+            try:
+                early_link_vis = (early_link_pop.get_visible() is True)
+            except Exception:
+                pass
+        early_more_vis = False
+        if early_more_pop is not None:
+            try:
+                early_more_vis = (early_more_pop.get_visible() is True)
+            except Exception:
+                pass
+        early_input_focused = (
+            (getattr(self, 'inline_editor_widget', None) is not None)
+            or early_link_vis
+            or early_more_vis
+            or (getattr(self, '_active_editing_form_field', None) is not None)
+            or isinstance(focus_w_early, (Gtk.Editable, Gtk.TextView, Gtk.DropDown))
+        )
+        is_func_key = (Gdk.KEY_F1 <= keyval <= Gdk.KEY_F24)
+        has_global_mod = ctrl or alt or super_mod or is_func_key
 
-        if keyval == Gdk.KEY_F9 or (ctrl and keyval == Gdk.KEY_backslash):
-            if self.doc is not None:
-                self.toggle_left_sidebar()
-            return True
-
-        if ctrl and keyval == Gdk.KEY_comma:
-            self.on_preferences_activated()
-            return True
+        matched_action = match_shortcut_event(
+            bindings,
+            keyval,
+            state,
+            allowed_kinds=("action",),
+            overrides=overrides,
+        )
+        if matched_action is not None:
+            t_act = matched_action.target
+            if getattr(self, 'is_saving', False) is True and t_act in ("win.undo", "win.redo"):
+                return True
+            if has_global_mod or not early_input_focused:
+                is_org = bool(hasattr(self, 'is_page_organizer_active') and self.is_page_organizer_active())
+                is_view = bool(getattr(self, 'view_mode', False))
+                edit_only_actions = (
+                    "win.save",
+                    "win.save_as",
+                    "win.rotate_page_cw",
+                    "win.rotate_page_ccw",
+                    "win.bring_to_front",
+                    "win.bring_forward",
+                    "win.send_backward",
+                    "win.send_to_back",
+                )
+                allow_dispatch = True
+                if t_act in ("win.bring_to_front", "win.bring_forward", "win.send_backward", "win.send_to_back"):
+                    allow_dispatch = (not early_input_focused and not is_view and not is_org)
+                elif is_view:
+                    allow_dispatch = t_act not in edit_only_actions and t_act not in ("win.undo", "win.redo")
+                elif is_org:
+                    allow_dispatch = t_act not in edit_only_actions
+                    if t_act in ("win.undo", "win.redo") and early_input_focused:
+                        allow_dispatch = False
+                if allow_dispatch:
+                    if self._dispatch_action_shortcut(matched_action):
+                        return True
 
         if hasattr(self, 'is_page_organizer_active') and self.is_page_organizer_active():
             if keyval == Gdk.KEY_Escape:
@@ -21442,30 +21590,6 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         if sel:
                             self.organizer_move_pages_step(sel, 1)
                     return True
-                if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
-                    if shift:
-                        self.on_redo_clicked(None)
-                    else:
-                        self.on_undo_clicked(None)
-                    return True
-                if ctrl and keyval in (Gdk.KEY_y, Gdk.KEY_Y):
-                    self.on_redo_clicked(None)
-                    return True
-            if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
-                self.on_new_clicked(None)
-                return True
-            if ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
-                self.on_open_clicked(None)
-                return True
-            if ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
-                self.on_close_tab()
-                return True
-            if ctrl and keyval in (Gdk.KEY_Page_Down, Gdk.KEY_Tab):
-                self.on_next_tab()
-                return True
-            if ctrl and keyval in (Gdk.KEY_Page_Up, Gdk.KEY_ISO_Left_Tab):
-                self.on_prev_tab()
-                return True
             return False
 
         if self.view_mode:
@@ -21498,27 +21622,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     clipboard = self.get_clipboard()
                     clipboard.set(copy_text)
                 return True
-            if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
-                self.on_new_clicked(None)
-                return True
-            if ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
-                self.on_open_clicked(None)
-                return True
-            if ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
-                self.on_close_tab()
-                return True
-            if ctrl and keyval in (Gdk.KEY_Page_Down, Gdk.KEY_Tab):
-                self.on_next_tab()
-                return True
-            if ctrl and keyval in (Gdk.KEY_Page_Up, Gdk.KEY_ISO_Left_Tab):
-                self.on_prev_tab()
-                return True
             return False
 
-        if (getattr(self, 'is_saving', False) is True) and (
-            (ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z, Gdk.KEY_y, Gdk.KEY_Y))
-            or keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace)
-        ):
+        if (getattr(self, 'is_saving', False) is True) and keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace):
             return True
 
         link_pop = getattr(self, '_link_popover', None)
@@ -21592,36 +21698,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                  self.on_tool_selected(None, "select")
                  return True
 
-        if keyval == Gdk.KEY_F1:
-            self.activate_action("quick_guide", None)
-            return True
-
         if getattr(self, '_image_crop_active', False) is True and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             self.apply_image_crop()
             return True
 
-        if ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
-            self.on_new_clicked(None)
-            return True
-        elif ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
-            self.on_open_clicked(None)
-            return True
-        elif ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
-            self.on_close_tab()
-            return True
-        elif ctrl and keyval in (Gdk.KEY_Page_Down, Gdk.KEY_Tab):
-            self.on_next_tab()
-            return True
-        elif ctrl and keyval in (Gdk.KEY_Page_Up, Gdk.KEY_ISO_Left_Tab):
-            self.on_prev_tab()
-            return True
-        elif ctrl and keyval in (Gdk.KEY_s, Gdk.KEY_S):
-            self.on_save_clicked(None)
-            return True
-        elif ctrl and keyval == Gdk.KEY_comma:
-            self.on_preferences_activated()
-            return True
-        elif ctrl and keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+        if ctrl and keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
             self.on_zoom_in(focal_point=getattr(self, '_last_pointer_pos', None))
             return True
         elif ctrl and keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
@@ -21670,8 +21751,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 clipboard.read_text_async(None, _on_paste_finished)
                 return True
             elif keyval in (Gdk.KEY_bracketright, Gdk.KEY_braceright):
+                spec_key = "action.bring_to_front" if shift else "action.bring_forward"
+                if not bindings.get(spec_key, ""):
+                    return False
                 return self.reorder_selected_object("front" if shift else "forward")
             elif keyval in (Gdk.KEY_bracketleft, Gdk.KEY_braceleft):
+                spec_key = "action.send_to_back" if shift else "action.send_backward"
+                if not bindings.get(spec_key, ""):
+                    return False
                 return self.reorder_selected_object("back" if shift else "backward")
 
         if getattr(self, 'selected_text', None) and not is_input_focused and not getattr(self, 'view_mode', False):
@@ -21838,46 +21925,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self._update_ui_state()
                 return True
 
-        # Single-key tool selection shortcuts (when not editing text)
-        if not ctrl and not (state & Gdk.ModifierType.ALT_MASK) and not is_input_focused:
-            tool_shortcuts = {
-                Gdk.KEY_v: "add_checkmark",
-                Gdk.KEY_V: "add_checkmark",
-                Gdk.KEY_x: "add_cross",
-                Gdk.KEY_X: "add_cross",
-                Gdk.KEY_p: "pen",
-                Gdk.KEY_P: "pen",
-                Gdk.KEY_h: "highlighter",
-                Gdk.KEY_H: "highlighter",
-                Gdk.KEY_s: "select",
-                Gdk.KEY_S: "select",
-                Gdk.KEY_t: "add_text",
-                Gdk.KEY_T: "add_text",
-                Gdk.KEY_i: "add_image",
-                Gdk.KEY_I: "add_image",
-                Gdk.KEY_m: "select",
-                Gdk.KEY_M: "select",
-                Gdk.KEY_c: "clone_patch",
-                Gdk.KEY_C: "clone_patch",
-                Gdk.KEY_e: "add_ellipse",
-                Gdk.KEY_E: "add_ellipse",
-                Gdk.KEY_o: "add_ellipse",
-                Gdk.KEY_O: "add_ellipse",
-                Gdk.KEY_r: "add_rectangle",
-                Gdk.KEY_R: "add_rectangle",
-                Gdk.KEY_f: "form_builder",
-                Gdk.KEY_F: "form_builder",
-                Gdk.KEY_d: "measure_distance",
-                Gdk.KEY_D: "measure_distance",
-                Gdk.KEY_a: "measure_area",
-                Gdk.KEY_A: "measure_area",
-                Gdk.KEY_k: "add_stamp",
-                Gdk.KEY_K: "add_stamp",
-                Gdk.KEY_g: "place_signature",
-                Gdk.KEY_G: "place_signature",
-            }
-            if keyval in tool_shortcuts:
-                self.on_tool_selected(None, tool_shortcuts[keyval])
+        # Dynamic tool selection shortcuts (when not editing text)
+        if not is_input_focused:
+            matched_tool = match_shortcut_event(
+                bindings,
+                keyval,
+                state,
+                allowed_kinds=("tool",),
+                overrides=overrides,
+            )
+            if matched_tool is not None:
+                self.on_tool_selected(None, matched_tool.target)
+                return True
+            legacy_tool = is_legacy_tool_alias_available(
+                bindings,
+                keyval,
+                state,
+                overrides=overrides,
+            )
+            if legacy_tool is not None:
+                self.on_tool_selected(None, legacy_tool)
                 return True
 
         return False

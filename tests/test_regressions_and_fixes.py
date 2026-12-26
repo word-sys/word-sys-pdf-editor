@@ -5183,7 +5183,9 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                         assert prefs.toolbar_preset_group.get_header_suffix() is prefs.toolbar_reset_button
                         assert prefs.toolbar_preset_row.get_activatable_widget() is prefs.toolbar_preset_dropdown
 
-                        # Top header Adw.ViewSwitcher fits inside default 680px window so tabs stay at top in all locales
+                        # Top header Adw.ViewSwitcher fits inside default 800px window so all 5 tabs stay at top in all locales
+                        def_w, _def_h = prefs.get_default_size()
+                        assert def_w >= 780, f"{lang_code}: PreferencesWindow default width too narrow ({def_w}px)"
                         header_vs = None
                         vst = None
                         walk = [prefs]
@@ -5211,9 +5213,9 @@ class TestPreferencesWindowLayoutAndLocaleSizing:
                         _vs_min_w, vs_nat_w, _vs_mb, _vs_nb = header_vs.measure(
                             Gtk.Orientation.HORIZONTAL, -1
                         )
-                        assert vs_nat_w <= 440, (
-                            f"{lang_code}: top header Adw.ViewSwitcher too wide ({vs_nat_w}px > 440px); "
-                            f"tabs would collapse to bottom bar at 680px default width"
+                        assert vs_nat_w <= 560, (
+                            f"{lang_code}: top header Adw.ViewSwitcher too wide ({vs_nat_w}px > 560px); "
+                            f"tabs would collapse to bottom bar at {def_w}px default width"
                         )
 
                         # All dropdowns have separate compact button factory and full-label popup list_factory

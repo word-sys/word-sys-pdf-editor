@@ -70,6 +70,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_presentation_mode.py",
         "test_layers_ocg.py",
         "test_bundled_icon_theme_fallbacks.py",
+        "test_keyboard_shortcuts.py",
     ],
     "editing": [
         "test_text_editing_suite.py",

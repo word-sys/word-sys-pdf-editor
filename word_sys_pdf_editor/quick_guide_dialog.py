@@ -567,10 +567,14 @@ class QuickGuideDialog(Adw.Window):
             "guide_sec_signatures_title", "guide_sec_signatures_desc",
             "security-high-symbolic", "G",
         )
+        from .shortcuts_manager import get_shortcut_label_for_id
+        _parent_win = self.get_transient_for()
+        _sm = getattr(_parent_win, "_settings_manager", None) if _parent_win is not None else None
+        _redact_sc = get_shortcut_label_for_id("tool.redact", settings_manager=_sm) or _("prefs_shortcuts_unbound")
         self._add_feature_row(
             tab_id, grp_sec, rows_sec,
             "guide_sec_redaction_title", "guide_sec_redaction_desc",
-            "edit-clear-all-symbolic", "Shift + R",
+            "edit-clear-all-symbolic", _redact_sc,
         )
         self._add_feature_row(
             tab_id, grp_sec, rows_sec,
@@ -585,6 +589,17 @@ class QuickGuideDialog(Adw.Window):
 
     def _build_shortcuts_page(self):
         """Page 4: Keyboard Shortcuts Cheatsheet."""
+        from .shortcuts_manager import get_shortcut_labels_for_id
+
+        parent_win = self.get_transient_for()
+        sm = getattr(parent_win, "_settings_manager", None) if parent_win is not None else None
+
+        def _sc_keys(shortcut_id: str) -> tuple[str, ...]:
+            labels = get_shortcut_labels_for_id(shortcut_id, settings_manager=sm, compact=False)
+            if not labels:
+                return (_("prefs_shortcuts_unbound"),)
+            return tuple(labels)
+
         page = Adw.PreferencesPage()
         tab_id = "shortcuts"
 
@@ -592,28 +607,37 @@ class QuickGuideDialog(Adw.Window):
         grp_doc = Adw.PreferencesGroup()
         grp_doc.set_title(_esc(_("guide_grp_shortcuts_doc")))
         rows_doc: list[dict] = []
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_new"), "Ctrl + N")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_open"), "Ctrl + O")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_save"), "Ctrl + S")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_save_as"), "Ctrl + Shift + S")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_print"), "Ctrl + P")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_find"), "Ctrl + F")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_new"), *_sc_keys("action.new"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_open"), *_sc_keys("action.open"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_save"), *_sc_keys("action.save"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_save_as"), *_sc_keys("action.save_as"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_print"), *_sc_keys("action.print"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_find"), *_sc_keys("action.find"))
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_replace"), "Ctrl + H")
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_ocr"), "Ctrl + Shift + O")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_merge"), "Ctrl + Shift + M")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_close_tab"), "Ctrl + W")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_next_tab"), "Ctrl + Tab", "Ctrl + PgDn")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_prev_tab"), "Ctrl + Shift + Tab", "Ctrl + PgUp")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_preferences"), "Ctrl + ,")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_command_palette"), "Ctrl + K", "Ctrl + Shift + P")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_doc_properties"), "Ctrl + I")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_toggle_left_sidebar"), "F9", "Ctrl + \\")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_split_view"), "F8")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_night_reading"), "Ctrl + Alt + I")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_nav_history"), "Alt + Left", "Alt + Right")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_merge"), *_sc_keys("action.merge_documents"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_close_tab"), *_sc_keys("action.close_tab"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_next_tab"), *_sc_keys("action.next_tab"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_prev_tab"), *_sc_keys("action.prev_tab"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_preferences"), *_sc_keys("action.preferences"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_command_palette"), *_sc_keys("action.command_palette"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_doc_properties"), *_sc_keys("action.document_properties"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_toggle_left_sidebar"), *_sc_keys("action.toggle_left_sidebar"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("menu_toggle_annotations"), *_sc_keys("action.toggle_annotations"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_split_view"), *_sc_keys("action.toggle_split_view"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("menu_presentation_mode"), *_sc_keys("action.presentation_mode"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_night_reading"), *_sc_keys("action.toggle_night_reading"))
+        self._add_shortcut_row(
+            tab_id,
+            grp_doc,
+            rows_doc,
+            _("guide_sc_nav_history"),
+            *_sc_keys("action.nav_back"),
+            *_sc_keys("action.nav_forward"),
+        )
         self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_synctex_backward"), "Ctrl + Click")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quick_guide"), "F1")
-        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quit"), "Ctrl + Q")
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quick_guide"), *_sc_keys("action.quick_guide"))
+        self._add_shortcut_row(tab_id, grp_doc, rows_doc, _("guide_sc_quit"), *_sc_keys("action.quit"))
         page.add(grp_doc)
         self._tab_groups[tab_id].append((grp_doc, rows_doc))
 
@@ -621,14 +645,14 @@ class QuickGuideDialog(Adw.Window):
         grp_edit = Adw.PreferencesGroup()
         grp_edit.set_title(_esc(_("guide_grp_shortcuts_edit")))
         rows_edit: list[dict] = []
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_undo"), "Ctrl + Z")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_redo"), "Ctrl + Y", "Ctrl + Shift + Z")
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_undo"), *_sc_keys("action.undo"))
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_redo"), *_sc_keys("action.redo"))
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_copy_paste_dup"), "Ctrl + C", "Ctrl + V", "Ctrl + D")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_page_copy_paste_dup"), "Ctrl + Shift + C", "Ctrl + Shift + V", "Ctrl + Shift + D")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_rich_text_format"), "Ctrl + B", "Ctrl + I", "Ctrl + U")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_shift_keep_tool"), "Shift + Drag / Click")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_rotate_cw"), "Ctrl + Shift + R")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_rotate_ccw"), "Ctrl + Shift + L")
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_rotate_cw"), *_sc_keys("action.rotate_page_cw"))
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_rotate_ccw"), *_sc_keys("action.rotate_page_ccw"))
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_zoom_in"), "Ctrl + +")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_zoom_out"), "Ctrl + -")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_zoom_reset"), "Ctrl + 0")
@@ -636,10 +660,10 @@ class QuickGuideDialog(Adw.Window):
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_delete"), "Delete")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_deselect"), "Esc")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_type_over_patch"), "Enter", "T")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_front"), "Ctrl + Shift + ]")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_forward"), "Ctrl + ]")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_backward"), "Ctrl + [")
-        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_back"), "Ctrl + Shift + [")
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_front"), *_sc_keys("action.bring_to_front"))
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_forward"), *_sc_keys("action.bring_forward"))
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_backward"), *_sc_keys("action.send_backward"))
+        self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_layer_back"), *_sc_keys("action.send_to_back"))
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_nudge"), "Arrow Keys")
         self._add_shortcut_row(tab_id, grp_edit, rows_edit, _("guide_sc_nudge_fast"), "Shift + Arrow Keys")
         page.add(grp_edit)
@@ -649,24 +673,24 @@ class QuickGuideDialog(Adw.Window):
         grp_tools = Adw.PreferencesGroup()
         grp_tools.set_title(_esc(_("guide_grp_shortcuts_tools")))
         rows_tools: list[dict] = []
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_select"), "S")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_text"), "T")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_pen"), "P")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_highlighter"), "H")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_rect"), "R")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_ellipse"), "E")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_clone_patch"), "C")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_redact"), "Shift + R")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_check"), "V")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_cross"), "X")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_image"), "I")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_stamp"), "K")
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_select"), *_sc_keys("tool.select"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_text"), *_sc_keys("tool.add_text"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_pen"), *_sc_keys("tool.pen"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_highlighter"), *_sc_keys("tool.highlighter"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_rect"), *_sc_keys("tool.add_rectangle"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_ellipse"), *_sc_keys("tool.add_ellipse"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_clone_patch"), *_sc_keys("tool.clone_patch"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_redact"), *_sc_keys("tool.redact"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_check"), *_sc_keys("tool.add_checkmark"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_cross"), *_sc_keys("tool.add_cross"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_image"), *_sc_keys("tool.add_image"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_stamp"), *_sc_keys("tool.add_stamp"))
         self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_note"), "N")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_ruler"), "U")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_area"), "A")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_signature"), "G")
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_ruler"), *_sc_keys("tool.measure_distance"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_area"), *_sc_keys("tool.measure_area"))
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_signature"), *_sc_keys("tool.place_signature"))
         self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_ocr_region"), "O")
-        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_form_builder"), "B")
+        self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_form_builder"), *_sc_keys("tool.form_builder"))
         self._add_shortcut_row(tab_id, grp_tools, rows_tools, _("guide_sc_tool_drag"), "M")
         page.add(grp_tools)
         self._tab_groups[tab_id].append((grp_tools, rows_tools))

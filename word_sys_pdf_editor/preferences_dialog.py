@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import gi
 
@@ -28,6 +28,19 @@ from .settings_manager import (
     hex_to_rgb_tuple,
     normalize_hex_color,
     rgb_tuple_to_hex,
+)
+from .shortcuts_manager import (
+    SHORTCUT_CATEGORIES,
+    SHORTCUT_CATEGORY_LABEL_KEYS,
+    SHORTCUT_DEFINITIONS,
+    SHORTCUT_SPECS_BY_ID,
+    apply_binding_with_swap,
+    event_to_accelerator,
+    format_accelerator_label,
+    get_shortcut_label_for_id,
+    is_modifier_keyval,
+    resolve_effective_bindings,
+    validate_custom_shortcuts,
 )
 
 
@@ -128,7 +141,7 @@ def _create_compact_dropdown(
 
 
 class PreferencesWindow(Adw.PreferencesWindow):
-    """Application Preferences Window providing General, Workflow, Menu, and Toolbar pages."""
+    """Application Preferences Window providing General, Workflow, Menu, Toolbar, and Shortcuts pages."""
 
     def __init__(
         self,
@@ -140,9 +153,13 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self.editor_window = editor_window
         self.settings: SettingsManager = settings_manager or get_settings_manager()
         self._syncing_ui: bool = False
+        self._recording_shortcut_id: Optional[str] = None
+        self._shortcut_conflict_dialog: Optional[Adw.Window] = None
+        self._shortcut_rows: Dict[str, Dict[str, Any]] = {}
+        self._shortcut_groups: Dict[str, Adw.PreferencesGroup] = {}
 
         self.set_title(_("prefs_window_title"))
-        self.set_default_size(680, 560)
+        self.set_default_size(800, 580)
         self.set_search_enabled(True)
         self.set_modal(False)
         if editor_window is not None and isinstance(editor_window, Gtk.Window):
@@ -152,6 +169,12 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self._build_workflow_page()
         self._build_hamburger_page()
         self._build_toolbar_page()
+        self._build_shortcuts_page()
+
+        self._shortcut_key_ctrl = Gtk.EventControllerKey()
+        self._shortcut_key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self._shortcut_key_ctrl.connect("key-pressed", self._on_shortcut_capture_key_pressed)
+        self.add_controller(self._shortcut_key_ctrl)
 
         self._unsub_settings = self.settings.subscribe(self._on_setting_changed)
         self.connect("close-request", self._on_close_request)
@@ -645,6 +668,315 @@ class PreferencesWindow(Adw.PreferencesWindow):
 
         self.add(self.toolbar_page)
 
+    def _build_shortcuts_page(self) -> None:
+        self.shortcuts_page = Adw.PreferencesPage(
+            title=_("prefs_page_shortcuts"),
+            icon_name="input-keyboard-symbolic",
+        )
+        self.shortcuts_page.set_name("shortcuts")
+
+        self.shortcuts_controls_group = Adw.PreferencesGroup(
+            title=_escape_markup(_("prefs_shortcuts_header_title")),
+            description=_escape_markup(_("prefs_shortcuts_header_desc")),
+        )
+        self.shortcuts_reset_all_button = Gtk.Button(label=_("prefs_shortcuts_reset_all"))
+        self.shortcuts_reset_all_button.set_valign(Gtk.Align.CENTER)
+        self.shortcuts_reset_all_button.set_tooltip_text(_("prefs_shortcuts_reset_all_tip"))
+        self.shortcuts_reset_all_button.connect("clicked", self._on_shortcuts_reset_all_clicked)
+        self.shortcuts_controls_group.set_header_suffix(self.shortcuts_reset_all_button)
+
+        search_row = Adw.PreferencesRow()
+        search_row.set_activatable(False)
+        search_row.set_selectable(False)
+        search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        search_box.set_margin_start(12)
+        search_box.set_margin_end(12)
+        search_box.set_margin_top(8)
+        search_box.set_margin_bottom(8)
+        self.shortcuts_search_entry = Gtk.SearchEntry(
+            placeholder_text=_("prefs_shortcuts_search_placeholder")
+        )
+        self.shortcuts_search_entry.set_hexpand(True)
+        self.shortcuts_search_entry.connect("changed", lambda _e: self._filter_shortcut_rows())
+        search_box.append(self.shortcuts_search_entry)
+        search_row.set_child(search_box)
+        self.shortcuts_controls_group.add(search_row)
+        self.shortcuts_page.add(self.shortcuts_controls_group)
+
+        for cat in SHORTCUT_CATEGORIES:
+            cat_title = _(SHORTCUT_CATEGORY_LABEL_KEYS[cat])
+            group = Adw.PreferencesGroup(title=_escape_markup(cat_title))
+            self._shortcut_groups[cat] = group
+            for spec in SHORTCUT_DEFINITIONS:
+                if spec.category != cat:
+                    continue
+                label_text = _(spec.label_key)
+                row = Adw.ActionRow(title=_escape_markup(label_text))
+
+                suffix_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                suffix_box.set_valign(Gtk.Align.CENTER)
+
+                key_btn = Gtk.ToggleButton()
+                key_btn.set_valign(Gtk.Align.CENTER)
+                key_btn.add_css_class("monospace")
+                key_btn.connect("toggled", self._on_shortcut_button_toggled, spec.id)
+                suffix_box.append(key_btn)
+
+                clear_btn = Gtk.Button.new_from_icon_name("edit-clear-symbolic")
+                clear_btn.add_css_class("flat")
+                clear_btn.set_valign(Gtk.Align.CENTER)
+                clear_btn.set_tooltip_text(_("prefs_shortcuts_clear_tip"))
+                clear_btn.connect(
+                    "clicked",
+                    lambda _b, sid=spec.id: self._handle_recorded_shortcut(sid, ""),
+                )
+                suffix_box.append(clear_btn)
+
+                reset_btn = Gtk.Button.new_from_icon_name("edit-undo-symbolic")
+                reset_btn.add_css_class("flat")
+                reset_btn.set_valign(Gtk.Align.CENTER)
+                reset_btn.set_tooltip_text(_("prefs_shortcuts_reset_single_tip"))
+                reset_btn.connect(
+                    "clicked",
+                    lambda _b, sid=spec.id: self.apply_shortcut_binding(
+                        sid,
+                        SHORTCUT_SPECS_BY_ID[sid].default_accel,
+                        swap_conflict=False,
+                    ),
+                )
+                suffix_box.append(reset_btn)
+
+                row.add_suffix(suffix_box)
+                group.add(row)
+                self._shortcut_rows[spec.id] = {
+                    "row": row,
+                    "key_button": key_btn,
+                    "clear_button": clear_btn,
+                    "reset_button": reset_btn,
+                    "spec": spec,
+                    "group": group,
+                    "category": cat,
+                    "label_text": label_text,
+                    "cat_title": cat_title,
+                }
+            self.shortcuts_page.add(group)
+
+        self._refresh_shortcut_rows()
+        self.add(self.shortcuts_page)
+
+    def _get_effective_shortcut_bindings(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+        overrides = validate_custom_shortcuts(self.settings.get("custom_shortcuts", {}))
+        return overrides, resolve_effective_bindings(overrides)
+
+    def _refresh_shortcut_rows(self) -> None:
+        overrides, effective = self._get_effective_shortcut_bindings()
+        was_syncing = self._syncing_ui
+        self._syncing_ui = True
+        try:
+            for sid, info in self._shortcut_rows.items():
+                spec = info["spec"]
+                key_btn: Gtk.ToggleButton = info["key_button"]
+                clear_btn: Gtk.Button = info["clear_button"]
+                reset_btn: Gtk.Button = info["reset_button"]
+                accel = effective.get(sid, "")
+                is_recording = (self._recording_shortcut_id == sid)
+                is_custom = (accel != spec.default_accel)
+
+                key_btn.set_active(is_recording)
+                if is_recording:
+                    key_btn.set_label(_("prefs_shortcuts_press_key"))
+                    key_btn.add_css_class("suggested-action")
+                else:
+                    disp = format_accelerator_label(accel)
+                    key_btn.set_label(disp if disp else _("prefs_shortcuts_unbound"))
+                    key_btn.remove_css_class("suggested-action")
+
+                clear_btn.set_sensitive(bool(accel))
+                reset_btn.set_sensitive(is_custom)
+                reset_btn.set_opacity(1.0 if is_custom else 0.35)
+
+            if getattr(self, "shortcuts_reset_all_button", None) is not None:
+                self.shortcuts_reset_all_button.set_sensitive(bool(overrides))
+        finally:
+            self._syncing_ui = was_syncing
+        self._filter_shortcut_rows()
+
+    def _filter_shortcut_rows(self) -> None:
+        if not hasattr(self, "shortcuts_search_entry"):
+            return
+        query = (self.shortcuts_search_entry.get_text() or "").strip().lower()
+        _overrides, effective = self._get_effective_shortcut_bindings()
+        cat_counts: Dict[str, int] = {c: 0 for c in SHORTCUT_CATEGORIES}
+
+        for sid, info in self._shortcut_rows.items():
+            accel_disp = format_accelerator_label(effective.get(sid, ""))
+            blob = f"{info['label_text']} {info['cat_title']} {sid} {accel_disp}".lower()
+            matched = (not query) or (query in blob)
+            info["row"].set_visible(matched)
+            if matched:
+                cat_counts[info["category"]] = cat_counts.get(info["category"], 0) + 1
+
+        for cat, group in self._shortcut_groups.items():
+            group.set_visible(cat_counts.get(cat, 0) > 0)
+
+    def _on_shortcut_button_toggled(self, button: Gtk.ToggleButton, shortcut_id: str) -> None:
+        if self._syncing_ui:
+            return
+        if button.get_active():
+            self._start_shortcut_recording(shortcut_id)
+        elif self._recording_shortcut_id == shortcut_id:
+            self._cancel_shortcut_recording()
+
+    def _start_shortcut_recording(self, shortcut_id: str) -> None:
+        self._recording_shortcut_id = shortcut_id
+        self._refresh_shortcut_rows()
+
+    def _cancel_shortcut_recording(self) -> None:
+        if self._recording_shortcut_id is None:
+            return
+        self._recording_shortcut_id = None
+        self._refresh_shortcut_rows()
+
+    def _on_shortcut_capture_key_pressed(
+        self,
+        _controller: Gtk.EventControllerKey,
+        keyval: int,
+        _keycode: int,
+        state: int,
+    ) -> bool:
+        sid = self._recording_shortcut_id
+        if sid is None:
+            return False
+        if is_modifier_keyval(keyval):
+            return True
+        mod_mask = (
+            Gdk.ModifierType.CONTROL_MASK
+            | Gdk.ModifierType.SHIFT_MASK
+            | Gdk.ModifierType.ALT_MASK
+            | Gdk.ModifierType.SUPER_MASK
+        )
+        has_mods = bool(state & mod_mask)
+        if keyval == Gdk.KEY_Escape and not has_mods:
+            self._cancel_shortcut_recording()
+            return True
+        if keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete) and not has_mods:
+            self._handle_recorded_shortcut(sid, "")
+            return True
+        accel = event_to_accelerator(keyval, state)
+        if accel:
+            self._handle_recorded_shortcut(sid, accel)
+            return True
+        return True
+
+    def _handle_recorded_shortcut(self, shortcut_id: str, new_accel: str) -> None:
+        self._recording_shortcut_id = None
+        applied, conflict_id = self.apply_shortcut_binding(
+            shortcut_id, new_accel, swap_conflict=False
+        )
+        if not applied and conflict_id:
+            self._refresh_shortcut_rows()
+            self._show_shortcut_conflict_dialog(shortcut_id, new_accel, conflict_id)
+
+    def apply_shortcut_binding(
+        self,
+        shortcut_id: str,
+        new_accel: str,
+        *,
+        swap_conflict: bool = False,
+    ) -> Tuple[bool, Optional[str]]:
+        """Persist a shortcut change, returning (applied, conflict_id)."""
+        cur_overrides = validate_custom_shortcuts(self.settings.get("custom_shortcuts", {}))
+        new_overrides, conflict_id = apply_binding_with_swap(
+            cur_overrides, shortcut_id, new_accel, swap_conflict=swap_conflict
+        )
+        if conflict_id is not None and not swap_conflict:
+            return False, conflict_id
+        self.settings.set("custom_shortcuts", new_overrides)
+        self._refresh_shortcut_rows()
+        if self.editor_window is not None and hasattr(self.editor_window, "apply_custom_shortcuts"):
+            self.editor_window.apply_custom_shortcuts()
+        return True, conflict_id
+
+    def _show_shortcut_conflict_dialog(
+        self,
+        shortcut_id: str,
+        new_accel: str,
+        conflict_id: str,
+    ) -> None:
+        old_dlg = getattr(self, "_shortcut_conflict_dialog", None)
+        if old_dlg is not None:
+            try:
+                old_dlg.close()
+            except Exception:
+                pass
+            self._shortcut_conflict_dialog = None
+
+        conflict_spec = SHORTCUT_SPECS_BY_ID.get(conflict_id)
+        conflict_label = _(conflict_spec.label_key) if conflict_spec is not None else conflict_id
+        accel_label = format_accelerator_label(new_accel)
+
+        dlg = Adw.Window(
+            transient_for=self,
+            modal=True,
+            title=_("prefs_shortcuts_conflict_title"),
+            default_width=420,
+            resizable=False,
+        )
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        hdr = Adw.HeaderBar()
+        hdr.set_show_end_title_buttons(True)
+        outer.append(hdr)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        body.set_margin_start(20)
+        body.set_margin_end(20)
+        body.set_margin_top(16)
+        body.set_margin_bottom(20)
+
+        msg = Gtk.Label(
+            label=_("prefs_shortcuts_conflict_body", accel_label, conflict_label),
+            wrap=True,
+            xalign=0.0,
+        )
+        body.append(msg)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_halign(Gtk.Align.END)
+
+        cancel_btn = Gtk.Button(label=_("btn_cancel"))
+        cancel_btn.connect("clicked", lambda _b: dlg.close())
+        btn_row.append(cancel_btn)
+
+        swap_btn = Gtk.Button(label=_("prefs_shortcuts_conflict_swap"))
+        swap_btn.add_css_class("suggested-action")
+
+        def _on_swap(_b: Gtk.Button) -> None:
+            self.apply_shortcut_binding(shortcut_id, new_accel, swap_conflict=True)
+            dlg.close()
+
+        swap_btn.connect("clicked", _on_swap)
+        btn_row.append(swap_btn)
+
+        body.append(btn_row)
+        outer.append(body)
+        dlg.set_content(outer)
+
+        def _on_dlg_close(_w: Gtk.Window) -> bool:
+            if getattr(self, "_shortcut_conflict_dialog", None) is dlg:
+                self._shortcut_conflict_dialog = None
+            return False
+
+        dlg.connect("close-request", _on_dlg_close)
+        self._shortcut_conflict_dialog = dlg
+        dlg.present()
+
+    def _on_shortcuts_reset_all_clicked(self, _button: Gtk.Button) -> None:
+        self._recording_shortcut_id = None
+        self.settings.reset_custom_shortcuts()
+        self._refresh_shortcut_rows()
+        if self.editor_window is not None and hasattr(self.editor_window, "apply_custom_shortcuts"):
+            self.editor_window.apply_custom_shortcuts()
+
     def _refresh_dock_all_palettes_button(self) -> None:
         """Enable Dock All button when any palette is floating or persisted as floating."""
         has_floating = False
@@ -710,7 +1042,11 @@ class PreferencesWindow(Adw.PreferencesWindow):
                 label_key = meta.get("label_key", tool_id)
                 tip_key = meta.get("tip_key", "")
                 icon_name = meta.get("icon", "applications-graphics-symbolic")
-                shortcut = meta.get("shortcut", "")
+                shortcut = get_shortcut_label_for_id(
+                    f"tool.{tool_id}",
+                    settings_manager=self.settings,
+                    compact=True,
+                )
 
                 row = Adw.ActionRow(
                     title=_escape_markup(_(label_key)),
@@ -1120,10 +1456,20 @@ class PreferencesWindow(Adw.PreferencesWindow):
                         sw.set_active(bval)
             elif key in ("toolbar_tools_order", "toolbar_visible_tools"):
                 self._refresh_toolbar_rows()
+            elif key == "custom_shortcuts":
+                self._refresh_shortcut_rows()
+                self._refresh_toolbar_rows()
         finally:
             self._syncing_ui = False
 
     def _on_close_request(self, _win: Gtk.Window) -> bool:
+        self._recording_shortcut_id = None
+        if getattr(self, "_shortcut_conflict_dialog", None) is not None:
+            try:
+                self._shortcut_conflict_dialog.close()
+            except Exception:
+                pass
+            self._shortcut_conflict_dialog = None
         if getattr(self, "_unsub_settings", None):
             try:
                 self._unsub_settings()

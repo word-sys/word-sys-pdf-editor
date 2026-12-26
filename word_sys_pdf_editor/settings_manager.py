@@ -498,6 +498,7 @@ def get_default_settings() -> Dict[str, Any]:
         "ebook_margin_mode": "normal",
         "ebook_font_family": "publisher",
         "ebook_reading_positions": {},
+        "custom_shortcuts": {},
     }
 
 
@@ -610,6 +611,11 @@ def validate_setting_value(key: str, value: Any) -> Any:
             if low in ("compact", "normal", "wide"):
                 return low
         return "normal"
+
+    if key == "custom_shortcuts":
+        from .shortcuts_manager import validate_custom_shortcuts
+
+        return validate_custom_shortcuts(value)
 
     if key == "ebook_font_family":
         if isinstance(value, str):
@@ -910,6 +916,10 @@ class SettingsManager:
     def reset_default_colors(self, notify: bool = True) -> None:
         """Restore all default text and annotation tool colors to factory values."""
         self.update(dict(DEFAULT_TOOL_COLORS), notify=notify)
+
+    def reset_custom_shortcuts(self, notify: bool = True) -> None:
+        """Restore all keyboard shortcuts to factory defaults."""
+        self.set("custom_shortcuts", {}, notify=notify)
 
     def reset_to_defaults(self, preserve_language: bool = True, notify: bool = True) -> None:
         """Reset all preferences to canonical defaults."""
