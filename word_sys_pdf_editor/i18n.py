@@ -18,7 +18,16 @@ SUPPORTED_LANGUAGES = [
     ("ru", "Русский"),
     ("ja", "日本語"),
     ("zh", "简体中文"),
+    ("zh_TW", "繁體中文"),
     ("ko", "한국어"),
+    ("pt_BR", "Português (Brasil)"),
+    ("pl", "Polski"),
+    ("uk", "Українська"),
+    ("nl", "Nederlands"),
+    ("cs", "Čeština"),
+    ("id", "Bahasa Indonesia"),
+    ("vi", "Tiếng Việt"),
+    ("hi", "हिन्दी"),
 ]
 
 _UNLOADED = object()
@@ -75,6 +84,13 @@ def _normalize_lang_code(raw: str | None) -> str | None:
     cleaned = cleaned.split(".")[0].split("@")[0]
     parts = cleaned.replace("-", "_").split("_")
     code = parts[0].lower()
+    rest = [p.lower() for p in parts[1:] if p]
+    if code == "pt":
+        return "pt_BR"
+    if code == "zh":
+        if any(tok in ("tw", "hk", "mo", "hant") for tok in rest):
+            return "zh_TW"
+        return "zh"
     if len(code) == 2 and code.isalpha():
         return code
     return None
@@ -186,7 +202,8 @@ get_current_locale = get_language
 def set_language(lang: str, restart: bool = True):
     global _active_lang
     if lang not in _STRINGS:
-        lang = "en"
+        norm = _normalize_lang_code(lang)
+        lang = norm if (norm and norm in _STRINGS) else "en"
     _active_lang = lang
     _settings["language"] = lang
     _save_settings(_settings)

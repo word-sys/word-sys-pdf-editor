@@ -14,7 +14,11 @@ from word_sys_pdf_editor.i18n import _STRINGS, get_supported_languages
 class TestI18n(unittest.TestCase):
     def test_all_7_languages_supported(self):
         langs = dict(get_supported_languages())
-        expected = ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]
+        expected = [
+            "en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "zh_TW", "ko",
+            "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi",
+        ]
+        self.assertEqual(len(langs), len(expected))
         for code in expected:
             self.assertIn(code, langs)
             self.assertIn(code, _STRINGS)
@@ -26,7 +30,7 @@ class TestI18n(unittest.TestCase):
             "tool_select", "tool_add_text", "tool_add_image", "tool_drag",
             "btn_guide", "add_page_tip", "color_tip", "bold_tip", "italic_tip",
         ]
-        for code in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
+        for code, _ in get_supported_languages():
             d = _STRINGS[code]
             for key in core_keys:
                 self.assertIn(key, d, f"Key '{key}' missing from language '{code}'")
@@ -43,11 +47,27 @@ class TestI18n(unittest.TestCase):
             "merge_page_count", "merge_remove_page_tip", "merge_move_up_tip",
             "merge_move_down_tip",
         ]
-        for code in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
+        for code, _ in get_supported_languages():
             d = _STRINGS[code]
             for key in merge_keys:
                 self.assertIn(key, d, f"Merge key '{key}' missing from language '{code}'")
                 self.assertTrue(d[key], f"Merge key '{key}' is empty in language '{code}'")
+
+    def test_all_19_readmes_exist_and_have_language_bar(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        readme_files = [
+            "README.md", "README.tr.md", "README.fr.md", "README.de.md", "README.es.md",
+            "README.it.md", "README.ru.md", "README.ja.md", "README.zh.md", "README.zh-TW.md",
+            "README.ko.md", "README.pt-BR.md", "README.pl.md", "README.uk.md", "README.nl.md",
+            "README.cs.md", "README.id.md", "README.vi.md", "README.hi.md",
+        ]
+        for fname in readme_files:
+            fpath = os.path.join(repo_root, fname)
+            self.assertTrue(os.path.isfile(fpath), f"Missing README file: {fname}")
+            with open(fpath, "r", encoding="utf-8") as fh:
+                first_line = fh.readline()
+            for target in readme_files:
+                self.assertIn(f"({target})", first_line, f"{fname} header missing link to {target}")
 
 
 if __name__ == '__main__':
@@ -880,7 +900,20 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertEqual(_normalize_lang_code("ru_RU.CP1251"), "ru")
         self.assertEqual(_normalize_lang_code("ja_JP.UTF-8"), "ja")
         self.assertEqual(_normalize_lang_code("zh_CN.UTF-8"), "zh")
+        self.assertEqual(_normalize_lang_code("zh_TW.UTF-8"), "zh_TW")
+        self.assertEqual(_normalize_lang_code("zh-Hant"), "zh_TW")
+        self.assertEqual(_normalize_lang_code("zh_HK.UTF-8"), "zh_TW")
         self.assertEqual(_normalize_lang_code("ko_KR.UTF-8"), "ko")
+        self.assertEqual(_normalize_lang_code("pt_BR.UTF-8"), "pt_BR")
+        self.assertEqual(_normalize_lang_code("pt-BR"), "pt_BR")
+        self.assertEqual(_normalize_lang_code("pt_PT.UTF-8"), "pt_BR")
+        self.assertEqual(_normalize_lang_code("pl_PL.UTF-8"), "pl")
+        self.assertEqual(_normalize_lang_code("uk_UA.UTF-8"), "uk")
+        self.assertEqual(_normalize_lang_code("nl_NL.UTF-8"), "nl")
+        self.assertEqual(_normalize_lang_code("cs_CZ.UTF-8"), "cs")
+        self.assertEqual(_normalize_lang_code("id_ID.UTF-8"), "id")
+        self.assertEqual(_normalize_lang_code("vi_VN.UTF-8"), "vi")
+        self.assertEqual(_normalize_lang_code("hi_IN.UTF-8"), "hi")
         self.assertEqual(_normalize_lang_code("en_US.UTF-8"), "en")
         self.assertIsNone(_normalize_lang_code("C"))
         self.assertIsNone(_normalize_lang_code("POSIX"))
@@ -905,6 +938,18 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
 
         with patch("gi.repository.GLib.get_language_names", return_value=["zh_CN.UTF-8", "zh"]):
             self.assertEqual(_detect_system_language(), "zh")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["zh_TW.UTF-8", "zh-Hant"]):
+            self.assertEqual(_detect_system_language(), "zh_TW")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["pt_BR.UTF-8", "pt"]):
+            self.assertEqual(_detect_system_language(), "pt_BR")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["uk_UA.UTF-8", "uk"]):
+            self.assertEqual(_detect_system_language(), "uk")
+
+        with patch("gi.repository.GLib.get_language_names", return_value=["hi_IN.UTF-8", "hi"]):
+            self.assertEqual(_detect_system_language(), "hi")
 
         with patch("gi.repository.GLib.get_language_names", return_value=["ko_KR.UTF-8", "ko"]):
             self.assertEqual(_detect_system_language(), "ko")
@@ -987,7 +1032,7 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
         self.assertIsNotNone(view.lang_menu_btn)
         self.assertIsNotNone(view._lang_dropdown)
         self.assertTrue(view.lang_menu_btn.has_css_class("pill"))
-        self.assertEqual(len(view._languages), 10)
+        self.assertEqual(len(view._languages), 19)
 
         # Update display
         view.update_language_display("tr")
@@ -1001,6 +1046,18 @@ class TestLocaleDetectionAndPersistence(unittest.TestCase):
 
         view.update_language_display("zh")
         self.assertEqual(view.lang_btn_label.get_text(), "简体中文")
+
+        view.update_language_display("zh_TW")
+        self.assertEqual(view.lang_btn_label.get_text(), "繁體中文")
+
+        view.update_language_display("pt_BR")
+        self.assertEqual(view.lang_btn_label.get_text(), "Português (Brasil)")
+
+        view.update_language_display("uk")
+        self.assertEqual(view.lang_btn_label.get_text(), "Українська")
+
+        view.update_language_display("hi")
+        self.assertEqual(view.lang_btn_label.get_text(), "हिन्दी")
 
         view.update_language_display("ko")
         self.assertEqual(view.lang_btn_label.get_text(), "한국어")
@@ -1175,7 +1232,9 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
         en_keys = set(en.keys())
         self.assertGreater(len(en_keys), 1100)
 
-        for lang_code in ("tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
+        for lang_code, _ in get_supported_languages():
+            if lang_code == "en":
+                continue
             table = i18n._STRINGS[lang_code]
             missing = sorted(en_keys - set(table.keys()))
             self.assertEqual(missing, [], f"Missing keys in '{lang_code}': {missing[:10]}")
@@ -1206,7 +1265,7 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
                     if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                         used_keys.add(node.args[0].value)
 
-        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
+        for lang_code, _ in get_supported_languages():
             missing = sorted(used_keys - set(i18n._STRINGS[lang_code].keys()))
             self.assertEqual(missing, [], f"Code uses undefined keys in '{lang_code}': {missing}")
 
@@ -1278,7 +1337,7 @@ class TestSevenLanguageCompleteness(unittest.TestCase):
             "compare_export_report",
         )
 
-        for lang_code in ("en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"):
+        for lang_code, _ in get_supported_languages():
             table = i18n._STRINGS[lang_code]
             extra = sorted(set(table.keys()) - en_keys)
             missing = sorted(en_keys - set(table.keys()))

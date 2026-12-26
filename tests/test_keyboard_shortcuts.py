@@ -11,7 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gtk
 
 from word_sys_pdf_editor.command_palette import build_window_palette_items
-from word_sys_pdf_editor.i18n import get_language, set_language
+from word_sys_pdf_editor.i18n import get_language, get_supported_languages, set_language
 from word_sys_pdf_editor.preferences_dialog import PreferencesWindow
 from word_sys_pdf_editor.quick_guide_dialog import QuickGuideDialog
 from word_sys_pdf_editor.settings_manager import SettingsManager
@@ -263,7 +263,7 @@ def test_preferences_five_tabs_fit_top_bar_all_locales(tmp_path):
     orig_lang = get_language()
     with patch("word_sys_pdf_editor.i18n._save_settings"):
         try:
-            for lang_code in ("en", "de", "fr", "tr", "es", "it", "ru", "ja", "zh", "ko"):
+            for lang_code, _ in get_supported_languages():
                 set_language(lang_code, restart=False)
                 mgr = SettingsManager(config_file=tmp_path / f"prefs_{lang_code}.json")
                 prefs = PreferencesWindow(editor_window=None, settings_manager=mgr)

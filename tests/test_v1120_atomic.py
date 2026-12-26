@@ -228,18 +228,24 @@ class TestLanguageSupport(unittest.TestCase):
         from word_sys_pdf_editor.i18n import get_supported_languages
         langs = get_supported_languages()
         codes = [code for code, _ in langs]
-        self.assertEqual(codes, ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"])
+        self.assertEqual(
+            codes,
+            [
+                "en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "zh_TW", "ko",
+                "pt_BR", "pl", "uk", "nl", "cs", "id", "vi", "hi",
+            ],
+        )
 
     def test_all_locales_present_and_complete(self):
         """Test that all locales have complete dictionary translations matching en keys."""
-        from word_sys_pdf_editor.i18n import _STRINGS, _
+        from word_sys_pdf_editor.i18n import _STRINGS, _, get_supported_languages
         import word_sys_pdf_editor.i18n as i18n_mod
         
         en_keys = set(_STRINGS["en"].keys())
         orig_lang = i18n_mod._active_lang
 
         try:
-            for lang in ["en", "tr", "fr", "de", "es", "it", "ru", "ja", "zh", "ko"]:
+            for lang, _label in get_supported_languages():
                 self.assertIn(lang, _STRINGS)
                 table = _STRINGS[lang]
                 missing = en_keys - set(table.keys())
