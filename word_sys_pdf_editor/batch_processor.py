@@ -641,6 +641,10 @@ def run_batch_queue(
             except Exception:
                 pass
             if (idx + 1) % _MEMORY_TRIM_INTERVAL == 0:
+                try:
+                    pdf_handler.clear_fitz_font_cache()
+                except Exception:
+                    pass
                 gc.collect()
                 try:
                     pdf_handler._trim_native_heap()

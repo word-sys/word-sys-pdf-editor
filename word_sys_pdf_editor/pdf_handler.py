@@ -2003,6 +2003,14 @@ def get_cached_fitz_font(fontfile: Optional[str]) -> Optional[Any]:
     return font_obj
 
 
+def clear_fitz_font_cache() -> int:
+    """Clear the cached `fitz.Font` instances and return the number of evicted entries."""
+    with _FITZ_FONT_CACHE_LOCK:
+        count = len(_FITZ_FONT_CACHE)
+        _FITZ_FONT_CACHE.clear()
+    return count
+
+
 def find_style_matched_system_font(
     family_name: str,
     is_bold: bool = False,

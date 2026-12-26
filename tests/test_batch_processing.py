@@ -361,3 +361,34 @@ class TestBatchDialogAndWindowIntegration:
                 dlg.destroy()
             finally:
                 win.destroy()
+
+
+def test_clear_fitz_font_cache_and_batch_trim_invocation(tmp_path: Path):
+    """Verify clear_fitz_font_cache evicts entries and batch processing triggers it on trim intervals."""
+    from unittest.mock import patch
+    from word_sys_pdf_editor import pdf_handler
+
+    font_path = pdf_handler.get_default_unicode_font_path()
+    assert font_path is not None
+    pdf_handler.get_cached_fitz_font(font_path)
+    assert len(pdf_handler._FITZ_FONT_CACHE) >= 1
+    evicted = pdf_handler.clear_fitz_font_cache()
+    assert evicted >= 1
+    assert len(pdf_handler._FITZ_FONT_CACHE) == 0
+
+    interval = bp._MEMORY_TRIM_INTERVAL
+    inputs = []
+    for i in range(interval):
+        p = tmp_path / f"trim_{i}.pdf"
+        _make_pdf(p, [f"Trim {i}"])
+        inputs.append(str(p))
+
+    cfg = bp.BatchJobConfig(
+        operation=bp.OP_COMPRESS,
+        output_dir=str(tmp_path / "out_trim"),
+        filename_pattern="{stem}_c",
+    )
+    with patch.object(pdf_handler, "clear_fitz_font_cache", wraps=pdf_handler.clear_fitz_font_cache) as spy:
+        summary = bp.run_batch_queue(inputs, cfg)
+    assert summary.succeeded == interval
+    assert spy.call_count >= 1

@@ -48,21 +48,14 @@ from .ui_components import (
     show_save_changes_dialog, show_open_file_dialog, show_save_file_dialog,
     SymbolsPopover, render_emoji_to_png_bytes, show_new_document_dialog
 )
-from .quick_guide_dialog import QuickGuideDialog
 from .annotations_sidebar import AnnotationsSidebar, AnnotationListItem
 from . import utils
 from .utils import point_to_segment_distance, point_in_polygon
-from .stamp_manager import (
-    StampLibrary, CustomStamp, StampManagerDialog, StampPopover,
-    StampPasswordDialog, StampVerificationDialog
-)
 from .search_engine import DocumentSearchEngine, SearchMatch
 from .search_results_sidebar import SearchResultsSidebar
 from .toc_sidebar import TocSidebar
 from .layers_sidebar import LayersSidebar
 from .floating_palettes import PaletteDockManager
-from .split_view import SecondaryPdfViewport, normalize_split_orientation
-from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 from .settings_manager import DEFAULT_TOOL_COLORS, hex_to_rgb_tuple
 from .shortcuts_manager import (
@@ -1002,6 +995,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.highlighter_opacity = 0.35
         self.document_modified = False 
         self.tool_mode = "select" 
+        from .stamp_manager import StampLibrary
         self.stamp_library = StampLibrary()
         self.active_stamp = self.stamp_library.get_active_stamp()
         self.temp_stamp_bbox = None
@@ -1179,6 +1173,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             _init_page_layout_mode = normalize_page_layout_mode(
                 _init_mgr.get("page_layout_mode", "single")
             )
+            from .split_view import normalize_split_orientation
             _init_split_orient = normalize_split_orientation(
                 _init_mgr.get("split_view_orientation", "horizontal")
             )
@@ -3264,6 +3259,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             shrink_end_child=False,
         )
         self.split_view_paned.set_start_child(self.pdf_scroll)
+        from .split_view import SecondaryPdfViewport
         self.secondary_pdf_viewport = SecondaryPdfViewport(
             on_close=lambda: self.set_split_view_enabled(False),
             on_orientation_changed=lambda orient: self.set_split_view_orientation(orient, persist=True),
@@ -4176,6 +4172,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.stamp_toolbar_lock_icon.add_css_class("accent")
         self.stamp_toolbar_box.append(self.stamp_toolbar_lock_icon)
 
+        from .stamp_manager import StampPopover
         self.stamp_popover = StampPopover(
             self.stamp_library,
             on_stamp_chosen_callback=self._on_stamp_chosen_from_popover,
@@ -4753,6 +4750,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         paned = getattr(self, "split_view_paned", None)
         if paned is None:
             return
+        from .split_view import normalize_split_orientation
         orient = normalize_split_orientation(getattr(self, "split_view_orientation", "horizontal"))
         gtk_orient = Gtk.Orientation.VERTICAL if orient == "vertical" else Gtk.Orientation.HORIZONTAL
         if paned.get_orientation() != gtk_orient:
@@ -4798,6 +4796,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def set_split_view_orientation(self, orientation: str, persist: bool = True, settings_manager=None) -> str:
         """Switch Split-View between 'horizontal' (Side-by-Side) and 'vertical' (Top-Bottom)."""
+        from .split_view import normalize_split_orientation
         norm = normalize_split_orientation(orientation)
         self.split_view_orientation = norm
         sec = getattr(self, "secondary_pdf_viewport", None)
@@ -18426,6 +18425,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_manage_stamps(self, _action=None, _param=None):
         """Open modern Libadwaita StampManagerDialog."""
+        from .stamp_manager import StampLibrary, StampManagerDialog
         if not hasattr(self, 'stamp_library') or not self.stamp_library:
             self.stamp_library = StampLibrary()
 
@@ -23671,6 +23671,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         self.pdf_view.queue_draw()
 
                     if active_stamp.has_password():
+                        from .stamp_manager import StampVerificationDialog
                         verify_dlg = StampVerificationDialog(
                             self,
                             active_stamp,
@@ -24176,6 +24177,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _on_quick_guide_activated(self, action, param):
         """Display the interactive quick user guide dialog."""
+        from .quick_guide_dialog import QuickGuideDialog
         dialog = QuickGuideDialog(self)
         dialog.present()
 

@@ -372,6 +372,34 @@ class TestEbookReaderUIAndIntegration(unittest.TestCase):
             res = subprocess.run([validator, str(desktop_path)], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, f"desktop-file-validate failed: {res.stdout} {res.stderr}")
 
+    def test_ebook_font_css_multilingual_fallbacks_and_store_shrink(self):
+        from word_sys_pdf_editor import ebook_engine
+
+        for family in ("serif", "sans"):
+            css = ebook_engine.EBOOK_FONT_CSS[family]
+            self.assertIn("CJK", css)
+            self.assertIn("Arabic", css)
+            self.assertIn("Devanagari", css)
+        self.assertIn("Noto Sans Mono CJK SC", ebook_engine.EBOOK_FONT_CSS["mono"])
+
+        wrapped = ebook_engine._wrap_html_document("<p>Hello</p>", title="Sample")
+        self.assertIn("Noto Serif CJK SC", wrapped)
+        self.assertIn("Noto Naskh Arabic", wrapped)
+        self.assertIn("Noto Serif Devanagari", wrapped)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            md_path = Path(tmpdir) / "sample.md"
+            md_path.write_text("# Title\n\n你好 مرحبا नमस्ते\n", encoding="utf-8")
+            with patch.object(ebook_engine.fitz.TOOLS, "store_shrink") as mock_shrink:
+                pdf_doc, _meta, err = ebook_engine.open_ebook_as_pdf(str(md_path))
+                self.assertIsNone(err)
+                self.assertIsNotNone(pdf_doc)
+                try:
+                    self.assertGreater(len(pdf_doc), 0)
+                finally:
+                    pdf_doc.close()
+                mock_shrink.assert_called_with(100)
+
 
 if __name__ == "__main__":
     unittest.main()

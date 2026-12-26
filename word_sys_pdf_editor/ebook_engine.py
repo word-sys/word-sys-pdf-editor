@@ -38,9 +38,9 @@ EBOOK_MARGIN_PT: Dict[str, int] = {
 VALID_EBOOK_FONT_FAMILIES = ("publisher", "serif", "sans", "mono")
 EBOOK_FONT_CSS: Dict[str, str] = {
     "publisher": "",
-    "serif": "Georgia, 'Liberation Serif', 'DejaVu Serif', serif",
-    "sans": "'Liberation Sans', 'DejaVu Sans', sans-serif",
-    "mono": "'Liberation Mono', 'DejaVu Sans Mono', monospace",
+    "serif": "Georgia, 'Liberation Serif', 'DejaVu Serif', 'Noto Serif CJK SC', 'Noto Naskh Arabic', 'Noto Serif Devanagari', serif",
+    "sans": "'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Noto Sans Arabic', 'Noto Sans Devanagari', sans-serif",
+    "mono": "'Liberation Mono', 'DejaVu Sans Mono', 'Noto Sans Mono CJK SC', monospace",
 }
 
 VALID_EBOOK_LINE_HEIGHTS = (1.2, 1.4, 1.5, 1.75, 2.0)
@@ -132,7 +132,7 @@ class EbookReaderSettings:
         return (
             f"body {{ {body_block} }} "
             f"{extra} "
-            "pre, code { font-family: 'Liberation Mono', 'DejaVu Sans Mono', monospace; white-space: pre-wrap; } "
+            "pre, code { font-family: 'Liberation Mono', 'DejaVu Sans Mono', 'Noto Sans Mono CJK SC', monospace; white-space: pre-wrap; } "
             "table { border-collapse: collapse; width: 100%; margin: 0.6em 0; } "
             "th, td { border: 1px solid #888; padding: 4pt 6pt; text-align: left; } "
             "img { max-width: 100%; height: auto; }"
@@ -185,7 +185,7 @@ def _wrap_html_document(body_html: str, title: str = "", author: str = "") -> st
         '<html lang="en"><head><meta charset="utf-8"/>'
         f"<title>{safe_title}</title>{author_meta}"
         "<style>"
-        "body { font-family: Georgia, 'Liberation Serif', serif; color: #1b1b1b; }"
+        "body { font-family: Georgia, 'Liberation Serif', 'DejaVu Serif', 'Noto Serif CJK SC', 'Noto Naskh Arabic', 'Noto Serif Devanagari', serif; color: #1b1b1b; }"
         "h1, h2, h3, h4, h5, h6 { margin-top: 1.1em; margin-bottom: 0.4em; line-height: 1.25; }"
         "p { margin: 0.45em 0; text-align: left; }"
         "blockquote { border-left: 3pt solid #888; padding-left: 10pt; color: #444; margin: 0.6em 0; }"
@@ -806,6 +806,11 @@ def open_ebook_as_pdf(
                     book_doc = None
 
         pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        del pdf_bytes
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:
+            pass
         doc_title = str(raw_meta.get("title") or "").strip() or stem
         doc_author = str(raw_meta.get("author") or "").strip()
         try:

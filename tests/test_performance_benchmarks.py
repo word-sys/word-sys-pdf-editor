@@ -883,6 +883,35 @@ class TestOcrStartupAndBatchBenchmarks(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(flush_count, 1)
 
+    def test_window_module_import_defers_on_demand_dialogs(self):
+        """Importing word_sys_pdf_editor.window keeps on-demand dialog modules unloaded."""
+        import json as _json
+        import subprocess
+        import sys
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "import json, sys\n"
+            "import word_sys_pdf_editor.window\n"
+            "mods = [\n"
+            "    'word_sys_pdf_editor.quick_guide_dialog',\n"
+            "    'word_sys_pdf_editor.protect_dialog',\n"
+            "    'word_sys_pdf_editor.stamp_manager',\n"
+            "    'word_sys_pdf_editor.split_view',\n"
+            "]\n"
+            "print(json.dumps({m: (m in sys.modules) for m in mods}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        loaded = _json.loads(proc.stdout.strip().splitlines()[-1])
+        for mod_name, is_loaded in loaded.items():
+            self.assertFalse(is_loaded, f"On-demand module {mod_name} should not be eagerly imported by window.py")
+
 
 if __name__ == "__main__":
     unittest.main()
