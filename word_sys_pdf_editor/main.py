@@ -106,6 +106,8 @@ class PdfEditorApplication(Adw.Application):
         )
         super().__init__(application_id=app_id, flags=flags, **kwargs)
         self.window = None
+        self._startup_recovery_done = False
+        self._pending_cli_files = False
 
         quit_action = Gio.SimpleAction.new('quit', None)
         quit_action.connect('activate', self.on_quit)
@@ -118,9 +120,21 @@ class PdfEditorApplication(Adw.Application):
             from .window import PdfEditorWindow
             self.window = PdfEditorWindow(application=self)
         self.window.present()
+        if not self._startup_recovery_done:
+            self._startup_recovery_done = True
+            has_cli = bool(self._pending_cli_files)
+            self._pending_cli_files = False
+
+            def _run_startup_recovery():
+                if self.window and hasattr(self.window, "initialize_recovery_and_session"):
+                    self.window.initialize_recovery_and_session(open_cli_files=has_cli)
+                return False
+
+            GLib.idle_add(_run_startup_recovery)
 
     def do_open(self, files, n_files, hint):
         """Handle opening PDF files passed via desktop file manager or D-Bus Open."""
+        self._pending_cli_files = bool(n_files and len(files) > 0)
         if not self.window:
             self.do_activate()
 
@@ -162,6 +176,7 @@ class PdfEditorApplication(Adw.Application):
                 sys.stdout.write(ver_line)
             return 0
 
+        self._pending_cli_files = bool(parsed.get("files") or parsed.get("synctex_forward"))
         self.do_activate()
         self._dispatch_cli_request(parsed)
         return 0

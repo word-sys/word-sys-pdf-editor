@@ -267,6 +267,30 @@ class PreferencesWindow(Adw.PreferencesWindow):
         self.auto_reload_row.set_activatable_widget(self.auto_reload_switch)
         self.behavior_group.add(self.auto_reload_row)
 
+        self.crash_recovery_row = Adw.ActionRow(
+            title=_escape_markup(_("prefs_crash_recovery_title")),
+            subtitle=_escape_markup(_("prefs_crash_recovery_subtitle")),
+        )
+        self.crash_recovery_switch = Gtk.Switch()
+        self.crash_recovery_switch.set_valign(Gtk.Align.CENTER)
+        self.crash_recovery_switch.set_active(bool(self.settings.get("crash_recovery_enabled", True)))
+        self.crash_recovery_switch.connect("notify::active", self._on_crash_recovery_toggled)
+        self.crash_recovery_row.add_suffix(self.crash_recovery_switch)
+        self.crash_recovery_row.set_activatable_widget(self.crash_recovery_switch)
+        self.behavior_group.add(self.crash_recovery_row)
+
+        self.restore_session_row = Adw.ActionRow(
+            title=_escape_markup(_("prefs_restore_session_title")),
+            subtitle=_escape_markup(_("prefs_restore_session_subtitle")),
+        )
+        self.restore_session_switch = Gtk.Switch()
+        self.restore_session_switch.set_valign(Gtk.Align.CENTER)
+        self.restore_session_switch.set_active(bool(self.settings.get("restore_previous_session", False)))
+        self.restore_session_switch.connect("notify::active", self._on_restore_session_toggled)
+        self.restore_session_row.add_suffix(self.restore_session_switch)
+        self.restore_session_row.set_activatable_widget(self.restore_session_switch)
+        self.behavior_group.add(self.restore_session_row)
+
         self.general_page.add(self.behavior_group)
 
         # SyncTeX & LaTeX integration group
@@ -892,6 +916,16 @@ class PreferencesWindow(Adw.PreferencesWindow):
         active = bool(switch.get_active())
         self.settings.set("auto_reload_modified_pdf", active)
 
+    def _on_crash_recovery_toggled(self, switch: Gtk.Switch, _pspec: Any) -> None:
+        if self._syncing_ui:
+            return
+        self.settings.set("crash_recovery_enabled", bool(switch.get_active()))
+
+    def _on_restore_session_toggled(self, switch: Gtk.Switch, _pspec: Any) -> None:
+        if self._syncing_ui:
+            return
+        self.settings.set("restore_previous_session", bool(switch.get_active()))
+
     def _on_synctex_enabled_toggled(self, switch: Gtk.Switch, _pspec: Any) -> None:
         if self._syncing_ui:
             return
@@ -1026,6 +1060,14 @@ class PreferencesWindow(Adw.PreferencesWindow):
                 bval = bool(value)
                 if self.auto_reload_switch.get_active() != bval:
                     self.auto_reload_switch.set_active(bval)
+            elif key == "crash_recovery_enabled":
+                bval = bool(value)
+                if self.crash_recovery_switch.get_active() != bval:
+                    self.crash_recovery_switch.set_active(bval)
+            elif key == "restore_previous_session":
+                bval = bool(value)
+                if self.restore_session_switch.get_active() != bval:
+                    self.restore_session_switch.set_active(bval)
             elif key == "synctex_enabled":
                 bval = bool(value)
                 if self.synctex_enabled_switch.get_active() != bval:

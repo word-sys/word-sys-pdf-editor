@@ -1,7 +1,7 @@
 import contextlib
 import copy
 import collections
-from typing import Optional, List, Dict, Tuple, Any
+from typing import Optional, List, Dict, Tuple, Any, Sequence
 from .undo_manager import (
     UndoManager, EditObjectCommand, AddObjectCommand, DeleteObjectCommand,
     RotatePageCommand, RotateObjectCommand, EditFormFieldCommand, AddFormFieldCommand,
@@ -65,6 +65,7 @@ from .split_view import SecondaryPdfViewport, normalize_split_orientation
 from .protect_dialog import ProtectDocumentDialog, DocumentUnlockDialog
 from .hardware import is_eco_mode_enabled, set_eco_mode_enabled, detect_hardware_spec
 from .settings_manager import DEFAULT_TOOL_COLORS, hex_to_rgb_tuple
+from .recovery_manager import RecoveryManager, RecoverySnapshot, SessionTabState
 
 
 _URL_RE = re.compile(r'(https?://[^\s]+|www\.[^\s]+)')
@@ -1207,6 +1208,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._syncing_image_opacity = False
         self._organizer_canvas_dirty = False
         self.image_toolbar_box = None
+        self.recovery_manager = RecoveryManager()
+        self._recovery_session_started = False
+        self._recovery_debounce_timer_id = None
+        self._recovery_dialog = None
+        self._recovery_write_in_progress = False
         self.palette_dock_manager = PaletteDockManager(editor_window=self)
 
         self._build_ui()
@@ -1245,6 +1251,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_synctex_pulse_timer_id",
             "_left_sidebar_width_save_timer_id",
             "_layout_verify_timer_id",
+            "_recovery_debounce_timer_id",
         ):
             tid = getattr(self, timer_attr, None)
             if tid is not None:
@@ -1309,6 +1316,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.organizer_view.clear()
             except Exception:
                 pass
+        if getattr(self, "_recovery_dialog", None) is not None:
+            try:
+                self._recovery_dialog.close()
+            except Exception:
+                pass
+            self._recovery_dialog = None
         if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
             try:
                 self.exit_presentation_mode(sync_page=False)
@@ -2175,6 +2188,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if getattr(self, "toc_sidebar", None) is not None and hasattr(self.toc_sidebar, "forget_session"):
             self.toc_sidebar.forget_session(target_sid)
+
+        if target_sid and not getattr(self, "_is_closing", False) and hasattr(self, "recovery_manager"):
+            try:
+                self.recovery_manager.clear_snapshot(target_sid)
+            except Exception:
+                pass
 
         self.sessions.remove(target_session)
 
@@ -6484,6 +6503,14 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             self.set_title(constants.APP_NAME)
             self.document_modified = False
 
+        if (
+            getattr(self, "_recovery_session_started", False)
+            and has_doc
+            and self.document_modified
+            and getattr(self, "_active_session", None) is not None
+        ):
+            self.schedule_recovery_snapshot(self._active_session)
+
         self._update_undo_redo_buttons()
 
     def on_about_activated(self, action, param):
@@ -9439,6 +9466,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         pass
                     self._update_tab_title(target_sess)
                     self.set_title(f"{constants.APP_NAME} - {target_sess.display_title}")
+                    if hasattr(self, "recovery_manager") and getattr(target_sess, "session_id", None):
+                        try:
+                            self.recovery_manager.clear_snapshot(target_sess.session_id)
+                        except Exception:
+                            pass
+                        target_sess._last_recovery_sig = None
                     if hasattr(self, '_update_external_reload_banner'):
                         self._update_external_reload_banner(target_sess)
                     if hasattr(self, '_attach_file_monitor_for_session'):
@@ -17847,6 +17880,271 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._batch_dialog = None
         return False
 
+    # ------------------------------------------------------------------
+    # Crash Recovery Snapshots & Session Restore
+    # ------------------------------------------------------------------
+    def _is_session_recoverable(self, session) -> bool:
+        if session is None:
+            return False
+        doc = getattr(session, "doc", None)
+        if doc is None or getattr(doc, "is_closed", False):
+            return False
+        if getattr(session, "is_ebook", False) is True:
+            return False
+        fp = str(getattr(session, "pdf_path", "") or "").lower()
+        if fp.endswith(".wspdf"):
+            return False
+        return bool(getattr(session, "is_modified", False))
+
+    def _session_snapshot_signature(self, session) -> tuple:
+        doc = getattr(session, "doc", None)
+        um = getattr(session, "undo_manager", None)
+        u_len = len(getattr(um, "undo_stack", ())) if um is not None else 0
+        r_len = len(getattr(um, "redo_stack", ())) if um is not None else 0
+        geom_rev = int(getattr(doc, "_ws_geom_rev", 0)) if doc is not None else 0
+        return (u_len, r_len, geom_rev, bool(getattr(session, "is_modified", False)))
+
+    def initialize_recovery_and_session(
+        self,
+        *,
+        open_cli_files: bool = False,
+        present_recovery_dialog: bool = True,
+    ) -> dict:
+        """Detect unclean exit, optionally prompt for crash recovery, and restore prior session tabs."""
+        from .recovery_dialog import CrashRecoveryDialog
+
+        unclean = bool(self.recovery_manager.has_unclean_exit())
+        snapshots = self.recovery_manager.list_recovery_snapshots() if unclean else []
+        self.recovery_manager.mark_session_started()
+        self._recovery_session_started = True
+
+        restored_tabs = 0
+        skipped_files: List[str] = []
+        if not open_cli_files and bool(get_setting("restore_previous_session", False)):
+            restored_tabs, skipped_files = self.restore_previous_session_tabs()
+
+        if unclean and snapshots:
+            dlg = CrashRecoveryDialog(
+                parent_window=self,
+                snapshots=snapshots,
+                on_restore_selected=self.restore_recovery_snapshots,
+                on_discard_all=self.discard_recovery_snapshots,
+            )
+            dlg.connect("destroy", lambda *_a: setattr(self, "_recovery_dialog", None))
+            self._recovery_dialog = dlg
+            if present_recovery_dialog:
+                dlg.present()
+
+        return {
+            "unclean_exit": unclean,
+            "recovery_count": len(snapshots),
+            "restored_tabs": restored_tabs,
+            "skipped_files": skipped_files,
+        }
+
+    def schedule_recovery_snapshot(self, session=None, delay_ms: Optional[int] = None) -> bool:
+        """Debounce background crash-recovery snapshot writes for a modified tab."""
+        if not getattr(self, "_recovery_session_started", False):
+            return False
+        if not bool(get_setting("crash_recovery_enabled", True)):
+            return False
+        target = session if session is not None else getattr(self, "_active_session", None)
+        if not self._is_session_recoverable(target):
+            return False
+        sig = self._session_snapshot_signature(target)
+        if getattr(target, "_last_recovery_sig", None) == sig:
+            return False
+
+        old_tid = getattr(self, "_recovery_debounce_timer_id", None)
+        if old_tid is not None:
+            try:
+                GLib.source_remove(old_tid)
+            except Exception:
+                pass
+            self._recovery_debounce_timer_id = None
+
+        wait_ms = int(delay_ms) if delay_ms is not None else (30000 if getattr(self, "is_eco_mode", False) else 15000)
+
+        def _flush():
+            self._recovery_debounce_timer_id = None
+            if not getattr(self, "_is_closed", False):
+                self.save_recovery_snapshot_for_session(target, async_write=True)
+            return False
+
+        self._recovery_debounce_timer_id = GLib.timeout_add(max(100, wait_ms), _flush)
+        return True
+
+    def save_recovery_snapshot_for_session(
+        self,
+        session=None,
+        *,
+        async_write: bool = True,
+    ) -> Optional[RecoverySnapshot]:
+        """Serialize and atomically write a recovery snapshot for a modified PDF session."""
+        target = session if session is not None else getattr(self, "_active_session", None)
+        if not self._is_session_recoverable(target):
+            return None
+        doc = target.doc
+        doc_lock = pdf_handler.get_doc_lock(doc)
+        try:
+            if doc_lock is not None:
+                with doc_lock:
+                    if getattr(doc, "is_closed", False):
+                        return None
+                    pdf_bytes = doc.tobytes(garbage=0)
+            else:
+                pdf_bytes = doc.tobytes(garbage=0)
+        except Exception:
+            return None
+        if not pdf_bytes:
+            return None
+
+        is_active = (target is getattr(self, "_active_session", None))
+        page_idx = int(getattr(self, "current_page_index", 0) or 0) if is_active else int(getattr(target, "current_page_index", 0) or 0)
+        zoom = float(getattr(self, "zoom_level", 1.0) or 1.0) if is_active else float(getattr(target, "zoom_level", 1.0) or 1.0)
+        orig_path = getattr(target, "pdf_path", None)
+        title = str(getattr(target, "display_title", "") or "").rstrip("*") or (os.path.basename(orig_path) if orig_path else _("recovery_untitled_doc"))
+        sid = str(getattr(target, "session_id", "") or "session")
+        sig = self._session_snapshot_signature(target)
+        target._last_recovery_sig = sig
+
+        if not async_write:
+            return self.recovery_manager.save_snapshot_bytes(
+                sid,
+                pdf_bytes,
+                original_path=orig_path,
+                display_title=title,
+                page_index=page_idx,
+                zoom_level=zoom,
+            )
+
+        def _worker():
+            self._recovery_write_in_progress = True
+            try:
+                self.recovery_manager.save_snapshot_bytes(
+                    sid,
+                    pdf_bytes,
+                    original_path=orig_path,
+                    display_title=title,
+                    page_index=page_idx,
+                    zoom_level=zoom,
+                )
+            except Exception:
+                pass
+            finally:
+                self._recovery_write_in_progress = False
+
+        threading.Thread(target=_worker, name="recovery-snapshot", daemon=True).start()
+        return None
+
+    def restore_recovery_snapshot(self, snapshot: RecoverySnapshot) -> bool:
+        """Restore a single recovered PDF snapshot into a modified tab without overwriting disk."""
+        if snapshot is None or not os.path.isfile(snapshot.snapshot_pdf):
+            return False
+        try:
+            raw = Path(snapshot.snapshot_pdf).read_bytes()
+            doc = fitz.open(stream=raw, filetype="pdf")
+            if len(doc) <= 0:
+                doc.close()
+                return False
+        except Exception:
+            return False
+
+        orig_path = snapshot.original_path if (snapshot.original_path and os.path.isfile(snapshot.original_path)) else None
+        target_p = max(0, min(len(doc) - 1, int(snapshot.page_index or 0)))
+        zoom = max(0.1, min(10.0, float(snapshot.zoom_level or 1.0)))
+
+        new_sess = self.create_session()
+        new_sess.doc = doc
+        new_sess.pdf_path = orig_path
+        new_sess.original_file_path = orig_path
+        new_sess.is_modified = True
+        new_sess.current_page_index = target_p
+        new_sess.zoom_level = zoom
+        if hasattr(new_sess, "document_modified"):
+            new_sess.document_modified = True
+        if not orig_path and snapshot.display_title:
+            new_sess.untitled_name = snapshot.display_title
+        self.sessions.append(new_sess)
+        self.set_active_session(new_sess)
+        self.document_modified = True
+        self.zoom_level = zoom
+        self._load_page(target_p, reload_objects=False)
+        self._update_tab_title(new_sess)
+        self._update_ui_state()
+        self.recovery_manager.clear_snapshot(snapshot.session_id)
+        return True
+
+    def restore_recovery_snapshots(
+        self,
+        selected: Sequence[RecoverySnapshot],
+        unselected: Sequence[RecoverySnapshot] = (),
+    ) -> int:
+        restored = 0
+        for snap in selected or ():
+            if self.restore_recovery_snapshot(snap):
+                restored += 1
+        for snap in unselected or ():
+            self.recovery_manager.clear_snapshot(snap.session_id)
+        if restored > 0 and getattr(self, "status_label", None):
+            self.status_label.set_text(_("recovery_status_restored", restored))
+        return restored
+
+    def discard_recovery_snapshots(self) -> None:
+        self.recovery_manager.clear_all_snapshots()
+
+    def collect_session_restore_state(self) -> Tuple[List[SessionTabState], int]:
+        """Collect open file-backed tabs with page indices and zoom levels."""
+        tabs: List[SessionTabState] = []
+        active_idx = 0
+        active_sess = getattr(self, "_active_session", None)
+        for sess in self.sessions:
+            if sess is None or getattr(sess, "is_ebook", False) is True:
+                continue
+            fp = getattr(sess, "pdf_path", None)
+            if not fp or not os.path.isabs(str(fp)) or not os.path.isfile(str(fp)):
+                continue
+            is_act = (sess is active_sess)
+            if is_act:
+                active_idx = len(tabs)
+                p_idx = int(getattr(self, "current_page_index", 0) or 0)
+                zoom = float(getattr(self, "zoom_level", 1.0) or 1.0)
+            else:
+                p_idx = int(getattr(sess, "current_page_index", 0) or 0)
+                zoom = float(getattr(sess, "zoom_level", 1.0) or 1.0)
+            tabs.append(SessionTabState(path=str(fp), page_index=p_idx, zoom_level=zoom))
+        return tabs, active_idx
+
+    def restore_previous_session_tabs(self) -> Tuple[int, List[str]]:
+        """Reopen surviving tabs from the prior session, skipping moved or deleted files."""
+        tabs, active_idx, skipped = self.recovery_manager.load_previous_session()
+        if not tabs:
+            if skipped and getattr(self, "status_label", None):
+                self.status_label.set_text(_("recovery_status_skipped_missing", len(skipped)))
+            return 0, skipped
+
+        opened_sessions: List[DocumentSession] = []
+        for idx, tab in enumerate(tabs):
+            try:
+                self.load_document(tab.path, target_page=tab.page_index, in_new_tab=(idx > 0 or bool(self.doc)))
+                sess = self.get_session_by_path(tab.path)
+                if sess is not None:
+                    sess.zoom_level = tab.zoom_level
+                    if sess is self._active_session:
+                        self.zoom_level = tab.zoom_level
+                        if hasattr(self, "update_zoom_label"):
+                            self.update_zoom_label()
+                    opened_sessions.append(sess)
+            except Exception:
+                skipped.append(tab.path)
+
+        if opened_sessions:
+            target = opened_sessions[max(0, min(len(opened_sessions) - 1, active_idx))]
+            self.set_active_session(target)
+        if skipped and getattr(self, "status_label", None):
+            self.status_label.set_text(_("recovery_status_skipped_missing", len(skipped)))
+        return len(opened_sessions), skipped
+
     def begin_streaming_ocr_session(
         self,
         language: str = "eng",
@@ -24280,11 +24578,36 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             except Exception:
                 pass
             self._batch_dialog = None
+        if getattr(self, "_recovery_dialog", None) is not None:
+            try:
+                self._recovery_dialog.close()
+            except Exception:
+                pass
+            self._recovery_dialog = None
 
         modified_sessions = [s for s in self.sessions if s and s.is_modified and s.doc is not None]
         for s in modified_sessions:
             if self.check_unsaved_changes(s):
                 return True
+        if getattr(self, "_recovery_debounce_timer_id", None) is not None:
+            try:
+                GLib.source_remove(self._recovery_debounce_timer_id)
+            except Exception:
+                pass
+            self._recovery_debounce_timer_id = None
+        if getattr(self, "_recovery_session_started", False) and hasattr(self, "recovery_manager"):
+            try:
+                if bool(get_setting("restore_previous_session", False)):
+                    tabs, active_idx = self.collect_session_restore_state()
+                    self.recovery_manager.save_previous_session(tabs, active_index=active_idx)
+                else:
+                    self.recovery_manager.clear_previous_session()
+            except Exception:
+                pass
+            try:
+                self.recovery_manager.mark_clean_exit()
+            except Exception:
+                pass
         self._is_closing = True
         if getattr(self, "palette_dock_manager", None) is not None:
             try:
@@ -24296,6 +24619,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.organizer_view.clear()
             except Exception:
                 pass
+        if getattr(self, "_recovery_dialog", None) is not None:
+            try:
+                self._recovery_dialog.close()
+            except Exception:
+                pass
+            self._recovery_dialog = None
         if hasattr(self, "is_presentation_mode_active") and self.is_presentation_mode_active():
             try:
                 self.exit_presentation_mode(sync_page=False)

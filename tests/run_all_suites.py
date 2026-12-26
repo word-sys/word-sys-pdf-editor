@@ -90,6 +90,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_worker_handles_and_scroll_priority.py",
         "test_native_memory_and_handle_cleanup.py",
         "test_lifecycle_and_dialog_cleanup.py",
+        "test_crash_recovery.py",
         "test_thumbnail_lru_and_model_ram.py",
         "test_undo_budget_and_memory_spikes.py",
         "test_repaint_lut_filters_and_print.py",
