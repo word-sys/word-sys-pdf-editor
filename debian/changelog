@@ -1,6 +1,6 @@
 word-sys-pdf-editor (1.14.0) bookworm; urgency=medium
 
-  * Expanded native pure-Python anyconvert export suite from 5 to 15 formats (DOCX, PPTX, ODT, ODP, RTF, TXT, HTML5, Markdown GFM, EPUB 3, SVG, Typst, LaTeX, JSON AST, CSV, and XLSX) with upgraded anyconvert>=0.1.16
+  * Expanded native pure-Python anyconvert export suite from 5 to 15 formats (DOCX, PPTX, ODT, ODP, RTF, TXT, HTML5, Markdown GFM, EPUB 3, SVG, Typst, LaTeX, JSON AST, CSV, and XLSX) with upgraded anyconvert>=0.1.17
   * Added built-in E-Book Reader & conversion engine supporting EPUB 3, FB2, MOBI, HTML, CBZ, XPS, SVG, Markdown, TXT, DOCX, ODT, and RTF with reflow typography, reading progress percentage, position restore, and one-click PDF/EPUB conversion
   * Added dedicated Export OCR to Searchable PDF workflow with optional plain-text sidecar and Scan Cleanup & Auto-Deskew engine (border trim, paper whitening, despeckle, adaptive grayscale/B&W)
   * Added configurable default colors for text and annotation tools in Preferences and overhauled Sticky Notes (fixed Trash deletion, enabled View & Edit Mode access, interactive drag-move and aspect-ratio resize)

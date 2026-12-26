@@ -62,8 +62,8 @@
             "sources": [
                 {
                     "type": "file",
-                    "url": "https://files.pythonhosted.org/packages/d7/ef/4dba3407a7183c823fd89d3751564063b7593fe1dcbe961af938db9a0970/anyconvert-0.1.16-py3-none-any.whl",
-                    "sha256": "79fb0096acd254be1e3ee306aef82746cf657f73531aa5186b8bff45289ea8a4"
+                    "url": "https://files.pythonhosted.org/packages/4b/44/86da912dcff06aed4f3e3a4d80d7da7b519df24bfa1f1424aef04182b431/anyconvert-0.1.17-py3-none-any.whl",
+                    "sha256": "dc001e7521433b22c86053ab4afd121aa676a8fe763972583f2aaefc25336635"
                 }
             ]
         },

@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - **Expanded `anyconvert` Export Suite (15 Formats)**:
-  - Upgraded to `anyconvert>=0.1.16` and exposed all 15 export formats grouped by category: Office & Documents (`DOCX`, `PPTX`, `ODT`, `ODP`, `RTF`, `TXT`), Web & Publishing (`HTML5`, `Markdown GFM`, `EPUB 3`, `SVG`), Typesetting & Structured (`Typst`, `LaTeX`, `JSON AST`), and Tabular / Data (`CSV`, `XLSX`).
+  - Upgraded to `anyconvert>=0.1.17` and exposed all 15 export formats grouped by category: Office & Documents (`DOCX`, `PPTX`, `ODT`, `ODP`, `RTF`, `TXT`), Web & Publishing (`HTML5`, `Markdown GFM`, `EPUB 3`, `SVG`), Typesetting & Structured (`Typst`, `LaTeX`, `JSON AST`), and Tabular / Data (`CSV`, `XLSX`).
 - **Built-In E-Book Reader & Reflow Engine**:
   - Open `EPUB 3`, `FB2`, `MOBI`, `HTML`, `CBZ`, `XPS`, `SVG`, `Markdown`, `TXT`, `DOCX`, `ODT`, and `RTF` directly with adjustable font family, size, line height, margins, live reading progress percentage, reading-position restore, multi-script Noto CJK/Arabic/Devanagari CSS fallbacks, and one-click conversion to/from PDF.
 - **Export OCR to Searchable PDF & Scan Cleanup Engine**:

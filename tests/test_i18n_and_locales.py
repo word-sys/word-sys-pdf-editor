@@ -100,7 +100,7 @@ class TestI18n(unittest.TestCase):
             for anc in anchors:
                 self.assertIn(anc, content, f"{fname} missing anchor {anc}")
             self.assertIn("1.14.0", content, f"{fname} missing v1.14.0")
-            self.assertIn("anyconvert>=0.1.16", content, f"{fname} missing anyconvert>=0.1.16")
+            self.assertIn("anyconvert>=0.1.17", content, f"{fname} missing anyconvert>=0.1.17")
             self.assertNotIn("1.13.0", content, f"{fname} contains stale 1.13.0")
             self.assertIn("<details>", content, f"{fname} missing collapsible <details>")
             self.assertIn("[!CAUTION]", content, f"{fname} missing [!CAUTION] alert")
