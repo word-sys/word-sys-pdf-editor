@@ -1,24 +1,57 @@
 import argparse
+import io
 import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import unquote, urlparse
 
-import gi
-gi.require_version('Gtk', '4.0')
-gi.require_version('Adw', '1')
-from gi.repository import Gtk, Gio, GLib, Adw
-
+from .cli_engine import is_headless_cli_invocation, run_cli
 from .constants import APP_VERSION
 from .synctex_engine import parse_synctex_forward_arg
+
+if not (
+    __name__ == "__main__"
+    and (
+        is_headless_cli_invocation(sys.argv[1:])
+        or "--help" in sys.argv[1:]
+        or "-h" in sys.argv[1:]
+        or "--version" in sys.argv[1:]
+    )
+):
+    import gi
+    gi.require_version('Gtk', '4.0')
+    gi.require_version('Adw', '1')
+    from gi.repository import Gtk, Gio, GLib, Adw
+else:
+    gi = None  # type: ignore[assignment]
+    Gtk = None  # type: ignore[assignment]
+    Gio = None  # type: ignore[assignment]
+    GLib = None  # type: ignore[assignment]
+    Adw = None  # type: ignore[assignment]
 
 
 CLI_HELP_TEXT = (
     "Usage: word-sys-pdf-editor [OPTIONS] [PDF_FILE...]\n"
     "\n"
-    "Options:\n"
+    "GUI Options:\n"
     "  --synctex-forward LINE:COL:TEX_PATH  Jump to SyncTeX location in PDF_FILE\n"
     "  -p, --page PAGE_NUM                  Open PDF_FILE at 1-based page PAGE_NUM\n"
+    "  --gui-action {new,merge,compare}     Launch GUI and trigger an action directly\n"
+    "\n"
+    "Headless CLI Commands (no GUI launched):\n"
+    "  --info PDF...                        Inspect metadata, pages, TOC, fonts, and forms\n"
+    "  --merge PDF1 PDF2... -o OUT.pdf      Merge multiple PDFs into OUT.pdf\n"
+    "  --split PDF -o OUT_DIR               Split PDF into OUT_DIR (--ranges/--chunk-size/--by-bookmarks)\n"
+    "  --compress PDF -o OUT.pdf            Compress PDF (--preset balanced|maximum|high|lossless|max_bw)\n"
+    "  --ocr PDF -o OUT.pdf                 OCR PDF to searchable PDF (--lang, --dpi, --pages, --sidecar-txt)\n"
+    "  --export PDF -o OUT.ext              Export PDF via anyconvert (--format, --mode, --pages)\n"
+    "\n"
+    "Headless CLI Options:\n"
+    "  -o, --output PATH                    Destination file or directory path\n"
+    "  -f, --force                          Allow overwriting existing output files\n"
+    "  --json                               Emit structured JSON output\n"
+    "  -q, --quiet                          Suppress non-error stdout messages\n"
+    "  --password PASS                      Password for encrypted input PDFs\n"
     "  --version                            Print version and exit\n"
     "  -h, --help                           Show this help message and exit\n"
 )
@@ -55,6 +88,7 @@ def parse_cli_arguments(
     parser.add_argument("--version", action="store_true", dest="show_version")
     parser.add_argument("--synctex-forward", dest="synctex_forward", default=None)
     parser.add_argument("-p", "--page", dest="page", default=None)
+    parser.add_argument("--gui-action", dest="gui_action", choices=("new", "merge", "compare"), default=None)
     parser.add_argument("files", nargs="*")
 
     ns, _unknown = parser.parse_known_args(list(argv))
@@ -90,12 +124,17 @@ def parse_cli_arguments(
         "files": resolved_files,
         "page_index": page_index,
         "synctex_forward": synctex_tuple,
+        "gui_action": ns.gui_action,
+        "headless_cli": is_headless_cli_invocation(argv),
         "show_help": bool(ns.show_help),
         "show_version": bool(ns.show_version),
     }
 
 
-class PdfEditorApplication(Adw.Application):
+_AdwAppBase = Adw.Application if Adw is not None else object
+
+
+class PdfEditorApplication(_AdwAppBase):
     """The main GTK4/libadwaita application class for the PDF Editor."""
     def __init__(self, **kwargs):
         """Initialise application and basic menu actions."""
@@ -176,7 +215,32 @@ class PdfEditorApplication(Adw.Application):
                 sys.stdout.write(ver_line)
             return 0
 
-        self._pending_cli_files = bool(parsed.get("files") or parsed.get("synctex_forward"))
+        if parsed.get("headless_cli"):
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            code = run_cli(
+                raw_args[1:] if len(raw_args) > 1 else [],
+                cwd=cwd,
+                stdout=out_buf,
+                stderr=err_buf,
+            )
+            out_text = out_buf.getvalue()
+            err_text = err_buf.getvalue()
+            if out_text:
+                try:
+                    command_line.print_literal(out_text)
+                except Exception:
+                    sys.stdout.write(out_text)
+            if err_text:
+                try:
+                    command_line.print_printerr_literal(err_text)
+                except Exception:
+                    sys.stderr.write(err_text)
+            return int(code)
+
+        self._pending_cli_files = bool(
+            parsed.get("files") or parsed.get("synctex_forward") or parsed.get("gui_action")
+        )
         self.do_activate()
         self._dispatch_cli_request(parsed)
         return 0
@@ -198,6 +262,21 @@ class PdfEditorApplication(Adw.Application):
         files = parsed.get("files") or []
         synctex_forward = parsed.get("synctex_forward")
         page_index = parsed.get("page_index")
+        gui_action = parsed.get("gui_action")
+
+        if gui_action == "new":
+            _invoke(self.window.activate_action, "new", None)
+            return True
+        if gui_action == "merge":
+            for path in files:
+                _invoke(self.window.open_or_focus_document, path, None)
+            _invoke(self.window.activate_action, "merge_documents", None)
+            return True
+        if gui_action == "compare":
+            for path in files:
+                _invoke(self.window.open_or_focus_document, path, None)
+            _invoke(self.window.activate_action, "compare_pdfs", None)
+            return True
 
         if synctex_forward is not None:
             st_line, st_col, st_tex = synctex_forward
@@ -280,8 +359,18 @@ def _suppress_glib_noise():
 
 
 def main():
-    """Run the Adw application."""
-    import os, locale
+    """Run headless CLI commands or the Adw GUI application."""
+    raw_args = sys.argv[1:]
+    if is_headless_cli_invocation(raw_args):
+        return run_cli(raw_args)
+    if "-h" in raw_args or "--help" in raw_args:
+        sys.stdout.write(CLI_HELP_TEXT)
+        return 0
+    if "--version" in raw_args:
+        sys.stdout.write(f"word-sys-pdf-editor {APP_VERSION}\n")
+        return 0
+
+    import locale
     from .i18n import get_language
     lang = get_language()
     if lang == "tr":
@@ -307,3 +396,7 @@ def main():
     Gtk.Window.set_default_icon_name("f-pv1")
     app = PdfEditorApplication()
     return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

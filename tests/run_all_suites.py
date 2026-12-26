@@ -42,6 +42,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_page_organizer.py",
         "test_batch_processing.py",
         "test_pdfa_preflight.py",
+        "test_cli_and_desktop_actions.py",
     ],
     "signatures": [
         "test_signatures_and_security.py",

@@ -11,3 +11,16 @@ Keywords=PDF;Editor;Text;word-sys;
 MimeType=application/pdf;
 StartupNotify=true
 StartupWMClass=io.github.word_sys.word-sys-pdf-editor
+Actions=new-document;merge-pdfs;compare-pdfs;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=word-sys-pdf-editor --gui-action new
+
+[Desktop Action merge-pdfs]
+Name=Merge PDFs
+Exec=word-sys-pdf-editor --gui-action merge
+
+[Desktop Action compare-pdfs]
+Name=Compare PDFs
+Exec=word-sys-pdf-editor --gui-action compare
