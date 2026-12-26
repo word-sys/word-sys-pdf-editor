@@ -380,3 +380,125 @@ def test_headless_cli_subprocess_without_display(tmp_path):
     data = json.loads(proc.stdout)
     assert data["documents"][0]["pages"] == 2
     assert data["documents"][0]["metadata"]["title"] == "Headless Test"
+
+
+def test_cli_pdfa_watermark_extract_tables_and_version_flags(tmp_path):
+    """Verify --pdfa, --watermark, --extract-tables, -V, --version, and --help work headlessly."""
+    import fitz
+
+    src = _make_pdf(tmp_path / "cli_ext.pdf", pages=2, text_prefix="Report")
+
+    # 1. --pdfa 2b and 3b with --json
+    out_2b = tmp_path / "out_2b.pdf"
+    buf_2b = io.StringIO()
+    assert run_cli(
+        ["--pdfa", str(src), "-o", str(out_2b), "--profile", "2b", "--json"],
+        stdout=buf_2b,
+        stderr=io.StringIO(),
+    ) == EXIT_OK
+    data_2b = json.loads(buf_2b.getvalue())
+    assert data_2b["profile"] == "PDF/A-2b"
+    assert out_2b.is_file()
+
+    out_3b = tmp_path / "out_3b.pdf"
+    assert run_cli(
+        ["--pdfa", str(src), "-o", str(out_3b), "--profile", "3b", "--keep-annotations"],
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+    ) == EXIT_OK
+    assert out_3b.is_file()
+
+    # 2. --watermark (Chinese text, tiled, behind)
+    out_wm = tmp_path / "out_wm.pdf"
+    buf_wm = io.StringIO()
+    assert run_cli(
+        [
+            "--watermark",
+            str(src),
+            "-o",
+            str(out_wm),
+            "--text",
+            "机密",
+            "--tiled",
+            "--behind",
+            "--opacity",
+            "0.3",
+            "--angle",
+            "30",
+            "--color",
+            "#cc0000",
+            "--json",
+        ],
+        stdout=buf_wm,
+        stderr=io.StringIO(),
+    ) == EXIT_OK
+    wm_data = json.loads(buf_wm.getvalue())
+    assert wm_data["pages_watermarked"] == 2
+    assert wm_data["tiled"] is True
+    assert wm_data["overlay"] is False
+    with fitz.open(str(out_wm)) as wm_doc:
+        assert "机密" in (wm_doc[0].get_text() or "")
+
+    # 3. --extract-tables to CSV and XLSX
+    tbl_pdf = tmp_path / "table_src.pdf"
+    tdoc = fitz.open()
+    pg = tdoc.new_page(width=400, height=300)
+    xs = [40, 160, 280]
+    ys = [40, 70, 100, 130]
+    for y in ys:
+        pg.draw_line((xs[0], y), (xs[-1], y), color=(0, 0, 0), width=1.0)
+    for x in xs:
+        pg.draw_line((x, ys[0]), (x, ys[-1]), color=(0, 0, 0), width=1.0)
+    rows = [("Name", "Qty"), ("Pen", "10"), ("Book", "5")]
+    for r_i, (c0, c1) in enumerate(rows):
+        pg.insert_text((xs[0] + 6, ys[r_i] + 20), c0, fontsize=11)
+        pg.insert_text((xs[1] + 6, ys[r_i] + 20), c1, fontsize=11)
+    tdoc.save(str(tbl_pdf))
+    tdoc.close()
+
+    out_csv = tmp_path / "tables.csv"
+    buf_csv = io.StringIO()
+    assert run_cli(
+        ["--extract-tables", str(tbl_pdf), "-o", str(out_csv), "--json"],
+        stdout=buf_csv,
+        stderr=io.StringIO(),
+    ) == EXIT_OK
+    csv_data = json.loads(buf_csv.getvalue())
+    assert csv_data["table_count"] >= 1
+    assert out_csv.is_file()
+    assert "Pen" in out_csv.read_text(encoding="utf-8")
+
+    out_xlsx = tmp_path / "tables.xlsx"
+    assert run_cli(
+        ["--extract-tables", str(tbl_pdf), "-o", str(out_xlsx), "--layout", "per_table"],
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+    ) == EXIT_OK
+    assert out_xlsx.is_file() and out_xlsx.stat().st_size > 0
+
+    # 4. -V / --version / --help without DISPLAY
+    env = dict(os.environ)
+    env["DISPLAY"] = ""
+    env["WAYLAND_DISPLAY"] = ""
+    for flag in ("-V", "--version"):
+        v_proc = subprocess.run(
+            [sys.executable, "-m", "word_sys_pdf_editor.main", flag],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert v_proc.returncode == 0
+        assert "word-sys-pdf-editor" in v_proc.stdout
+    h_proc = subprocess.run(
+        [sys.executable, "-m", "word_sys_pdf_editor.main", "--help"],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert h_proc.returncode == 0
+    for kw in ("--pdfa", "--watermark", "--extract-tables"):
+        assert kw in h_proc.stdout

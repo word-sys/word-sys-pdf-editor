@@ -255,6 +255,7 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
         PaletteItem("action:open", _("btn_open"), cat_action, _sc("action.open"), keywords="open file pdf load", callback=lambda: _activate_action("open"), priority=20),
         PaletteItem("action:batch_processing", _("menu_batch_processing"), cat_action, "", keywords="batch queue bulk folder compress ocr watermark protect flatten scan cleanup convert export", callback=lambda: _activate_action("batch_processing"), priority=18),
         PaletteItem("action:preferences", _("menu_preferences"), cat_action, _sc("action.preferences"), keywords="settings options config preferences", callback=lambda: _activate_action("preferences"), priority=15),
+        PaletteItem("action:keyboard_shortcuts", _("prefs_page_shortcuts"), cat_action, "", keywords="keyboard shortcuts hotkeys keybindings remap preferences", callback=lambda: editor_window.on_preferences_activated(page_name="shortcuts") if hasattr(editor_window, "on_preferences_activated") else _activate_action("preferences"), priority=14),
         PaletteItem("action:quick_guide", _("menu_quick_guide"), cat_action, _sc("action.quick_guide"), keywords="help manual guide shortcuts", callback=lambda: _activate_action("quick_guide"), priority=10),
         PaletteItem("view:night", _("reading_mode_night"), cat_view, _sc("action.toggle_night_reading"), keywords="night dark invert reading mode theme", callback=lambda: _activate_action("toggle_night_reading"), priority=18),
         PaletteItem("view:normal", _("reading_mode_normal"), cat_view, "", keywords="normal reading color filter reset", callback=lambda: _activate_action("reading_color_mode", GLib.Variant.new_string("normal")), priority=8),
@@ -320,6 +321,11 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
             PaletteItem("action:protect", _("protect_document"), cat_action, "", keywords="encrypt password lock vault protect", callback=lambda: _activate_action("protect_document"), priority=12),
             PaletteItem("action:nav_back", _("nav_back_tip"), cat_view, _sc("action.nav_back"), keywords="back history navigate previous", callback=lambda: _activate_action("nav_back"), priority=10),
             PaletteItem("action:nav_forward", _("nav_forward_tip"), cat_view, _sc("action.nav_forward"), keywords="forward history navigate next", callback=lambda: _activate_action("nav_forward"), priority=10),
+            PaletteItem("tool:sticky_note", _("tool_sticky_note"), cat_tool, _sc("tool.sticky_note"), keywords="sticky note comment annotation memo pin", callback=lambda: (
+                getattr(editor_window, "view_sticky_note_btn").set_active(True)
+                if getattr(editor_window, "view_sticky_note_btn", None) is not None and hasattr(getattr(editor_window, "view_sticky_note_btn"), "set_active")
+                else setattr(editor_window, "view_tool_mode", "add_sticky_note")
+            ), priority=13),
         ])
         if in_edit:
             if not is_eb:
@@ -337,7 +343,7 @@ def build_window_palette_items(editor_window) -> List[PaletteItem]:
                         "view:page_organizer",
                         _("menu_page_organizer"),
                         cat_view,
-                        "",
+                        _sc("action.toggle_page_organizer"),
                         keywords="organizer arranger grid thumbnails reorder reverse interleave duplex pages bulk",
                         callback=lambda: _activate_action("toggle_page_organizer"),
                         priority=21,

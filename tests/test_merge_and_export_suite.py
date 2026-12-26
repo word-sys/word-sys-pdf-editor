@@ -2276,6 +2276,52 @@ class TestAnyConvertIntegration(unittest.TestCase):
             rich_doc.close()
 
 
+class TestMultiFileDropPrompt(unittest.TestCase):
+    def test_on_drop_multiple_pdfs_triggers_prompt_and_merge_preload(self):
+        from unittest.mock import MagicMock, patch
+        from word_sys_pdf_editor.window import PdfEditorWindow
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = os.path.join(tmpdir, "one.pdf")
+            p2 = os.path.join(tmpdir, "two.pdf")
+            for p, txt in ((p1, "One"), (p2, "Two")):
+                d = fitz.open()
+                pg = d.new_page(width=200, height=200)
+                pg.insert_text((20, 40), txt)
+                d.save(p)
+                d.close()
+
+            mock_win = MagicMock(spec=PdfEditorWindow)
+            mock_win.doc = None
+            res = PdfEditorWindow.on_drop(mock_win, None, [p1, p2], 0, 0)
+            self.assertTrue(res)
+            mock_win._offer_multi_pdf_drop_action.assert_called_once_with([p1, p2])
+
+            # Test Open in Separate Tabs and Merge into One PDF response callbacks
+            captured_cb = {}
+
+            def _fake_dialog(**kwargs):
+                captured_cb["on_response"] = kwargs["on_response"]
+                return MagicMock()
+
+            mock_win.load_document.reset_mock()
+            with patch("word_sys_pdf_editor.ui_components.ModernMessageDialog", side_effect=_fake_dialog), \
+                 patch("word_sys_pdf_editor.window.GLib.idle_add", side_effect=lambda fn, *a: fn(*a)):
+                PdfEditorWindow._offer_multi_pdf_drop_action(mock_win, [p1, p2], present=False)
+                captured_cb["on_response"](Gtk.ResponseType.NO, False)
+                self.assertEqual(mock_win.load_document.call_count, 2)
+
+            if Gdk.Display.get_default() is not None:
+                dlg = MergeDialog(parent_window=None, initial_paths=[p1, p2])
+                try:
+                    self.assertEqual(len(dlg.target_panel.pages), 2)
+                    self.assertEqual(dlg.target_panel.pages[0]["source_path"], p1)
+                    self.assertEqual(dlg.target_panel.pages[1]["source_path"], p2)
+                finally:
+                    dlg.cleanup()
+                    dlg.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
 

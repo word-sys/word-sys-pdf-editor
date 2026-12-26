@@ -55,6 +55,15 @@ class EbookReaderBar(Gtk.Box):
         self.format_badge_label.set_margin_end(4)
         self.append(self.format_badge_label)
 
+        self.progress_label = Gtk.Label(label="")
+        self.progress_label.add_css_class("caption")
+        self.progress_label.add_css_class("dim-label")
+        self.progress_label.add_css_class("numeric")
+        self.progress_label.set_valign(Gtk.Align.CENTER)
+        self.progress_label.set_margin_end(4)
+        self.progress_label.set_visible(False)
+        self.append(self.progress_label)
+
         # Reflow controls (hidden for fixed-layout formats like CBZ/XPS/SVG)
         self.reflow_controls_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.reflow_controls_box.set_valign(Gtk.Align.CENTER)
@@ -133,13 +142,28 @@ class EbookReaderBar(Gtk.Box):
         self.convert_pdf_btn.connect("clicked", self._on_convert_clicked)
         self.append(self.convert_pdf_btn)
 
+    def update_reading_progress(self, page_index: int, page_count: int) -> None:
+        """Update reading progress percentage badge (e.g. '34%')."""
+        total = int(page_count or 0)
+        if total <= 0:
+            self.progress_label.set_text("")
+            self.progress_label.set_visible(False)
+            return
+        clamped = max(0, min(total - 1, int(page_index or 0)))
+        pct = 100 if total == 1 else int(round(((clamped + 1) / total) * 100))
+        self.progress_label.set_text(f"{pct}%")
+        self.progress_label.set_visible(True)
+
     def configure_for_ebook(
         self,
         ebook_meta: Optional[EbookMetadata],
         reading_mode: str = "normal",
+        page_index: int = 0,
+        page_count: int = 0,
     ) -> None:
         """Show and synchronize the reader bar for an active ebook session, or hide if None."""
         if ebook_meta is None:
+            self.update_reading_progress(0, 0)
             self.set_visible(False)
             return
         self.format_badge_label.set_text(
@@ -148,6 +172,7 @@ class EbookReaderBar(Gtk.Box):
         self.reflow_controls_box.set_visible(bool(ebook_meta.is_reflowable))
         self.sync_settings(ebook_meta.reader_settings)
         self.sync_reading_mode(reading_mode)
+        self.update_reading_progress(page_index, page_count)
         self.set_visible(True)
 
     def sync_settings(self, settings: EbookReaderSettings) -> None:

@@ -25,6 +25,9 @@ HEADLESS_CLI_FLAGS = frozenset(
         "--compress",
         "--ocr",
         "--export",
+        "--pdfa",
+        "--watermark",
+        "--extract-tables",
     }
 )
 
@@ -71,6 +74,9 @@ def build_cli_parser() -> argparse.ArgumentParser:
     cmd_group.add_argument("--compress", action="store_true", help="Compress a PDF into --output")
     cmd_group.add_argument("--ocr", action="store_true", help="Run OCR and export searchable PDF to --output")
     cmd_group.add_argument("--export", action="store_true", help="Export a PDF via anyconvert to --output")
+    cmd_group.add_argument("--pdfa", action="store_true", help="Convert PDF to archival PDF/A-2b or PDF/A-3b into --output")
+    cmd_group.add_argument("--watermark", action="store_true", help="Apply text watermark to PDF into --output")
+    cmd_group.add_argument("--extract-tables", action="store_true", dest="extract_tables", help="Detect and export tables from PDF into --output")
 
     # Shared options
     parser.add_argument("-o", "--output", dest="output", default=None)
@@ -112,6 +118,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--extract-images", action="store_true", dest="extract_images")
     parser.add_argument("--tables-only", action="store_true", dest="tables_only")
+
+    # PDF/A options
+    parser.add_argument("--profile", dest="pdfa_profile", choices=("2b", "3b"), default="2b")
+    parser.add_argument("--keep-annotations", action="store_true", dest="keep_annotations")
+    parser.add_argument("--keep-forms", action="store_true", dest="keep_forms")
+
+    # Watermark options
+    parser.add_argument("--text", dest="wm_text", default=None)
+    parser.add_argument("--font-size", dest="wm_font_size", type=float, default=48.0)
+    parser.add_argument("--opacity", dest="wm_opacity", type=float, default=0.25)
+    parser.add_argument("--angle", dest="wm_angle", type=float, default=45.0)
+    parser.add_argument("--tiled", action="store_true", dest="wm_tiled")
+    parser.add_argument("--behind", action="store_true", dest="wm_behind")
+    parser.add_argument("--color", dest="wm_color", default="#808080")
+
+    # Table extraction options
+    parser.add_argument("--strategy", dest="table_strategy", choices=("lines", "text"), default="lines")
+    parser.add_argument("--layout", dest="table_layout", choices=("combined", "per_table"), default="combined")
 
     parser.add_argument("inputs", nargs="*")
     return parser
@@ -689,6 +713,267 @@ def _cmd_export(
     return EXIT_OK, payload, plain
 
 
+def _parse_hex_rgb(color_hex: str, fallback: Tuple[float, float, float] = (0.5, 0.5, 0.5)) -> Tuple[float, float, float]:
+    raw = str(color_hex or "").strip().lstrip("#")
+    if len(raw) == 6:
+        try:
+            r = int(raw[0:2], 16) / 255.0
+            g = int(raw[2:4], 16) / 255.0
+            b = int(raw[4:6], 16) / 255.0
+            return (r, g, b)
+        except ValueError:
+            pass
+    return fallback
+
+
+def _cmd_pdfa(
+    inputs: List[str],
+    output: Optional[str],
+    force: bool,
+    password: str,
+    profile_code: str,
+    keep_annotations: bool,
+    keep_forms: bool,
+) -> Tuple[int, Dict[str, Any], List[str]]:
+    if len(inputs) != 1:
+        return _error_result("pdfa", EXIT_USAGE, "--pdfa requires exactly 1 input PDF file.")
+    if not output:
+        return _error_result("pdfa", EXIT_USAGE, "--pdfa requires -o/--output destination path.")
+    src_path = inputs[0]
+    missing = _check_inputs_exist([src_path])
+    if missing:
+        return _error_result("pdfa", EXIT_NOT_FOUND, f"Input file not found: {missing}")
+    final_output = output if output.lower().endswith(".pdf") else f"{output}.pdf"
+    existing = _check_overwrite_allowed([final_output], force)
+    if existing:
+        return _error_result(
+            "pdfa",
+            EXIT_EXISTS,
+            f"Output file already exists (use --force to overwrite): {existing}",
+        )
+
+    from . import pdfa_engine
+
+    profile = pdfa_engine.PROFILE_PDFA_3B if profile_code == "3b" else pdfa_engine.PROFILE_PDFA_2B
+    opts = pdfa_engine.PdfAExportOptions(
+        profile=profile,
+        flatten_annotations=not keep_annotations,
+        flatten_forms=not keep_forms,
+    )
+    try:
+        doc = _open_pdf(src_path, password=password)
+    except Exception as exc:
+        return _error_result("pdfa", EXIT_ERROR, str(exc))
+    try:
+        ok, report, err = pdfa_engine.export_pdfa_copy(doc, final_output, options=opts)
+    finally:
+        doc.close()
+    if not ok:
+        return _error_result("pdfa", EXIT_ERROR, err or "PDF/A export failed.")
+
+    out_bytes = int(os.path.getsize(final_output)) if os.path.isfile(final_output) else 0
+    overall = str(getattr(report, "overall_status", "unknown")) if report is not None else "unknown"
+    payload = {
+        "ok": True,
+        "command": "pdfa",
+        "exit_code": EXIT_OK,
+        "input": src_path,
+        "output": final_output,
+        "profile": profile,
+        "overall_status": overall,
+        "output_bytes": out_bytes,
+    }
+    plain = [f"Exported {profile}: {src_path} -> {final_output} (status: {overall}, {out_bytes} bytes)"]
+    return EXIT_OK, payload, plain
+
+
+def _cmd_watermark(
+    inputs: List[str],
+    output: Optional[str],
+    force: bool,
+    password: str,
+    wm_text: Optional[str],
+    font_size: float,
+    opacity: float,
+    angle: float,
+    tiled: bool,
+    behind: bool,
+    color_hex: str,
+    pages_spec: Optional[str],
+) -> Tuple[int, Dict[str, Any], List[str]]:
+    if len(inputs) != 1:
+        return _error_result("watermark", EXIT_USAGE, "--watermark requires exactly 1 input PDF file.")
+    if not output:
+        return _error_result("watermark", EXIT_USAGE, "--watermark requires -o/--output destination path.")
+    if not wm_text or not str(wm_text).strip():
+        return _error_result("watermark", EXIT_USAGE, "--watermark requires non-empty --text value.")
+    src_path = inputs[0]
+    missing = _check_inputs_exist([src_path])
+    if missing:
+        return _error_result("watermark", EXIT_NOT_FOUND, f"Input file not found: {missing}")
+    final_output = output if output.lower().endswith(".pdf") else f"{output}.pdf"
+    existing = _check_overwrite_allowed([final_output], force)
+    if existing:
+        return _error_result(
+            "watermark",
+            EXIT_EXISTS,
+            f"Output file already exists (use --force to overwrite): {existing}",
+        )
+
+    from . import pdf_handler
+
+    try:
+        doc = _open_pdf(src_path, password=password)
+    except Exception as exc:
+        return _error_result("watermark", EXIT_ERROR, str(exc))
+    try:
+        total_pages = int(len(doc))
+        if pages_spec:
+            target_pages = pdf_handler.resolve_batch_target_pages(
+                page_count=total_pages,
+                current_page=0,
+                scope="custom",
+                custom_range=pages_spec,
+            )
+        else:
+            target_pages = list(range(total_pages))
+        if not target_pages:
+            return _error_result("watermark", EXIT_USAGE, "No valid target pages matched --pages.")
+        rgb = _parse_hex_rgb(color_hex)
+        ok, count, err = pdf_handler.apply_text_watermark(
+            doc,
+            target_pages,
+            text=str(wm_text).strip(),
+            font_size=max(6.0, float(font_size)),
+            color=rgb,
+            opacity=max(0.05, min(1.0, float(opacity))),
+            angle=float(angle),
+            tiled=bool(tiled),
+            overlay=not bool(behind),
+        )
+        if not ok:
+            return _error_result("watermark", EXIT_ERROR, err or "Failed to apply watermark.")
+        _atomic_save_doc(doc, final_output)
+    except Exception as exc:
+        return _error_result("watermark", EXIT_ERROR, str(exc))
+    finally:
+        doc.close()
+
+    out_bytes = int(os.path.getsize(final_output)) if os.path.isfile(final_output) else 0
+    payload = {
+        "ok": True,
+        "command": "watermark",
+        "exit_code": EXIT_OK,
+        "input": src_path,
+        "output": final_output,
+        "pages_watermarked": int(count),
+        "tiled": bool(tiled),
+        "overlay": not bool(behind),
+        "output_bytes": out_bytes,
+    }
+    plain = [f"Watermarked {count} page(s): {src_path} -> {final_output} ({out_bytes} bytes)"]
+    return EXIT_OK, payload, plain
+
+
+def _cmd_extract_tables(
+    inputs: List[str],
+    output: Optional[str],
+    force: bool,
+    password: str,
+    export_format: Optional[str],
+    strategy: str,
+    layout: str,
+    pages_spec: Optional[str],
+) -> Tuple[int, Dict[str, Any], List[str]]:
+    if len(inputs) != 1:
+        return _error_result("extract-tables", EXIT_USAGE, "--extract-tables requires exactly 1 input PDF file.")
+    if not output:
+        return _error_result("extract-tables", EXIT_USAGE, "--extract-tables requires -o/--output destination path.")
+    src_path = inputs[0]
+    missing = _check_inputs_exist([src_path])
+    if missing:
+        return _error_result("extract-tables", EXIT_NOT_FOUND, f"Input file not found: {missing}")
+
+    from . import pdf_handler, table_extraction
+
+    raw_fmt = export_format
+    if not raw_fmt:
+        _stem, ext = os.path.splitext(output)
+        raw_fmt = ext.lstrip(".")
+    fmt = str(raw_fmt or "csv").strip().lower()
+    if fmt not in table_extraction.EXPORT_FORMATS:
+        return _error_result(
+            "extract-tables",
+            EXIT_USAGE,
+            f"Unsupported table export format '{fmt}'. Supported: {', '.join(table_extraction.EXPORT_FORMATS)}",
+        )
+    target_path = output if output.lower().endswith(f".{fmt}") else f"{output}.{fmt}"
+    existing = _check_overwrite_allowed([target_path], force)
+    if existing:
+        return _error_result(
+            "extract-tables",
+            EXIT_EXISTS,
+            f"Output file already exists (use --force to overwrite): {existing}",
+        )
+
+    try:
+        doc = _open_pdf(src_path, password=password)
+    except Exception as exc:
+        return _error_result("extract-tables", EXIT_ERROR, str(exc))
+    try:
+        total_pages = int(len(doc))
+        if pages_spec:
+            target_pages = pdf_handler.resolve_batch_target_pages(
+                page_count=total_pages,
+                current_page=0,
+                scope="custom",
+                custom_range=pages_spec,
+            )
+        else:
+            target_pages = list(range(total_pages))
+        if not target_pages:
+            return _error_result("extract-tables", EXIT_USAGE, "No valid target pages matched --pages.")
+        tables = table_extraction.detect_tables_in_pages(
+            doc,
+            target_pages,
+            strategy=strategy,
+            filepath=src_path,
+        )
+    finally:
+        doc.close()
+
+    if not tables:
+        return _error_result("extract-tables", EXIT_ERROR, "No tables detected on the selected page(s).")
+
+    delim = "\t" if fmt == "tsv" else ","
+    res = table_extraction.export_tables(
+        tables,
+        target_path,
+        fmt=fmt,
+        delimiter=delim,
+        layout_mode=layout,
+    )
+    if not res.success:
+        return _error_result("extract-tables", EXIT_ERROR, res.error or "Table export failed.")
+
+    payload = {
+        "ok": True,
+        "command": "extract-tables",
+        "exit_code": EXIT_OK,
+        "input": src_path,
+        "format": fmt,
+        "strategy": strategy,
+        "layout": layout,
+        "table_count": int(res.table_count),
+        "row_count": int(res.row_count),
+        "output_paths": list(res.output_paths),
+    }
+    plain = [
+        f"Extracted {res.table_count} table(s) ({res.row_count} rows) -> {', '.join(res.output_paths)}"
+    ]
+    return EXIT_OK, payload, plain
+
+
 def run_cli(
     argv: Sequence[str],
     *,
@@ -767,6 +1052,42 @@ def run_cli(
             ns.pages,
             ns.extract_images,
             ns.tables_only,
+        )
+    elif ns.pdfa:
+        code, payload, plain = _cmd_pdfa(
+            inputs,
+            output,
+            ns.force,
+            ns.password,
+            ns.pdfa_profile,
+            ns.keep_annotations,
+            ns.keep_forms,
+        )
+    elif ns.watermark:
+        code, payload, plain = _cmd_watermark(
+            inputs,
+            output,
+            ns.force,
+            ns.password,
+            ns.wm_text,
+            ns.wm_font_size,
+            ns.wm_opacity,
+            ns.wm_angle,
+            ns.wm_tiled,
+            ns.wm_behind,
+            ns.wm_color,
+            ns.pages,
+        )
+    elif ns.extract_tables:
+        code, payload, plain = _cmd_extract_tables(
+            inputs,
+            output,
+            ns.force,
+            ns.password,
+            ns.export_format,
+            ns.table_strategy,
+            ns.table_layout,
+            ns.pages,
         )
     else:
         code, payload, plain = _error_result("", EXIT_USAGE, "No CLI command specified.")

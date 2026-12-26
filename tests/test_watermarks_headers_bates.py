@@ -319,6 +319,22 @@ class TestWatermarkHeaderDialogAndUndoIntegration(unittest.TestCase):
             self.assertIn("DOC-0100", doc[0].get_text().replace("\xad", "-"))
             self.assertIn("DOC-0103", doc[3].get_text().replace("\xad", "-"))
 
+            # 4. Live preview canvases draw cleanly for multilingual watermark & headers/footers
+            import cairo
+            self.assertIsNotNone(getattr(dlg, "wm_preview_area", None))
+            self.assertIsNotNone(getattr(dlg, "hf_preview_area", None))
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 168, 220)
+            cr = cairo.Context(surf)
+            dlg.wm_type_dropdown.set_selected(0)
+            dlg.wm_text_entry.set_text("机密 سري")
+            dlg.wm_layout_dropdown.set_selected(1)
+            dlg._draw_watermark_preview(dlg.wm_preview_area, cr, 168, 220)
+            dlg._draw_hf_preview(dlg.hf_preview_area, cr, 168, 220)
+            dlg.refresh_previews()
+            surf.flush()
+            self.assertGreater(sum(surf.get_data()), 0)
+            surf.finish()
+
             dlg.close()
         finally:
             win.doc = None

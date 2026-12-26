@@ -5501,7 +5501,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def _setup_controllers(self):
         """Setup controllers."""
-        drop_target = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop_target = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
+        drop_target.set_gtypes([Gdk.FileList, Gio.File])
         drop_target.connect('drop', self.on_drop)
         self.add_controller(drop_target)
 
@@ -6204,6 +6205,11 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
         if hasattr(self, 'toolbar_row2'):
             self.toolbar_row2.set_visible(has_doc)
+        eb_bar = getattr(self, "ebook_reader_bar", None)
+        if eb_bar is not None and hasattr(eb_bar, "update_reading_progress"):
+            sess = getattr(self, "_active_session", None)
+            if sess is not None and getattr(sess, "is_ebook", False) is True and has_doc:
+                eb_bar.update_reading_progress(getattr(self, "current_page_index", 0), page_count)
 
         crop_active = bool(getattr(self, 'crop_mode_active', False) is True and has_doc)
         if hasattr(self, 'view_mode_secondary_toolbar') and self.view_mode_secondary_toolbar:
@@ -15821,22 +15827,83 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         return False
 
     def on_drop(self, drop_target, value, x, y):
-        """Handle drag-and-drop of PDF documents, e-books, or supported documents into the viewer."""
-        if isinstance(value, Gio.File):
-            filepath = value.get_path()
-            if filepath:
-                from . import ebook_engine
-                low = filepath.lower()
-                if low.endswith('.pdf'):
-                    if self.doc:
-                        self._offer_merge_or_open(filepath)
-                    else:
-                        GLib.idle_add(self.load_document, filepath)
-                    return True
-                if ebook_engine.is_ebook_file(filepath):
-                    GLib.idle_add(self.load_document, filepath, 0, bool(self.doc))
-                    return True
-        return False
+        """Handle drag-and-drop of single or multiple PDF documents, e-books, or supported documents."""
+        from . import ebook_engine
+
+        raw_paths: List[str] = []
+        if isinstance(value, Gdk.FileList):
+            for f in value.get_files() or []:
+                if f is not None and f.get_path():
+                    raw_paths.append(f.get_path())
+        elif isinstance(value, Gio.File):
+            p = value.get_path()
+            if p:
+                raw_paths.append(p)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, Gio.File):
+                    p = item.get_path()
+                    if p:
+                        raw_paths.append(p)
+                elif isinstance(item, str) and item:
+                    raw_paths.append(item)
+
+        if not raw_paths:
+            return False
+
+        pdf_paths = [p for p in raw_paths if p.lower().endswith('.pdf')]
+        ebook_paths = [p for p in raw_paths if not p.lower().endswith('.pdf') and ebook_engine.is_ebook_file(p)]
+
+        if len(pdf_paths) >= 2:
+            self._offer_multi_pdf_drop_action(pdf_paths)
+            for idx, ep in enumerate(ebook_paths):
+                GLib.idle_add(self.load_document, ep, 0, True)
+            return True
+
+        handled = False
+        if pdf_paths:
+            filepath = pdf_paths[0]
+            if self.doc:
+                self._offer_merge_or_open(filepath)
+            else:
+                GLib.idle_add(self.load_document, filepath)
+            handled = True
+        for idx, ep in enumerate(ebook_paths):
+            GLib.idle_add(self.load_document, ep, 0, bool(self.doc or handled or idx > 0))
+            handled = True
+        return handled
+
+    def _offer_multi_pdf_drop_action(self, pdf_paths: List[str], *, present: bool = True):
+        """Prompt whether to open multiple dropped PDFs in separate tabs or merge them into one PDF."""
+        from .ui_components import ModernMessageDialog
+
+        def on_response(resp_id, _checked):
+            if resp_id == Gtk.ResponseType.ACCEPT:
+                from .merge_dialog import MergeDialog
+                self._merge_dialog = MergeDialog(parent_window=self, initial_paths=list(pdf_paths))
+                self._merge_dialog.present()
+            elif resp_id == Gtk.ResponseType.NO:
+                for idx, p in enumerate(pdf_paths):
+                    GLib.idle_add(self.load_document, p, 0, bool(idx > 0 or self.doc))
+
+        dialog = ModernMessageDialog(
+            parent_window=self,
+            title=_("drop_multi_title"),
+            message=_("drop_multi_message", len(pdf_paths)),
+            icon_name="document-new-symbolic",
+            icon_css_class="accent",
+            buttons=[
+                (_("btn_cancel"), Gtk.ResponseType.CANCEL, None),
+                (_("drop_multi_open_tabs"), Gtk.ResponseType.NO, None),
+                (_("drop_multi_merge_pdfs"), Gtk.ResponseType.ACCEPT, "suggested-action"),
+            ],
+            default_response=Gtk.ResponseType.ACCEPT,
+            cancel_response=Gtk.ResponseType.CANCEL,
+            on_response=on_response,
+        )
+        if present:
+            dialog.present()
+        return dialog
 
     def _offer_merge_or_open(self, filepath):
         """Prompt whether to append dropped PDF pages or open as a separate document."""
@@ -15965,7 +16032,16 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         sess = session if session is not None else getattr(self, "_active_session", None)
         if sess is not None and getattr(sess, "is_ebook", False) and getattr(sess, "doc", None) is not None:
             eb_info = getattr(sess, "ebook_info", None)
-            eb_bar.configure_for_ebook(eb_info, reading_mode=getattr(self, "reading_color_mode", "normal"))
+            try:
+                total_p = len(sess.doc)
+            except Exception:
+                total_p = 0
+            eb_bar.configure_for_ebook(
+                eb_info,
+                reading_mode=getattr(self, "reading_color_mode", "normal"),
+                page_index=getattr(sess, "current_page_index", 0),
+                page_count=total_p,
+            )
         else:
             eb_bar.configure_for_ebook(None)
 

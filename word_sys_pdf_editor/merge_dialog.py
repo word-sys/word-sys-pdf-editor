@@ -1722,7 +1722,7 @@ class TargetDocumentPanel(Gtk.Box):
 
 
 class MergeDialog(Adw.Window):
-    def __init__(self, parent_window):
+    def __init__(self, parent_window, initial_paths: Optional[List[str]] = None):
         super().__init__()
         self.parent_window = parent_window
 
@@ -1737,7 +1737,11 @@ class MergeDialog(Adw.Window):
 
         self._build_ui()
         self.connect("destroy", self._on_destroy_cleanup)
-        self._prepopulate_from_parent()
+        valid_paths = [str(p) for p in (initial_paths or []) if p and Path(str(p)).is_file()]
+        if valid_paths:
+            self._preload_target_from_paths(valid_paths)
+        else:
+            self._prepopulate_from_parent()
 
     def _on_destroy_cleanup(self, *_args):
         self._destroyed = True
@@ -1802,6 +1806,42 @@ class MergeDialog(Adw.Window):
             cur_path = getattr(self.parent_window, "current_file_path", None)
             if cur_path and Path(cur_path).is_file():
                 self.panel_a.load_file(cur_path)
+
+    def _preload_target_from_paths(self, paths: List[str]) -> None:
+        """Load dropped PDF files into source panels and queue all their pages in target_panel."""
+        entries: List[Dict[str, Any]] = []
+        for idx, file_path in enumerate(paths):
+            role = "source_a" if idx == 0 else ("source_b" if idx == 1 else f"source_{idx + 1}")
+            src_doc = None
+            if idx == 0 and self.panel_a.load_file(file_path):
+                src_doc = self.panel_a.doc
+            elif idx == 1 and self.panel_b.load_file(file_path):
+                src_doc = self.panel_b.doc
+            else:
+                try:
+                    opened = fitz.open(file_path)
+                    if opened.page_count > 0:
+                        src_doc = opened
+                    else:
+                        opened.close()
+                except Exception:
+                    src_doc = None
+            if src_doc is None or src_doc.is_closed:
+                continue
+            for p_idx in range(src_doc.page_count):
+                rect = src_doc.load_page(p_idx).rect
+                entries.append({
+                    "source_role": role,
+                    "source_path": str(file_path),
+                    "source_doc": src_doc,
+                    "page_index": p_idx,
+                    "thumbnail_pixbuf": None,
+                    "thumbnail_texture": None,
+                    "page_width": rect.width,
+                    "page_height": rect.height,
+                })
+        if entries:
+            self.target_panel.add_pages(entries)
 
     def _on_target_pages_changed(self):
         count = len(self.target_panel.pages)

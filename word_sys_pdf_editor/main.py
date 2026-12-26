@@ -16,6 +16,7 @@ if not (
         or "--help" in sys.argv[1:]
         or "-h" in sys.argv[1:]
         or "--version" in sys.argv[1:]
+        or "-V" in sys.argv[1:]
     )
 ):
     import gi
@@ -45,6 +46,9 @@ CLI_HELP_TEXT = (
     "  --compress PDF -o OUT.pdf            Compress PDF (--preset balanced|maximum|high|lossless|max_bw)\n"
     "  --ocr PDF -o OUT.pdf                 OCR PDF to searchable PDF (--lang, --dpi, --pages, --sidecar-txt)\n"
     "  --export PDF -o OUT.ext              Export PDF via anyconvert (--format, --mode, --pages)\n"
+    "  --pdfa PDF -o OUT.pdf                Convert PDF to archival PDF/A (--profile 2b|3b)\n"
+    "  --watermark PDF -o OUT.pdf           Apply text watermark (--text, --opacity, --angle, --tiled, --behind)\n"
+    "  --extract-tables PDF -o OUT.ext      Extract tables to CSV/TSV/XLSX (--strategy, --layout, --pages)\n"
     "\n"
     "Headless CLI Options:\n"
     "  -o, --output PATH                    Destination file or directory path\n"
@@ -52,7 +56,7 @@ CLI_HELP_TEXT = (
     "  --json                               Emit structured JSON output\n"
     "  -q, --quiet                          Suppress non-error stdout messages\n"
     "  --password PASS                      Password for encrypted input PDFs\n"
-    "  --version                            Print version and exit\n"
+    "  -V, --version                        Print version and exit\n"
     "  -h, --help                           Show this help message and exit\n"
 )
 
@@ -85,7 +89,7 @@ def parse_cli_arguments(
     """
     parser = argparse.ArgumentParser(prog="word-sys-pdf-editor", add_help=False)
     parser.add_argument("-h", "--help", action="store_true", dest="show_help")
-    parser.add_argument("--version", action="store_true", dest="show_version")
+    parser.add_argument("-V", "--version", action="store_true", dest="show_version")
     parser.add_argument("--synctex-forward", dest="synctex_forward", default=None)
     parser.add_argument("-p", "--page", dest="page", default=None)
     parser.add_argument("--gui-action", dest="gui_action", choices=("new", "merge", "compare"), default=None)
@@ -366,7 +370,7 @@ def main():
     if "-h" in raw_args or "--help" in raw_args:
         sys.stdout.write(CLI_HELP_TEXT)
         return 0
-    if "--version" in raw_args:
+    if "--version" in raw_args or "-V" in raw_args:
         sys.stdout.write(f"word-sys-pdf-editor {APP_VERSION}\n")
         return 0
 

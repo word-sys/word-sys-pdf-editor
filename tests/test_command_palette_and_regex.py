@@ -231,6 +231,29 @@ class TestCommandPaletteAndLiveRegexWindowIntegration(unittest.TestCase):
             sess.close()
             win.destroy()
 
+    def test_palette_includes_keyboard_shortcuts_and_sticky_note_both_modes(self):
+        from unittest.mock import MagicMock
+        from word_sys_pdf_editor.command_palette import build_window_palette_items
+
+        mock_win = MagicMock()
+        mock_win.doc = MagicMock(is_closed=False)
+        mock_win._active_session = MagicMock(is_ebook=False)
+        mock_win.view_sticky_note_btn = MagicMock()
+
+        for vm in (True, False):
+            mock_win.view_mode = vm
+            items = {it.item_id: it for it in build_window_palette_items(mock_win)}
+            self.assertIn("action:keyboard_shortcuts", items)
+            self.assertIn("tool:sticky_note", items)
+
+            mock_win.on_preferences_activated.reset_mock()
+            items["action:keyboard_shortcuts"].callback()
+            mock_win.on_preferences_activated.assert_called_once_with(page_name="shortcuts")
+
+            mock_win.view_sticky_note_btn.set_active.reset_mock()
+            items["tool:sticky_note"].callback()
+            mock_win.view_sticky_note_btn.set_active.assert_called_once_with(True)
+
 
 if __name__ == "__main__":
     unittest.main()

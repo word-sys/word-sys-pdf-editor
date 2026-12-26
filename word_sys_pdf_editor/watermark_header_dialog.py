@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import html
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
+
+try:
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import PangoCairo
+    _PANGO_CAIRO_AVAILABLE = True
+except (ImportError, ValueError):
+    PangoCairo = None
+    _PANGO_CAIRO_AVAILABLE = False
 
 from . import pdf_handler
 from .i18n import _
@@ -478,7 +488,27 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
 
         page.add(wm_group)
 
-        # Group 2: Watermark Page Scope
+        # Group 2: Live Preview
+        wm_preview_group, self.wm_preview_area = self._create_preview_group(
+            self._draw_watermark_preview
+        )
+        page.add(wm_preview_group)
+
+        for sig_widget, sig_name in (
+            (self.wm_type_dropdown, "notify::selected"),
+            (self.wm_text_entry, "changed"),
+            (self.wm_font_dropdown, "notify::selected"),
+            (self.wm_font_size_spin, "value-changed"),
+            (self.wm_color_btn, "color-set"),
+            (self.wm_layout_dropdown, "notify::selected"),
+            (self.wm_scale_spin, "value-changed"),
+            (self.wm_opacity_spin, "value-changed"),
+            (self.wm_angle_spin, "value-changed"),
+            (self.wm_placement_dropdown, "notify::selected"),
+        ):
+            sig_widget.connect(sig_name, lambda *_a: self.wm_preview_area.queue_draw())
+
+        # Group 3: Watermark Page Scope
         wm_scope_group = Adw.PreferencesGroup()
         wm_scope_group.set_title(_escape_markup(_("wm_scope_group_title")))
 
@@ -516,6 +546,8 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             row.set_visible(is_text)
         self.wm_image_row.set_visible(not is_text)
         self.wm_scale_row.set_visible(not is_text)
+        if getattr(self, "wm_preview_area", None) is not None:
+            self.wm_preview_area.queue_draw()
 
     def _on_wm_scope_changed(self, dropdown, _pspec) -> None:
         idx = int(dropdown.get_selected())
@@ -528,6 +560,8 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             self.wm_image_row.set_subtitle(_escape_markup(os.path.basename(self._image_watermark_path)))
         else:
             self.wm_image_row.set_subtitle(_escape_markup(_("wm_image_none")))
+        if getattr(self, "wm_preview_area", None) is not None:
+            self.wm_preview_area.queue_draw()
 
     def _prompt_watermark_image(self) -> None:
         dlg = Gtk.FileChooserNative.new(
@@ -789,7 +823,27 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
 
         page.add(style_group)
 
-        # Group 4: Header/Footer Page Scope
+        # Group 4: Live Preview
+        hf_preview_group, self.hf_preview_area = self._create_preview_group(
+            self._draw_hf_preview
+        )
+        page.add(hf_preview_group)
+
+        for entry in self.zone_entries.values():
+            entry.connect("changed", lambda *_a: self.hf_preview_area.queue_draw())
+        for sig_widget, sig_name in (
+            (self.bates_prefix_entry, "changed"),
+            (self.bates_start_spin, "value-changed"),
+            (self.bates_digits_spin, "value-changed"),
+            (self.hf_font_dropdown, "notify::selected"),
+            (self.hf_font_size_spin, "value-changed"),
+            (self.hf_color_btn, "color-set"),
+            (self.hf_margin_tb_spin, "value-changed"),
+            (self.hf_margin_side_spin, "value-changed"),
+        ):
+            sig_widget.connect(sig_name, lambda *_a: self.hf_preview_area.queue_draw())
+
+        # Group 5: Header/Footer Page Scope
         hf_scope_group = Adw.PreferencesGroup()
         hf_scope_group.set_title(_escape_markup(_("wm_scope_group_title")))
 
@@ -837,6 +891,210 @@ class WatermarkHeaderDialog(Adw.PreferencesWindow):
             self.zone_entries["top_left"].set_text("{filename}")
             self.zone_entries["top_right"].set_text("{date}")
             self.zone_entries["bottom_right"].set_text("{bates}")
+        if getattr(self, "hf_preview_area", None) is not None:
+            self.hf_preview_area.queue_draw()
+
+    # ------------------------------------------------------------------
+    # Live Preview Canvas Helpers
+    # ------------------------------------------------------------------
+
+    def _create_preview_group(self, draw_cb) -> Tuple[Adw.PreferencesGroup, Gtk.DrawingArea]:
+        group = Adw.PreferencesGroup()
+        group.set_title(_escape_markup(_("wm_preview_group_title")))
+        area = Gtk.DrawingArea()
+        area.set_content_width(168)
+        area.set_content_height(220)
+        area.set_draw_func(draw_cb)
+        frame = Gtk.Frame()
+        frame.set_child(area)
+        frame.set_halign(Gtk.Align.CENTER)
+        frame.set_margin_top(4)
+        frame.set_margin_bottom(4)
+        group.add(frame)
+        return group, area
+
+    def refresh_previews(self) -> None:
+        """Queue redraw on both live preview canvases."""
+        for attr in ("wm_preview_area", "hf_preview_area"):
+            area = getattr(self, attr, None)
+            if area is not None:
+                area.queue_draw()
+
+    @staticmethod
+    def _draw_preview_sheet_and_body(cr, width: int, height: int, *, draw_body: bool = True) -> None:
+        cr.set_source_rgb(1.0, 1.0, 1.0)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        cr.set_source_rgb(0.82, 0.84, 0.87)
+        cr.set_line_width(1.0)
+        cr.rectangle(0.5, 0.5, width - 1.0, height - 1.0)
+        cr.stroke()
+        if draw_body:
+            cr.set_source_rgba(0.25, 0.27, 0.30, 0.22)
+            margin_x = width * 0.12
+            line_w_full = width - 2.0 * margin_x
+            y = height * 0.18
+            idx = 0
+            while y < height * 0.82:
+                lw = line_w_full * (0.62 if idx % 4 == 3 else 1.0)
+                cr.rectangle(margin_x, y, lw, 3.0)
+                cr.fill()
+                y += 10.0
+                idx += 1
+
+    def _draw_watermark_preview(self, _area, cr, width: int, height: int) -> None:
+        if width <= 0 or height <= 0:
+            return
+        overlay = int(self.wm_placement_dropdown.get_selected()) == 0
+        self._draw_preview_sheet_and_body(cr, width, height, draw_body=False)
+
+        def _draw_body():
+            cr.save()
+            cr.set_source_rgba(0.25, 0.27, 0.30, 0.24)
+            mx = width * 0.12
+            full = width - 2.0 * mx
+            y = height * 0.18
+            i = 0
+            while y < height * 0.82:
+                cr.rectangle(mx, y, full * (0.62 if i % 4 == 3 else 1.0), 3.0)
+                cr.fill()
+                y += 10.0
+                i += 1
+            cr.restore()
+
+        def _draw_wm():
+            is_text = int(self.wm_type_dropdown.get_selected()) == 0
+            opacity = max(0.05, min(1.0, float(self.wm_opacity_spin.get_value()) / 100.0))
+            angle_deg = float(self.wm_angle_spin.get_value())
+            rad = -math.radians(angle_deg)
+
+            if is_text:
+                text = self.wm_text_entry.get_text().strip()
+                if not text:
+                    return
+                rgba = self.wm_color_btn.get_rgba()
+                font_fam = self.get_selected_font_family(self.wm_font_dropdown) or "Sans"
+                pt_sz = float(self.wm_font_size_spin.get_value())
+                tiled = int(self.wm_layout_dropdown.get_selected()) == 1
+                scale_factor = height / 842.0
+                px_sz = max(6.0, pt_sz * scale_factor * (0.72 if tiled else 1.0))
+
+                def _stamp_at(cx: float, cy: float) -> None:
+                    cr.save()
+                    cr.translate(cx, cy)
+                    cr.rotate(rad)
+                    cr.set_source_rgba(float(rgba.red), float(rgba.green), float(rgba.blue), opacity)
+                    if _PANGO_CAIRO_AVAILABLE:
+                        layout = PangoCairo.create_layout(cr)
+                        layout.set_text(text, -1)
+                        desc = Pango.FontDescription(f"{font_fam} Bold")
+                        desc.set_absolute_size(int(px_sz * Pango.SCALE))
+                        layout.set_font_description(desc)
+                        ink, _log = layout.get_pixel_extents()
+                        cr.move_to(-ink.width / 2.0 - ink.x, -ink.height / 2.0 - ink.y)
+                        PangoCairo.show_layout(cr, layout)
+                    else:
+                        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                        cr.set_font_size(px_sz)
+                        ext = cr.text_extents(text)
+                        cr.move_to(-ext.width / 2.0 - ext.x_bearing, -ext.height / 2.0 - ext.y_bearing)
+                        cr.show_text(text)
+                    cr.restore()
+
+                if tiled:
+                    for gx in (0.2, 0.5, 0.8):
+                        for gy in (0.2, 0.5, 0.8):
+                            _stamp_at(width * gx, height * gy)
+                else:
+                    _stamp_at(width / 2.0, height / 2.0)
+            else:
+                scale = max(0.1, min(1.0, float(self.wm_scale_spin.get_value()) / 100.0))
+                box_w = width * scale
+                box_h = box_w * 0.65
+                cr.save()
+                cr.translate(width / 2.0, height / 2.0)
+                cr.rotate(rad)
+                cr.set_source_rgba(0.28, 0.45, 0.72, opacity)
+                cr.rectangle(-box_w / 2.0, -box_h / 2.0, box_w, box_h)
+                cr.fill_preserve()
+                cr.set_source_rgba(0.18, 0.30, 0.55, min(1.0, opacity + 0.25))
+                cr.set_line_width(1.0)
+                cr.stroke()
+                cr.restore()
+
+        if overlay:
+            _draw_body()
+            _draw_wm()
+        else:
+            _draw_wm()
+            _draw_body()
+
+    def _draw_hf_preview(self, _area, cr, width: int, height: int) -> None:
+        if width <= 0 or height <= 0:
+            return
+        self._draw_preview_sheet_and_body(cr, width, height, draw_body=True)
+        rgba = self.hf_color_btn.get_rgba()
+        font_fam = self.get_selected_font_family(self.hf_font_dropdown) or "Sans"
+        pt_sz = float(self.hf_font_size_spin.get_value())
+        scale_y = height / 842.0
+        scale_x = width / 595.0
+        px_sz = max(5.5, min(13.0, pt_sz * scale_y * 1.45))
+        m_tb = max(6.0, float(self.hf_margin_tb_spin.get_value()) * scale_y)
+        m_side = max(6.0, float(self.hf_margin_side_spin.get_value()) * scale_x)
+        fname = os.path.basename(self.file_path) if self.file_path else "document.pdf"
+        total_pages = max(1, int(self._page_count or 1))
+        bates_prefix = self.bates_prefix_entry.get_text()
+        bates_start = int(self.bates_start_spin.get_value())
+        bates_digits = int(self.bates_digits_spin.get_value())
+
+        cr.set_source_rgba(float(rgba.red), float(rgba.green), float(rgba.blue), 0.95)
+        for z_key, entry in self.zone_entries.items():
+            raw = entry.get_text().strip()
+            if not raw:
+                continue
+            rendered = pdf_handler.expand_header_footer_tokens(
+                raw,
+                page_index=0,
+                total_pages=total_pages,
+                filename=fname,
+                bates_prefix=bates_prefix,
+                bates_start=bates_start,
+                bates_digits=bates_digits,
+            )
+            if not rendered:
+                continue
+            is_top = z_key.startswith("top_")
+            align = z_key.split("_", 1)[1]
+            if _PANGO_CAIRO_AVAILABLE:
+                layout = PangoCairo.create_layout(cr)
+                layout.set_text(rendered, -1)
+                desc = Pango.FontDescription(font_fam)
+                desc.set_absolute_size(int(px_sz * Pango.SCALE))
+                layout.set_font_description(desc)
+                _ink, log = layout.get_pixel_extents()
+                tw, th = log.width, log.height
+                y = m_tb if is_top else (height - m_tb - th)
+                if align == "left":
+                    x = m_side
+                elif align == "right":
+                    x = width - m_side - tw
+                else:
+                    x = (width - tw) / 2.0
+                cr.move_to(x, y)
+                PangoCairo.show_layout(cr, layout)
+            else:
+                cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                cr.set_font_size(px_sz)
+                ext = cr.text_extents(rendered)
+                y = (m_tb + ext.height) if is_top else (height - m_tb)
+                if align == "left":
+                    x = m_side
+                elif align == "right":
+                    x = width - m_side - ext.width
+                else:
+                    x = (width - ext.width) / 2.0
+                cr.move_to(x, y)
+                cr.show_text(rendered)
 
     def _build_headers_footers_command(self) -> Optional[BatchStampOverlayCommand]:
         pages = self._resolve_scope_pages(self.hf_scope_dropdown, self.hf_custom_range_entry)

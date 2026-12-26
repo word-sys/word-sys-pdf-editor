@@ -400,6 +400,34 @@ class TestEbookReaderUIAndIntegration(unittest.TestCase):
                     pdf_doc.close()
                 mock_shrink.assert_called_with(100)
 
+    def test_ebook_reader_bar_progress_percentage(self):
+        from word_sys_pdf_editor.ebook_reader_bar import EbookReaderBar
+        from word_sys_pdf_editor.ebook_engine import EbookMetadata
+
+        bar = EbookReaderBar()
+        meta = EbookMetadata(
+            source_path="/tmp/book.epub",
+            source_format="EPUB",
+            is_reflowable=True,
+            title="Test Book",
+        )
+        bar.configure_for_ebook(meta, reading_mode="normal", page_index=0, page_count=10)
+        self.assertTrue(bar.progress_label.get_visible())
+        self.assertEqual(bar.progress_label.get_text(), "10%")
+
+        bar.update_reading_progress(4, 10)
+        self.assertEqual(bar.progress_label.get_text(), "50%")
+
+        bar.update_reading_progress(9, 10)
+        self.assertEqual(bar.progress_label.get_text(), "100%")
+
+        bar.update_reading_progress(0, 1)
+        self.assertEqual(bar.progress_label.get_text(), "100%")
+
+        bar.configure_for_ebook(None)
+        self.assertFalse(bar.progress_label.get_visible())
+        self.assertEqual(bar.progress_label.get_text(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
