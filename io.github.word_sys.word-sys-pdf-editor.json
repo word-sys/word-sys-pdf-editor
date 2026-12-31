@@ -54,8 +54,8 @@
                 {
                     "type": "git",
                     "url": "https://github.com/word-sys/word-sys-pdf-editor.git",
-                    "tag": "v1.14.0",
-                    "commit": "0bf917341bfe4621ef64efb2c60171c2eca03120"
+                    "tag": "v1.14.1",
+                    "commit": "151d55541fb46d95919d4653dc7c4220c97fcaf7"
                 }
             ]
         }
