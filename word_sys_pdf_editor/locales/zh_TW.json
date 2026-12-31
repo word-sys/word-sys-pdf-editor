@@ -1999,5 +1999,9 @@
   "wm_type_text": "文字浮水印",
   "wm_window_title": "浮水印、頁首、頁尾與 Bates 編號",
   "zoom_in_tip": "放大 (Ctrl+向上捲動)",
-  "zoom_out_tip": "縮小 (Ctrl+向下捲動)"
+  "zoom_out_tip": "縮小 (Ctrl+向下捲動)",
+  "prefs_group_hamburger_view_tools": "檢視與文件工具",
+  "prefs_group_hamburger_view_tools_desc": "顯示或隱藏選單中間區塊的閱讀模式、頁面配置與文件工具項目。",
+  "prefs_group_hamburger_app_items": "應用程式",
+  "prefs_group_hamburger_app_items_desc": "顯示或隱藏說明、關於與結束項目。偏好設定會始終保持可用。"
 }

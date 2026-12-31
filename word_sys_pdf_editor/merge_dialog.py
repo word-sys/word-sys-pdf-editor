@@ -16,7 +16,7 @@ from gi.repository import Gtk, Gdk, Adw, Gio, GLib, Pango, GdkPixbuf, GObject
 
 from .i18n import _
 from . import pdf_handler
-from .ui_components import show_open_file_dialog, show_error_dialog
+from .ui_components import install_truncated_label_tooltip, show_open_file_dialog, show_error_dialog
 
 
 MERGE_THUMBNAIL_WIDTH = 200
@@ -1217,6 +1217,7 @@ class TargetDocumentPanel(Gtk.Box):
         if isinstance(btn_child, Gtk.Label):
             btn_child.set_ellipsize(Pango.EllipsizeMode.END)
             btn_child.set_xalign(0.0)
+            install_truncated_label_tooltip(btn_child)
         insertion_row.append(self.insertion_btn)
 
         self.clear_btn = Gtk.Button.new_from_icon_name("edit-clear-symbolic")
@@ -1444,6 +1445,7 @@ class TargetDocumentPanel(Gtk.Box):
         if isinstance(btn_child, Gtk.Label):
             btn_child.set_ellipsize(Pango.EllipsizeMode.END)
             btn_child.set_xalign(0.0)
+            install_truncated_label_tooltip(btn_child)
 
         for m in self.markers:
             is_active = (self.insertion_index is not None and m.index == self.insertion_index)

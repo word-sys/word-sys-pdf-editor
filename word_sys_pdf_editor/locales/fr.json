@@ -1999,5 +1999,9 @@
   "wm_type_text": "Filigrane texte",
   "wm_window_title": "Filigranes, en-têtes, pieds de page et numérotation Bates",
   "zoom_in_tip": "Zoomer (Ctrl+Molette vers le haut)",
-  "zoom_out_tip": "Dézoomer (Ctrl+Molette vers le bas)"
+  "zoom_out_tip": "Dézoomer (Ctrl+Molette vers le bas)",
+  "prefs_group_hamburger_view_tools": "Affichage et outils de document",
+  "prefs_group_hamburger_view_tools_desc": "Afficher ou masquer les modes de lecture, options de mise en page et outils de document dans la section centrale du menu.",
+  "prefs_group_hamburger_app_items": "Application",
+  "prefs_group_hamburger_app_items_desc": "Afficher ou masquer les entrées d’aide, à propos et quitter. Préférences reste toujours accessible."
 }

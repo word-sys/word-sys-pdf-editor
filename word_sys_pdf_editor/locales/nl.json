@@ -1999,5 +1999,9 @@
   "wm_type_text": "Tekstwatermerk",
   "wm_window_title": "Watermerken, kop- en voetteksten en Bates-nummering",
   "zoom_in_tip": "Inzoomen (Ctrl+omhoog scrollen)",
-  "zoom_out_tip": "Uitzoomen (Ctrl+omlaag scrollen)"
+  "zoom_out_tip": "Uitzoomen (Ctrl+omlaag scrollen)",
+  "prefs_group_hamburger_view_tools": "Weergave en documenthulpmiddelen",
+  "prefs_group_hamburger_view_tools_desc": "Toon of verberg leesmodi, indelingsopties en documenthulpmiddelen in het middelste gedeelte van het menu.",
+  "prefs_group_hamburger_app_items": "Toepassing",
+  "prefs_group_hamburger_app_items_desc": "Toon of verberg help, over en afsluiten. Voorkeuren blijft altijd bereikbaar."
 }

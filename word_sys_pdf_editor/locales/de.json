@@ -1999,5 +1999,9 @@
   "wm_type_text": "Text-Wasserzeichen",
   "wm_window_title": "Wasserzeichen, Kopf-/Fußzeilen & Bates-Nummerierung",
   "zoom_in_tip": "Vergrößern (Strg+Mausrad nach oben)",
-  "zoom_out_tip": "Verkleinern (Strg+Mausrad nach unten)"
+  "zoom_out_tip": "Verkleinern (Strg+Mausrad nach unten)",
+  "prefs_group_hamburger_view_tools": "Ansicht & Dokumentwerkzeuge",
+  "prefs_group_hamburger_view_tools_desc": "Lesemodi, Layoutoptionen und Dokumentwerkzeuge im mittleren Bereich des Menüs ein- oder ausblenden.",
+  "prefs_group_hamburger_app_items": "Anwendung",
+  "prefs_group_hamburger_app_items_desc": "Hilfe, Info und Beenden ein- oder ausblenden. Einstellungen bleibt immer erreichbar."
 }

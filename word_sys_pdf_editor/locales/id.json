@@ -1999,5 +1999,9 @@
   "wm_type_text": "Tanda Air Teks",
   "wm_window_title": "Tanda Air, Header, Footer & Penomoran Bates",
   "zoom_in_tip": "Perbesar (Ctrl+Gulir Atas)",
-  "zoom_out_tip": "Perkecil (Ctrl+Gulir Bawah)"
+  "zoom_out_tip": "Perkecil (Ctrl+Gulir Bawah)",
+  "prefs_group_hamburger_view_tools": "Tampilan & Alat Dokumen",
+  "prefs_group_hamburger_view_tools_desc": "Tampilkan atau sembunyikan mode baca, opsi tata letak, dan utilitas dokumen di bagian tengah menu.",
+  "prefs_group_hamburger_app_items": "Aplikasi",
+  "prefs_group_hamburger_app_items_desc": "Tampilkan atau sembunyikan bantuan, tentang, dan keluar. Preferensi selalu tetap tersedia."
 }

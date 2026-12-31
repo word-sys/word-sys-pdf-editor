@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.14.1] - 2026-12-31
+
+### Added
+- **Window Size, Maximized State & Divider Persistence**:
+  - Persists and restores unmaximized window dimensions (`window_width`, `window_height`), maximized state (`window_maximized`), left sidebar divider width (`left_sidebar_width`), and right annotations sidebar divider width (`annotations_sidebar_width`) with debounced updates and synchronous flush on close.
+- **Dynamic Tooltips for Truncated Labels**:
+  - Added `install_truncated_label_tooltip` and `install_popover_truncated_tooltips` helpers so ellipsized labels across the hamburger menu, sidebars, dropdowns, and dialogs display their full text on hover only when truncated.
+- **Full Hamburger Menu Customization**:
+  - Extended individual show/hide toggles in Preferences -> Hamburger Menu to all middle-section view and document tools as well as Quick Guide, About, and Quit (Preferences stays pinned so users can always restore items). Empty menu sections are omitted automatically.
+
+### Fixed
+- **Text Rotation Ghost Artifact & Font-Size Boundary Overflow**:
+  - Commits an active inline text editor before rotating via the rotation stalk handle or toolbar rotation controls so the unrotated editor overlay no longer lingers over rotated text.
+  - Fixes the live drag/rotation original-position mask to use the pre-drag rotation angle and an opaque sampled page background so baked unrotated text is cleanly hidden while rotating.
+  - Synchronizes `EditableText` baseline and container bounds across single-line, multi-line, wrapped, and partial-selection font-size changes so enlarged text stays inside its intended bounding box.
+
+---
+
 ## [1.14.0] - 2026-12-26
 
 ### Added

@@ -17,6 +17,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from .i18n import _
+from .ui_components import install_truncated_label_tooltip
 from .settings_manager import (
     FLOATING_PALETTE_DEFAULT_SIZES,
     FLOATING_PALETTE_MAX_HEIGHT,
@@ -291,6 +292,7 @@ class FloatingPaletteWindow(Adw.Window):
         self.title_label = Gtk.Label(label=str(title or panel_id))
         self.title_label.add_css_class("floating-palette-title")
         self.title_label.set_ellipsize(Pango.EllipsizeMode.END)
+        install_truncated_label_tooltip(self.title_label)
         self.header_bar.set_title_widget(self.title_label)
 
         root_box.append(self.header_bar)

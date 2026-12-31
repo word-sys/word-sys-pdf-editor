@@ -872,8 +872,20 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         super().__init__(*args, **kwargs)
         utils.register_bundled_icon_theme_path(display=self.get_display() if hasattr(self, "get_display") else None)
         self.set_title(constants.APP_NAME)
-        self.set_default_size(1200, 800)
         self.set_icon_name("f-pv1")
+        self._window_geometry_save_timer_id = None
+        self._annotations_sidebar_width_save_timer_id = None
+        self._syncing_window_geometry = False
+        self._syncing_annotations_paned = False
+        self._saved_window_width = 1200
+        self._saved_window_height = 800
+        self._saved_window_maximized = False
+        self._annotations_sidebar_saved_width = 260
+        self._left_sidebar_initial_map_done = False
+        self.apply_window_geometry_settings()
+        self.connect("notify::default-width", self._on_window_geometry_changed)
+        self.connect("notify::default-height", self._on_window_geometry_changed)
+        self.connect("notify::maximized", self._on_window_geometry_changed)
         self._is_programmatic_scrolling = False
         self._scroll_anim_id = None
         self._scroll_tracker = ScrollVelocityTracker()
@@ -1228,6 +1240,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self._build_ui()
         self.apply_default_color_settings()
         self._register_floating_palettes()
+        self.apply_left_sidebar_settings()
         self._setup_controllers()
         self._connect_actions()
         self.apply_custom_shortcuts()
@@ -1261,6 +1274,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             "_zoom_debounce_timer",
             "_synctex_pulse_timer_id",
             "_left_sidebar_width_save_timer_id",
+            "_window_geometry_save_timer_id",
+            "_annotations_sidebar_width_save_timer_id",
             "_layout_verify_timer_id",
             "_recovery_debounce_timer_id",
         ):
@@ -3085,6 +3100,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         ocr_banner_icon = Gtk.Image.new_from_icon_name("scanner-symbolic")
         self.ocr_banner_label = Gtk.Label(xalign=0.0, hexpand=True)
         self.ocr_banner_label.set_ellipsize(Pango.EllipsizeMode.END)
+        from .ui_components import install_truncated_label_tooltip
+        install_truncated_label_tooltip(self.ocr_banner_label)
         self.ocr_banner_label.set_text(_("ocr_banner_processing", 1, 1))
         self.ocr_banner_progress = Gtk.ProgressBar()
         self.ocr_banner_progress.set_size_request(160, -1)
@@ -3292,13 +3309,15 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         self.annotations_sidebar = AnnotationsSidebar(editor_window=self)
         self.annotations_sidebar.set_visible(False)
         self.main_content_paned.set_end_child(self.annotations_sidebar)
-        self.main_content_paned.set_position(950)
+        self._apply_annotations_sidebar_width()
+        self.main_content_paned.connect("notify::position", self._on_annotations_paned_position_changed)
 
         self.paned.set_end_child(self.main_content_paned)
         self.paned.set_position(self._left_sidebar_saved_width)
         if getattr(self, "sidebar_box", None) is not None:
             self.sidebar_box.set_visible(self._left_sidebar_visible)
         self.paned.connect("notify::position", self._on_left_sidebar_paned_position_changed)
+        self.paned.connect("map", self._on_left_sidebar_paned_mapped)
 
         self.stack.add_named(self.tab_view, "editor")
 
@@ -3339,7 +3358,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         """Create sidebar."""
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                             margin_start=6, margin_end=6, margin_top=10, margin_bottom=6)
-        sidebar_box.set_size_request(190, -1)
+        sidebar_box.set_size_request(160, -1)
         self.sidebar_box = sidebar_box
 
         self.tools_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -10143,16 +10162,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 orig_w = orig_x2 - orig_x1
                 orig_h = orig_y2 - orig_y1
                 cr.save()
-                orig_rot = getattr(self.dragged_object, 'rotation', 0.0) % 360.0
+                drag_state = getattr(self, 'drag_begin_state', None)
+                if isinstance(drag_state, dict) and 'rotation' in drag_state:
+                    orig_rot = float(drag_state.get('rotation', 0.0) or 0.0) % 360.0
+                else:
+                    orig_rot = float(getattr(self.dragged_object, 'original_rotation', getattr(self.dragged_object, 'rotation', 0.0)) or 0.0) % 360.0
                 if orig_rot != 0.0:
                     orig_cx = orig_x1 + orig_w / 2.0
                     orig_cy = orig_y1 + orig_h / 2.0
                     cr.translate(orig_cx, orig_cy)
                     cr.rotate(math.radians(orig_rot))
                     cr.translate(-orig_cx, -orig_cy)
-                cr.set_source_rgba(0.85, 0.85, 0.85, 0.55)
-                cr.rectangle(orig_x1, orig_y1, orig_w, orig_h)
-                cr.fill()
+                if getattr(self.dragged_object, 'is_baked', False) or not getattr(self.dragged_object, 'is_new', False):
+                    bg_r, bg_g, bg_b = self._sample_page_bg_rgb_for_rect(page_index, (orig_x1, orig_y1, orig_x2, orig_y2))
+                    cr.set_source_rgb(bg_r, bg_g, bg_b)
+                    cr.rectangle(orig_x1 - 1.5, orig_y1 - 1.5, orig_w + 3.0, orig_h + 3.0)
+                    cr.fill()
+                else:
+                    cr.set_source_rgba(0.85, 0.85, 0.85, 0.55)
+                    cr.rectangle(orig_x1, orig_y1, orig_w, orig_h)
+                    cr.fill()
                 cr.set_source_rgba(0.5, 0.5, 0.5, 0.7)
                 cr.set_line_width(1.5 / self.zoom_level)
                 cr.set_dash([4.0 / self.zoom_level, 3.0 / self.zoom_level])
@@ -10167,16 +10196,26 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 lt_orig_w = lt_orig_x2 - lt_orig_x1
                 lt_orig_h = lt_orig_y2 - lt_orig_y1
                 cr.save()
-                lt_rot = getattr(lt, 'rotation', getattr(self.dragged_object, 'rotation', 0.0)) % 360.0
+                lt_state = getattr(self, 'linked_drag_begin_state', None)
+                if isinstance(lt_state, dict) and 'rotation' in lt_state:
+                    lt_rot = float(lt_state.get('rotation', 0.0) or 0.0) % 360.0
+                else:
+                    lt_rot = float(getattr(lt, 'original_rotation', getattr(lt, 'rotation', 0.0)) or 0.0) % 360.0
                 if lt_rot != 0.0:
                     lt_orig_cx = lt_orig_x1 + lt_orig_w / 2.0
                     lt_orig_cy = lt_orig_y1 + lt_orig_h / 2.0
                     cr.translate(lt_orig_cx, lt_orig_cy)
                     cr.rotate(math.radians(lt_rot))
                     cr.translate(-lt_orig_cx, -lt_orig_cy)
-                cr.set_source_rgba(0.85, 0.85, 0.85, 0.55)
-                cr.rectangle(lt_orig_x1, lt_orig_y1, lt_orig_w, lt_orig_h)
-                cr.fill()
+                if getattr(lt, 'is_baked', False) or not getattr(lt, 'is_new', False):
+                    bg_r, bg_g, bg_b = self._sample_page_bg_rgb_for_rect(page_index, (lt_orig_x1, lt_orig_y1, lt_orig_x2, lt_orig_y2))
+                    cr.set_source_rgb(bg_r, bg_g, bg_b)
+                    cr.rectangle(lt_orig_x1 - 1.5, lt_orig_y1 - 1.5, lt_orig_w + 3.0, lt_orig_h + 3.0)
+                    cr.fill()
+                else:
+                    cr.set_source_rgba(0.85, 0.85, 0.85, 0.55)
+                    cr.rectangle(lt_orig_x1, lt_orig_y1, lt_orig_w, lt_orig_h)
+                    cr.fill()
                 cr.set_source_rgba(0.5, 0.5, 0.5, 0.7)
                 cr.set_line_width(1.5 / self.zoom_level)
                 cr.set_dash([4.0 / self.zoom_level, 3.0 / self.zoom_level])
@@ -14724,8 +14763,23 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         finally:
             self.rotation_spin.handler_unblock_by_func(self.on_object_rotation_spin_changed)
 
+    @staticmethod
+    def _sync_editable_text_baseline(obj):
+        """Keep EditableText x/y/baseline aligned with the top edge of its bbox and current font_size."""
+        if obj is None:
+            return
+        bbox = getattr(obj, 'bbox', None)
+        if not bbox or len(bbox) < 4:
+            return
+        font_sz = max(4.0, float(getattr(obj, 'font_size', 11.0) or 11.0))
+        obj.x = float(bbox[0])
+        obj.y = float(bbox[1])
+        obj.baseline = float(bbox[1]) + font_sz * 0.88
+
     def on_rotate_object_cw_clicked(self, button=None):
         """Rotate the currently selected object 90 degrees clockwise."""
+        if getattr(self, 'inline_editor_widget', None) is not None:
+            self._commit_inline_edit()
         selected_obj = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
         if not selected_obj:
             return
@@ -14746,6 +14800,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_rotate_object_ccw_clicked(self, button=None):
         """Rotate the currently selected object 90 degrees counterclockwise."""
+        if getattr(self, 'inline_editor_widget', None) is not None:
+            self._commit_inline_edit()
         selected_obj = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
         if not selected_obj:
             return
@@ -14766,6 +14822,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_rotate_object_reset_clicked(self, button=None):
         """Reset rotation of selected object to 0 degrees."""
+        if getattr(self, 'inline_editor_widget', None) is not None:
+            self._commit_inline_edit()
         selected_obj = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
         if not selected_obj:
             return
@@ -14787,6 +14845,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
     def on_object_rotation_spin_changed(self, spin_button):
         """Handle numeric spin button changes for object rotation."""
+        if getattr(self, 'inline_editor_widget', None) is not None:
+            self._commit_inline_edit()
         selected_obj = self.selected_text or self.selected_image or self.selected_shape or getattr(self, 'selected_stroke', None)
         if not selected_obj:
             return
@@ -15510,17 +15570,17 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             ref_box = bbox_ref or fallback_bbox
             if hasattr(text_obj_to_apply, 'has_rich_runs') and text_obj_to_apply.has_rich_runs():
                 if wrap_pinned and ref_box and len(ref_box) >= 4:
-                    old_w = max(24.0, float(ref_box[2]) - float(ref_box[0]))
-                    old_h = max(12.0, float(ref_box[3]) - float(ref_box[1]))
+                    old_w = max(24.0, fsize * 1.25, float(ref_box[2]) - float(ref_box[0]))
+                    old_h = max(12.0, fsize * 1.2, float(ref_box[3]) - float(ref_box[1]))
                     rich_h = float(self._measure_editable_text_wrapped_height(text_obj_to_apply, old_w))
-                    return (x1, y1, x1 + old_w, y1 + max(old_h, rich_h))
+                    return (x1, y1, x1 + old_w, y1 + max(old_h, rich_h, fsize * 1.2))
                 info = layout_text_box_lines(
                     text_obj_to_apply,
                     box_width=None,
                     measure_fn=lambda s, fam, fs, b, i: measure_text_width(s, fam or family, fs, b, i, text_obj=text_obj_to_apply),
                 )
                 calc_w = max(12.0, float(info.get("content_width", 0.0) or 0.0))
-                calc_h = max(fsize * 1.15, float(info.get("content_height", 0.0) or 0.0))
+                calc_h = max(fsize * 1.2, float(info.get("content_height", 0.0) or 0.0))
                 if ref_box and len(ref_box) >= 4:
                     old_w = float(ref_box[2]) - float(ref_box[0])
                     final_w = max(calc_w, old_w) if align != 'left' else calc_w
@@ -15529,14 +15589,19 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 return (x1, y1, x1 + final_w, y1 + calc_h)
 
             if wrap_pinned and ref_box and len(ref_box) >= 4:
-                old_w = max(24.0, float(ref_box[2]) - float(ref_box[0]))
-                old_h = max(12.0, float(ref_box[3]) - float(ref_box[1]))
+                old_w = max(24.0, fsize * 1.25, float(ref_box[2]) - float(ref_box[0]))
+                old_h = max(12.0, fsize * 1.2, float(ref_box[3]) - float(ref_box[1]))
+                wrapped_h = (
+                    float(self._measure_editable_text_wrapped_height(text_obj_to_apply, old_w))
+                    if hasattr(self, '_measure_editable_text_wrapped_height')
+                    else fsize * 1.2
+                )
                 layout.set_width(int((old_w + text_box_wrap_slack(fsize)) * Pango.SCALE))
                 layout.set_wrap(Pango.WrapMode.WORD_CHAR)
                 layout.set_text(text or "A", -1)
                 _pw, ph = layout.get_size()
                 layout.set_width(-1)
-                return (x1, y1, x1 + old_w, y1 + max(old_h, ph / Pango.SCALE))
+                return (x1, y1, x1 + old_w, y1 + max(old_h, wrapped_h, ph / Pango.SCALE, fsize * 1.2))
 
             layout.set_width(-1)
             layout.set_text(text or "A", -1)
@@ -15566,6 +15631,9 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 text_obj_to_apply.text = new_text
             text_obj_to_apply.is_baked = True
             text_obj_to_apply.bbox = _calc_bbox(text_obj_to_apply, new_text)
+            PdfEditorWindow._sync_editable_text_baseline(text_obj_to_apply)
+            text_obj_to_apply.original_bbox = text_obj_to_apply.bbox
+            text_obj_to_apply.original_rotation = float(getattr(text_obj_to_apply, 'rotation', 0.0) or 0.0)
             command = AddObjectCommand(self, text_obj_to_apply)
             command.execute()
             self.undo_manager.add_command(command)
@@ -15614,6 +15682,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             )
             if old_properties.get('text') != new_text or format_changed:
                 new_properties['bbox'] = _calc_bbox(new_properties, new_text, fallback_bbox=old_properties.get('bbox'))
+                old_fs = float(old_properties.get('font_size', 11.0) or 11.0)
+                new_fs = float(new_properties.get('font_size', old_fs) or old_fs)
+                if abs(new_fs - old_fs) > 1e-3 and new_properties.get('bbox'):
+                    nb = new_properties['bbox']
+                    new_properties['x'] = float(nb[0])
+                    new_properties['y'] = float(nb[1])
+                    new_properties['baseline'] = float(nb[1]) + max(4.0, new_fs) * 0.88
                 text_obj_to_apply.__dict__.update(old_properties)
                 command = EditObjectCommand(self, text_obj_to_apply, old_properties, new_properties)
                 command.execute()
@@ -21004,8 +21079,29 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                         target_obj.apply_style_to_range(start_char, end_char, **run_delta)
                     target_obj._pango_render_cache = None
 
-                    self._apply_inline_editor_style()
-                    self._on_inline_editor_text_changed(buf)
+                    if getattr(target_obj, 'bbox', None) and (
+                        'font_size' in run_delta or 'font_family' in run_delta or 'bold' in run_delta
+                        or 'char_spacing' in run_delta or 'horizontal_scale' in run_delta
+                    ):
+                        bx1, by1, bx2, by2 = [float(v) for v in target_obj.bbox]
+                        max_run_fs = max(
+                            [float(getattr(target_obj, 'font_size', 11.0) or 11.0)]
+                            + [float(r.font_size) for r in target_obj.get_effective_runs() if r.font_size is not None]
+                        )
+                        eff_w = max(24.0, max_run_fs * 1.25, bx2 - bx1)
+                        req_h = (
+                            float(self._measure_editable_text_wrapped_height(target_obj, eff_w))
+                            if hasattr(self, '_measure_editable_text_wrapped_height')
+                            else max(by2 - by1, max_run_fs * 1.2)
+                        )
+                        target_obj.bbox = (bx1, by1, bx1 + eff_w, by1 + max(by2 - by1, req_h, max_run_fs * 1.2))
+                        target_obj.x = float(target_obj.bbox[0])
+                        target_obj.y = float(target_obj.bbox[1])
+                        self._inline_editor_target_rect = tuple(target_obj.bbox)
+                        self._update_inline_editor_position()
+                    else:
+                        self._apply_inline_editor_style()
+                        self._on_inline_editor_text_changed(buf)
                     self._updating_format_controls = True
                     try:
                         s_it = buf.get_iter_at_offset(start_char)
@@ -21236,32 +21332,12 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 whole_run_updates["font_family"] = obj.font_family_base
                 changed = True
 
-            if obj.font_size != font_size:
+            font_size_changed = False
+            if abs(float(obj.font_size) - float(font_size)) > 1e-3:
                 obj.font_size = font_size
                 whole_run_updates["font_size"] = font_size
+                font_size_changed = True
                 changed = True
-                if obj.bbox and not getattr(obj, 'wrap_to_box', False):
-                    x1, y1, x2, y2 = obj.bbox
-                    old_h = y2 - y1
-                    old_w = x2 - x1
-                    try:
-                        _surf, _cr, _layout = _get_pango_measure_layout()
-                        _fd_str = f"{obj.font_family_base} {font_size}"
-                        if obj.is_bold: _fd_str += " Bold"
-                        if obj.is_italic: _fd_str += " Italic"
-                        _layout.set_width(-1)
-                        _layout.set_font_description(Pango.FontDescription.from_string(_fd_str))
-                        _layout.set_text(obj.text if obj.text else "Ay", -1)
-                        _p_w, _p_h = _layout.get_size()
-
-                        _w = (_p_w / Pango.SCALE) * 0.75
-                        _h = (_p_h / Pango.SCALE) * 0.75
-
-                        new_w = max(_w, old_w) if _w > 0 else old_w
-                        new_h = _h if _h > 0 else old_h
-                        obj.bbox = (x1, y1, x1 + new_w, y1 + new_h)
-                    except Exception as e:
-                        print(f"DEBUG: Error recalculating text bbox: {e}")
 
             if obj.is_bold != is_bold:
                 obj.is_bold = is_bold
@@ -21325,25 +21401,32 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     obj.apply_style_to_range(0, len(obj.text), **whole_run_updates)
 
             if changed and obj.bbox:
-                x1, y1, x2, y2 = obj.bbox
+                x1, y1, x2, y2 = [float(v) for v in obj.bbox]
                 try:
+                    eff_fs = max(4.0, float(obj.font_size or 11.0))
                     if getattr(obj, 'wrap_to_box', False):
-                        old_w = max(24.0, x2 - x1)
+                        old_w = max(24.0, eff_fs * 1.25, x2 - x1)
                         req_h = (
-                            self._measure_editable_text_wrapped_height(obj, old_w)
+                            float(self._measure_editable_text_wrapped_height(obj, old_w))
                             if hasattr(self, '_measure_editable_text_wrapped_height')
-                            else max(y2 - y1, obj.font_size * 1.15)
+                            else max(y2 - y1, eff_fs * 1.2)
                         )
-                        obj.bbox = (x1, y1, x1 + old_w, y1 + max(y2 - y1, req_h))
+                        obj.bbox = (x1, y1, x1 + old_w, y1 + max(y2 - y1, req_h, eff_fs * 1.2))
                     else:
-                        new_w = measure_text_width(
-                            obj.text if obj.text else "Ay", obj.font_family_base, obj.font_size,
-                            obj.is_bold, obj.is_italic, obj
+                        info = layout_text_box_lines(
+                            obj,
+                            box_width=None,
+                            measure_fn=lambda s, fam, fs, b, i: measure_text_width(
+                                s, fam or obj.font_family_base, fs, b, i, text_obj=obj
+                            ),
                         )
+                        new_w = max(12.0, float(info.get("content_width", 0.0) or 0.0))
+                        new_h = max(eff_fs * 1.2, float(info.get("content_height", 0.0) or 0.0))
                         old_w = x2 - x1
                         final_w = max(new_w, old_w) if getattr(obj, 'alignment', 'left') != 'left' else new_w
-                        new_h = max(y2 - y1, obj.font_size * 1.15)
-                        obj.bbox = (x1, y1, x1 + final_w, y1 + new_h)
+                        obj.bbox = (x1, y1, x1 + final_w, y1 + max(y2 - y1, new_h))
+                    if font_size_changed or getattr(obj, 'is_new', False):
+                        PdfEditorWindow._sync_editable_text_baseline(obj)
                 except Exception as e:
                     print(f"DEBUG: Error recalculating text bbox on format change: {e}")
 
@@ -21354,9 +21437,13 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     and obj is getattr(self, 'inline_editor_text_obj', None)
                     and getattr(self, 'inline_editor_tv', None) is not None
                 ):
-                    # Live WYSIWYG update while inline editing — keep editor open so user sees exact preview
-                    self._apply_inline_editor_style()
-                    self._on_inline_editor_text_changed(self.inline_editor_tv.get_buffer())
+                    # Live WYSIWYG update while inline editing — keep editor open and resize to match new metrics
+                    if getattr(obj, 'bbox', None):
+                        self._inline_editor_target_rect = tuple(obj.bbox)
+                        self._update_inline_editor_position()
+                    else:
+                        self._apply_inline_editor_style()
+                        self._on_inline_editor_text_changed(self.inline_editor_tv.get_buffer())
                     if hasattr(self, 'pdf_view') and self.pdf_view:
                         self.pdf_view.queue_draw()
                 elif self.inline_editor_widget is not None:
@@ -22604,23 +22691,30 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     and getattr(self, 'inline_editor_tv', None) is not None
                     and selected_obj is getattr(self, 'inline_editor_text_obj', None)
                 ):
-                    self._resizing_active_inline_editor = True
-                    ed_buf = self.inline_editor_tv.get_buffer()
-                    cur_txt = ed_buf.get_text(ed_buf.get_start_iter(), ed_buf.get_end_iter(), True)
-                    if hasattr(selected_obj, 'replace_text_preserving_runs'):
-                        selected_obj.replace_text_preserving_runs(cur_txt)
+                    if resize_handle == "rotate":
+                        self._commit_inline_edit()
+                        selected_obj = getattr(self, 'selected_text', None)
+                        if not selected_obj or not getattr(selected_obj, 'bbox', None):
+                            self.resize_handle = None
+                            return
                     else:
-                        selected_obj.text = cur_txt
-                    b_res = ed_buf.get_selection_bounds()
-                    if isinstance(b_res, tuple) and len(b_res) == 2:
-                        self._inline_editor_saved_selection = (b_res[0].get_offset(), b_res[1].get_offset())
-                    elif isinstance(b_res, tuple) and len(b_res) == 3 and b_res[0]:
-                        self._inline_editor_saved_selection = (b_res[1].get_offset(), b_res[2].get_offset())
-                    else:
-                        ins_mark = ed_buf.get_insert()
-                        ins_it = ed_buf.get_iter_at_mark(ins_mark) if ins_mark is not None else None
-                        off = ins_it.get_offset() if ins_it is not None else 0
-                        self._inline_editor_saved_selection = (off, off)
+                        self._resizing_active_inline_editor = True
+                        ed_buf = self.inline_editor_tv.get_buffer()
+                        cur_txt = ed_buf.get_text(ed_buf.get_start_iter(), ed_buf.get_end_iter(), True)
+                        if hasattr(selected_obj, 'replace_text_preserving_runs'):
+                            selected_obj.replace_text_preserving_runs(cur_txt)
+                        else:
+                            selected_obj.text = cur_txt
+                        b_res = ed_buf.get_selection_bounds()
+                        if isinstance(b_res, tuple) and len(b_res) == 2:
+                            self._inline_editor_saved_selection = (b_res[0].get_offset(), b_res[1].get_offset())
+                        elif isinstance(b_res, tuple) and len(b_res) == 3 and b_res[0]:
+                            self._inline_editor_saved_selection = (b_res[1].get_offset(), b_res[2].get_offset())
+                        else:
+                            ins_mark = ed_buf.get_insert()
+                            ins_it = ed_buf.get_iter_at_mark(ins_mark) if ins_mark is not None else None
+                            off = ins_it.get_offset() if ins_it is not None else 0
+                            self._inline_editor_saved_selection = (off, off)
                 if resize_handle == "rotate" and getattr(self, 'word_selection_mode', False) and hasattr(self, 'selected_word_start_char') and isinstance(selected_obj, EditableText):
                     selected_obj = self._isolate_selected_word_span()
 
@@ -24359,25 +24453,41 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 menu.append_section(None, pref_section)
 
             view_section = Gio.Menu()
-            view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
-            view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
-            view_section.append(_("split_view_menu"), "win.toggle_split_view")
-            view_section.append(_("menu_page_organizer"), "win.toggle_page_organizer")
-            view_section.append(_("menu_presentation_mode"), "win.presentation_mode")
-            view_section.append(_("crop_page_menu"), "win.crop_pages")
-            view_section.append(_("split_impose_menu"), "win.split_impose_pdf")
-            view_section.append(_("wm_menu_item"), "win.watermark_headers")
-            view_section.append(_("compare_menu_item"), "win.compare_pdfs")
-            view_section.append(_("props_menu_item"), "win.document_properties")
-            view_section.append(_("palette_menu_item"), "win.command_palette")
-            view_section.append(_("palette_dock_all"), "win.dock_all_palettes")
-            menu.append_section(None, view_section)
+            if visible_items.get("reading_mode_submenu", True):
+                view_section.append_submenu(_("reading_mode_menu"), self._build_reading_mode_menu_model())
+                visible_keys.append("reading_mode_submenu")
+            if visible_items.get("page_layout_submenu", True):
+                view_section.append_submenu(_("page_layout_menu"), self._build_page_layout_menu_model())
+                visible_keys.append("page_layout_submenu")
+            view_tool_actions = [
+                ("toggle_split_view", "split_view_menu", "win.toggle_split_view"),
+                ("toggle_page_organizer", "menu_page_organizer", "win.toggle_page_organizer"),
+                ("presentation_mode", "menu_presentation_mode", "win.presentation_mode"),
+                ("crop_pages", "crop_page_menu", "win.crop_pages"),
+                ("split_impose_pdf", "split_impose_menu", "win.split_impose_pdf"),
+                ("watermark_headers", "wm_menu_item", "win.watermark_headers"),
+                ("compare_pdfs", "compare_menu_item", "win.compare_pdfs"),
+                ("document_properties", "props_menu_item", "win.document_properties"),
+                ("command_palette", "palette_menu_item", "win.command_palette"),
+                ("dock_all_palettes", "palette_dock_all", "win.dock_all_palettes"),
+            ]
+            for item_key, label_key, action_name in view_tool_actions:
+                if visible_items.get(item_key, True):
+                    view_section.append(_(label_key), action_name)
+                    visible_keys.append(item_key)
+            if view_section.get_n_items() > 0:
+                menu.append_section(None, view_section)
 
             app_section = Gio.Menu()
             app_section.append(_("menu_preferences"), "win.preferences")
-            app_section.append(_("menu_quick_guide"), "win.quick_guide")
-            app_section.append(_("menu_about"), "win.about")
-            app_section.append(_("menu_quit"), "app.quit")
+            for item_key, label_key, action_name in (
+                ("quick_guide", "menu_quick_guide", "win.quick_guide"),
+                ("about", "menu_about", "win.about"),
+                ("quit", "menu_quit", "app.quit"),
+            ):
+                if visible_items.get(item_key, True):
+                    app_section.append(_(label_key), action_name)
+                    visible_keys.append(item_key)
             menu.append_section(None, app_section)
 
             self.hamburger_menu_model = menu
@@ -24385,6 +24495,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
 
             menu_btn = getattr(self, "hamburger_menu_button", None)
             if menu_btn is not None:
+                from .ui_components import install_popover_truncated_tooltips
                 popover = getattr(self, "hamburger_menu_popover", None)
                 if popover is not None:
                     popover.set_menu_model(menu)
@@ -24392,6 +24503,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                     popover = Gtk.PopoverMenu.new_from_model(menu)
                     self.hamburger_menu_popover = popover
                     menu_btn.set_popover(popover)
+                install_popover_truncated_tooltips(popover)
 
             return menu
         finally:
@@ -24835,6 +24947,10 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 self.recovery_manager.mark_clean_exit()
             except Exception:
                 pass
+        try:
+            self.save_window_layout_state(immediate=True)
+        except Exception:
+            pass
         self._is_closing = True
         if getattr(self, "palette_dock_manager", None) is not None:
             try:
@@ -26319,6 +26435,8 @@ class PdfEditorWindow(Adw.ApplicationWindow):
                 lbl_header.add_css_class("heading")
                 lbl_header.set_halign(Gtk.Align.CENTER)
                 lbl_header.set_ellipsize(Pango.EllipsizeMode.END)
+                from .ui_components import install_truncated_label_tooltip
+                install_truncated_label_tooltip(lbl_header)
                 lbl_header.set_max_width_chars(22)
                 popover_box.append(lbl_header)
 
@@ -28738,6 +28856,355 @@ class PdfEditorWindow(Adw.ApplicationWindow):
         from .settings_manager import get_settings_manager
         return getattr(self, "_settings_manager", None) or get_settings_manager()
 
+    def apply_window_geometry_settings(self, settings_manager=None):
+        """Apply persisted window size, maximized state, and right sidebar width."""
+        from .settings_manager import (
+            ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH,
+            ANNOTATIONS_SIDEBAR_MAX_WIDTH,
+            ANNOTATIONS_SIDEBAR_MIN_WIDTH,
+            LEFT_SIDEBAR_DEFAULT_WIDTH,
+            LEFT_SIDEBAR_MAX_WIDTH,
+            LEFT_SIDEBAR_MIN_WIDTH,
+            WINDOW_DEFAULT_HEIGHT,
+            WINDOW_DEFAULT_WIDTH,
+            WINDOW_MAX_HEIGHT,
+            WINDOW_MAX_WIDTH,
+            WINDOW_MIN_HEIGHT,
+            WINDOW_MIN_WIDTH,
+        )
+        mgr = self._get_left_sidebar_settings_manager(settings_manager=settings_manager)
+        if settings_manager is not None:
+            self._settings_manager = settings_manager
+
+        try:
+            w = int(mgr.get("window_width", WINDOW_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            w = WINDOW_DEFAULT_WIDTH
+        try:
+            h = int(mgr.get("window_height", WINDOW_DEFAULT_HEIGHT))
+        except (TypeError, ValueError):
+            h = WINDOW_DEFAULT_HEIGHT
+        w = max(WINDOW_MIN_WIDTH, min(WINDOW_MAX_WIDTH, w))
+        h = max(WINDOW_MIN_HEIGHT, min(WINDOW_MAX_HEIGHT, h))
+        is_max = bool(mgr.get("window_maximized", False))
+
+        try:
+            left_w = int(mgr.get("left_sidebar_width", LEFT_SIDEBAR_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            left_w = LEFT_SIDEBAR_DEFAULT_WIDTH
+        self._left_sidebar_saved_width = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, left_w))
+        self._left_sidebar_visible = bool(mgr.get("left_sidebar_visible", True))
+
+        try:
+            right_w = int(mgr.get("annotations_sidebar_width", ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            right_w = ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH
+        self._annotations_sidebar_saved_width = max(
+            ANNOTATIONS_SIDEBAR_MIN_WIDTH, min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, right_w)
+        )
+
+        self._saved_window_width = w
+        self._saved_window_height = h
+        self._saved_window_maximized = is_max
+
+        self._syncing_window_geometry = True
+        try:
+            self.set_default_size(w, h)
+            if is_max and hasattr(self, "maximize"):
+                self.maximize()
+        finally:
+            self._syncing_window_geometry = False
+
+    def _on_window_geometry_changed(self, _widget=None, _pspec=None):
+        """Track unmaximized window size and maximized state changes and debounce-save."""
+        if (
+            getattr(self, "_syncing_window_geometry", False)
+            or getattr(self, "_is_closing", False)
+            or getattr(self, "_is_closed", False)
+        ):
+            return
+        try:
+            if hasattr(self, "is_fullscreen") and self.is_fullscreen():
+                return
+        except Exception:
+            pass
+
+        from .settings_manager import (
+            WINDOW_MAX_HEIGHT,
+            WINDOW_MAX_WIDTH,
+            WINDOW_MIN_HEIGHT,
+            WINDOW_MIN_WIDTH,
+        )
+
+        is_max = False
+        try:
+            is_max = bool(self.is_maximized())
+        except Exception:
+            pass
+
+        changed = (is_max != getattr(self, "_saved_window_maximized", False))
+        self._saved_window_maximized = is_max
+
+        if not is_max:
+            w, h = 0, 0
+            try:
+                w = int(self.get_width())
+                h = int(self.get_height())
+            except Exception:
+                pass
+            if w <= 0 or h <= 0:
+                try:
+                    dw, dh = self.get_default_size()
+                    if w <= 0 and dw > 0:
+                        w = int(dw)
+                    if h <= 0 and dh > 0:
+                        h = int(dh)
+                except Exception:
+                    pass
+            if w >= WINDOW_MIN_WIDTH:
+                clamped_w = max(WINDOW_MIN_WIDTH, min(WINDOW_MAX_WIDTH, w))
+                if clamped_w != getattr(self, "_saved_window_width", None):
+                    self._saved_window_width = clamped_w
+                    changed = True
+            if h >= WINDOW_MIN_HEIGHT:
+                clamped_h = max(WINDOW_MIN_HEIGHT, min(WINDOW_MAX_HEIGHT, h))
+                if clamped_h != getattr(self, "_saved_window_height", None):
+                    self._saved_window_height = clamped_h
+                    changed = True
+
+        if changed:
+            self._schedule_window_geometry_save()
+
+    def _schedule_window_geometry_save(self):
+        """Debounce saving window geometry to avoid excessive disk writes during resizing."""
+        old_id = getattr(self, "_window_geometry_save_timer_id", None)
+        if old_id is not None:
+            try:
+                GLib.source_remove(old_id)
+            except Exception:
+                pass
+            self._window_geometry_save_timer_id = None
+
+        win_ref = weakref.ref(self)
+
+        def _commit_geom():
+            win = win_ref()
+            if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                return False
+            win._window_geometry_save_timer_id = None
+            mgr = win._get_left_sidebar_settings_manager()
+            mgr.set("window_width", int(win._saved_window_width))
+            mgr.set("window_height", int(win._saved_window_height))
+            mgr.set("window_maximized", bool(win._saved_window_maximized))
+            return False
+
+        self._window_geometry_save_timer_id = GLib.timeout_add(250, _commit_geom)
+
+    def _apply_annotations_sidebar_width(self):
+        """Position the right annotations sidebar paned divider using the persisted sidebar width."""
+        paned = getattr(self, "main_content_paned", None)
+        if paned is None:
+            return
+        from .settings_manager import (
+            ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH,
+            ANNOTATIONS_SIDEBAR_MAX_WIDTH,
+            ANNOTATIONS_SIDEBAR_MIN_WIDTH,
+        )
+        saved_end_w = int(getattr(self, "_annotations_sidebar_saved_width", ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH))
+        saved_end_w = max(ANNOTATIONS_SIDEBAR_MIN_WIDTH, min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, saved_end_w))
+        alloc_w = 0
+        try:
+            alloc_w = int(paned.get_width())
+        except Exception:
+            alloc_w = 0
+        effective_w = alloc_w if alloc_w > 0 else int(getattr(self, "_saved_window_width", 1200))
+        target_pos = max(240, effective_w - saved_end_w)
+
+        self._syncing_annotations_paned = True
+        try:
+            paned.set_position(target_pos)
+        finally:
+            self._syncing_annotations_paned = False
+
+        if alloc_w <= 0:
+            win_ref = weakref.ref(self)
+
+            def _reapply_annot_pos():
+                win = win_ref()
+                if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                    return False
+                p = getattr(win, "main_content_paned", None)
+                sidebar = getattr(win, "annotations_sidebar", None)
+                if p is not None and sidebar is not None and sidebar.get_visible():
+                    aw = int(p.get_width() or 0)
+                    if aw > 0:
+                        win._syncing_annotations_paned = True
+                        try:
+                            p.set_position(max(240, aw - int(win._annotations_sidebar_saved_width)))
+                        finally:
+                            win._syncing_annotations_paned = False
+                return False
+
+            GLib.idle_add(_reapply_annot_pos)
+
+    def _on_annotations_paned_position_changed(self, paned, _pspec=None):
+        """Remember and debounce-save the user's preferred annotations sidebar width when dragged."""
+        if getattr(self, "_syncing_annotations_paned", False):
+            return
+        sidebar = getattr(self, "annotations_sidebar", None)
+        if sidebar is None or not sidebar.get_visible():
+            return
+        from .settings_manager import (
+            ANNOTATIONS_SIDEBAR_MAX_WIDTH,
+            ANNOTATIONS_SIDEBAR_MIN_WIDTH,
+        )
+        try:
+            alloc_w = int(paned.get_width())
+            pos = int(paned.get_position())
+        except Exception:
+            return
+        if alloc_w <= 0 or pos <= 0:
+            return
+        end_w = alloc_w - pos
+        if end_w < 50:
+            return
+        clamped = max(ANNOTATIONS_SIDEBAR_MIN_WIDTH, min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, end_w))
+        if clamped == getattr(self, "_annotations_sidebar_saved_width", None):
+            return
+        self._annotations_sidebar_saved_width = clamped
+        self._schedule_annotations_sidebar_width_save()
+
+    def _schedule_annotations_sidebar_width_save(self):
+        """Debounce saving annotations_sidebar_width while dragging the right paned divider."""
+        old_id = getattr(self, "_annotations_sidebar_width_save_timer_id", None)
+        if old_id is not None:
+            try:
+                GLib.source_remove(old_id)
+            except Exception:
+                pass
+            self._annotations_sidebar_width_save_timer_id = None
+
+        win_ref = weakref.ref(self)
+
+        def _commit_right_width():
+            win = win_ref()
+            if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                return False
+            win._annotations_sidebar_width_save_timer_id = None
+            mgr = win._get_left_sidebar_settings_manager()
+            mgr.set("annotations_sidebar_width", int(win._annotations_sidebar_saved_width))
+            return False
+
+        self._annotations_sidebar_width_save_timer_id = GLib.timeout_add(250, _commit_right_width)
+
+    def _on_left_sidebar_paned_mapped(self, paned):
+        """Re-apply saved left sidebar width once GTK4 completes initial layout allocation."""
+        if getattr(self, "_left_sidebar_initial_map_done", False):
+            return
+        self._left_sidebar_initial_map_done = True
+        if getattr(self, "_left_sidebar_visible", True) and paned is not None:
+            saved_w = int(getattr(self, "_left_sidebar_saved_width", 200))
+            win_ref = weakref.ref(self)
+
+            def _apply_initial():
+                win = win_ref()
+                if win is None or getattr(win, "_is_closing", False) or getattr(win, "_is_closed", False):
+                    return False
+                if getattr(win, "_left_sidebar_visible", True) and getattr(win, "paned", None) is not None:
+                    win._syncing_left_sidebar_toggle = True
+                    try:
+                        win.paned.set_position(saved_w)
+                    finally:
+                        win._syncing_left_sidebar_toggle = False
+                return False
+
+            GLib.idle_add(_apply_initial)
+
+    def save_window_layout_state(self, settings_manager=None, immediate: bool = True):
+        """Flush window size, maximized state, and sidebar divider widths to SettingsManager."""
+        for timer_attr in (
+            "_window_geometry_save_timer_id",
+            "_left_sidebar_width_save_timer_id",
+            "_annotations_sidebar_width_save_timer_id",
+        ):
+            tid = getattr(self, timer_attr, None)
+            if tid is not None:
+                try:
+                    GLib.source_remove(tid)
+                except Exception:
+                    pass
+                setattr(self, timer_attr, None)
+
+        from .settings_manager import (
+            ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH,
+            ANNOTATIONS_SIDEBAR_MAX_WIDTH,
+            ANNOTATIONS_SIDEBAR_MIN_WIDTH,
+            LEFT_SIDEBAR_DEFAULT_WIDTH,
+            LEFT_SIDEBAR_MAX_WIDTH,
+            LEFT_SIDEBAR_MIN_WIDTH,
+            WINDOW_DEFAULT_HEIGHT,
+            WINDOW_DEFAULT_WIDTH,
+            WINDOW_MAX_HEIGHT,
+            WINDOW_MAX_WIDTH,
+            WINDOW_MIN_HEIGHT,
+            WINDOW_MIN_WIDTH,
+        )
+
+        is_max = bool(getattr(self, "_saved_window_maximized", False))
+        try:
+            is_fs = bool(hasattr(self, "is_fullscreen") and self.is_fullscreen())
+        except Exception:
+            is_fs = False
+
+        if not is_fs:
+            try:
+                is_max = bool(self.is_maximized())
+            except Exception:
+                pass
+            self._saved_window_maximized = is_max
+            if not is_max:
+                try:
+                    w = int(self.get_width())
+                    h = int(self.get_height())
+                except Exception:
+                    w, h = 0, 0
+                if w >= WINDOW_MIN_WIDTH:
+                    self._saved_window_width = max(WINDOW_MIN_WIDTH, min(WINDOW_MAX_WIDTH, w))
+                if h >= WINDOW_MIN_HEIGHT:
+                    self._saved_window_height = max(WINDOW_MIN_HEIGHT, min(WINDOW_MAX_HEIGHT, h))
+
+        paned = getattr(self, "paned", None)
+        sidebar = getattr(self, "sidebar_box", None)
+        if paned is not None and sidebar is not None and sidebar.get_visible() and getattr(self, "_left_sidebar_visible", True):
+            try:
+                cur_left = int(paned.get_position())
+                if cur_left >= LEFT_SIDEBAR_MIN_WIDTH:
+                    self._left_sidebar_saved_width = max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, cur_left))
+            except Exception:
+                pass
+
+        main_paned = getattr(self, "main_content_paned", None)
+        annot_sb = getattr(self, "annotations_sidebar", None)
+        if main_paned is not None and annot_sb is not None and annot_sb.get_visible():
+            try:
+                aw = int(main_paned.get_width())
+                ap = int(main_paned.get_position())
+                if aw > 0 and ap > 0 and (aw - ap) >= 50:
+                    self._annotations_sidebar_saved_width = max(
+                        ANNOTATIONS_SIDEBAR_MIN_WIDTH,
+                        min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, aw - ap),
+                    )
+            except Exception:
+                pass
+
+        mgr = self._get_left_sidebar_settings_manager(settings_manager=settings_manager)
+        mgr.set("window_width", max(WINDOW_MIN_WIDTH, min(WINDOW_MAX_WIDTH, int(getattr(self, "_saved_window_width", WINDOW_DEFAULT_WIDTH)))))
+        mgr.set("window_height", max(WINDOW_MIN_HEIGHT, min(WINDOW_MAX_HEIGHT, int(getattr(self, "_saved_window_height", WINDOW_DEFAULT_HEIGHT)))))
+        mgr.set("window_maximized", bool(getattr(self, "_saved_window_maximized", False)))
+        mgr.set("left_sidebar_width", max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, int(getattr(self, "_left_sidebar_saved_width", LEFT_SIDEBAR_DEFAULT_WIDTH)))))
+        mgr.set("annotations_sidebar_width", max(ANNOTATIONS_SIDEBAR_MIN_WIDTH, min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, int(getattr(self, "_annotations_sidebar_saved_width", ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH)))))
+        return immediate
+
     def _on_toggle_left_sidebar_button_toggled(self, button):
         """Handle user clicks on the HeaderBar left sidebar toggle button."""
         if getattr(self, "_syncing_left_sidebar_toggle", False):
@@ -29380,6 +29847,7 @@ class PdfEditorWindow(Adw.ApplicationWindow):
             if self.toggle_annotations_button.get_active() != new_vis:
                 self.toggle_annotations_button.set_active(new_vis)
         if new_vis:
+            self._apply_annotations_sidebar_width()
             self.annotations_sidebar.refresh()
 
     def refresh_annotations_list(self):

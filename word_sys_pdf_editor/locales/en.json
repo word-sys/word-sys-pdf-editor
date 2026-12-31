@@ -1999,5 +1999,9 @@
   "wm_type_text": "Text Watermark",
   "wm_window_title": "Watermarks, Headers, Footers & Bates Numbering",
   "zoom_in_tip": "Zoom In (Ctrl+Scroll Up)",
-  "zoom_out_tip": "Zoom Out (Ctrl+Scroll Down)"
+  "zoom_out_tip": "Zoom Out (Ctrl+Scroll Down)",
+  "prefs_group_hamburger_view_tools": "View & Document Tools",
+  "prefs_group_hamburger_view_tools_desc": "Show or hide reading modes, layout options, and document utility actions in the middle section of the menu.",
+  "prefs_group_hamburger_app_items": "Application",
+  "prefs_group_hamburger_app_items_desc": "Show or hide help, about, and quit entries. Preferences always remains accessible."
 }

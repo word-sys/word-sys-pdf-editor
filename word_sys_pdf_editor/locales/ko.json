@@ -1999,5 +1999,9 @@
   "wm_type_text": "텍스트 워터마크",
   "wm_window_title": "워터마크, 머리글, 바닥글 및 Bates 번호 매기기",
   "zoom_in_tip": "확대 (Ctrl+스크롤 위로)",
-  "zoom_out_tip": "축소 (Ctrl+스크롤 아래로)"
+  "zoom_out_tip": "축소 (Ctrl+스크롤 아래로)",
+  "prefs_group_hamburger_view_tools": "보기 및 문서 도구",
+  "prefs_group_hamburger_view_tools_desc": "메뉴 가운데 섹션의 읽기 모드, 레이아웃 옵션 및 문서 도구를 표시하거나 숨깁니다.",
+  "prefs_group_hamburger_app_items": "애플리케이션",
+  "prefs_group_hamburger_app_items_desc": "도움말, 정보 및 종료 항목을 표시하거나 숨깁니다. 환경설정은 항상 유지됩니다."
 }

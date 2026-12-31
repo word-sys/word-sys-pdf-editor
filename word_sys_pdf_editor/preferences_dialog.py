@@ -16,9 +16,11 @@ from .i18n import _, get_language, get_setting, get_supported_languages
 from .settings_manager import (
     DEFAULT_TOOLBAR_TOOLS_ORDER,
     DEFAULT_TOOL_COLORS,
+    HAMBURGER_APP_ITEM_KEYS,
     HAMBURGER_DOCUMENT_ACTION_KEYS,
     HAMBURGER_INLINE_TOGGLE_KEYS,
     HAMBURGER_ITEM_LABELS,
+    HAMBURGER_VIEW_TOOL_KEYS,
     SYNCTEX_EDITOR_PRESETS,
     TOOLBAR_LAYOUT_PRESETS,
     TOOLBAR_TOOL_METADATA,
@@ -105,6 +107,8 @@ def _create_compact_dropdown(
         lbl.set_single_line_mode(True)
         lbl.set_max_width_chars(max_width_chars)
         lbl.set_width_chars(min(12, max_width_chars))
+        from .ui_components import install_truncated_label_tooltip
+        install_truncated_label_tooltip(lbl)
         list_item.set_child(lbl)
 
     def _on_button_bind(_factory: Gtk.SignalListItemFactory, list_item: Gtk.ListItem) -> None:
@@ -113,7 +117,6 @@ def _create_compact_dropdown(
         if isinstance(lbl, Gtk.Label) and item is not None:
             text = item.get_string() if hasattr(item, "get_string") else str(item)
             lbl.set_label(text)
-            lbl.set_tooltip_text(text)
 
     button_factory.connect("setup", _on_button_setup)
     button_factory.connect("bind", _on_button_bind)
@@ -581,6 +584,42 @@ class PreferencesWindow(Adw.PreferencesWindow):
             self.hamburger_item_rows[item_key] = row
             self.hamburger_item_switches[item_key] = sw
         self.hamburger_page.add(self.hamburger_inline_toggles_group)
+
+        self.hamburger_view_tools_group = Adw.PreferencesGroup(
+            title=_escape_markup(_("prefs_group_hamburger_view_tools")),
+            description=_escape_markup(_("prefs_group_hamburger_view_tools_desc")),
+        )
+        for item_key in HAMBURGER_VIEW_TOOL_KEYS:
+            label_key = HAMBURGER_ITEM_LABELS.get(item_key, item_key)
+            row = Adw.ActionRow(title=_escape_markup(_(label_key)))
+            sw = Gtk.Switch()
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.set_active(bool(visible_items.get(item_key, True)))
+            sw.connect("notify::active", self._on_hamburger_item_toggled, item_key)
+            row.add_suffix(sw)
+            row.set_activatable_widget(sw)
+            self.hamburger_view_tools_group.add(row)
+            self.hamburger_item_rows[item_key] = row
+            self.hamburger_item_switches[item_key] = sw
+        self.hamburger_page.add(self.hamburger_view_tools_group)
+
+        self.hamburger_app_items_group = Adw.PreferencesGroup(
+            title=_escape_markup(_("prefs_group_hamburger_app_items")),
+            description=_escape_markup(_("prefs_group_hamburger_app_items_desc")),
+        )
+        for item_key in HAMBURGER_APP_ITEM_KEYS:
+            label_key = HAMBURGER_ITEM_LABELS.get(item_key, item_key)
+            row = Adw.ActionRow(title=_escape_markup(_(label_key)))
+            sw = Gtk.Switch()
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.set_active(bool(visible_items.get(item_key, True)))
+            sw.connect("notify::active", self._on_hamburger_item_toggled, item_key)
+            row.add_suffix(sw)
+            row.set_activatable_widget(sw)
+            self.hamburger_app_items_group.add(row)
+            self.hamburger_item_rows[item_key] = row
+            self.hamburger_item_switches[item_key] = sw
+        self.hamburger_page.add(self.hamburger_app_items_group)
 
         self.add(self.hamburger_page)
 

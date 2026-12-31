@@ -25,6 +25,7 @@ except (ImportError, ValueError):
 
 from . import pdf_handler
 from .i18n import _
+from .ui_components import install_truncated_label_tooltip
 from .undo_manager import BatchStampOverlayCommand
 
 
@@ -65,6 +66,7 @@ def _create_searchable_font_dropdown(font_families: List[str], max_width_chars: 
         lbl.set_single_line_mode(True)
         lbl.set_max_width_chars(max_width_chars)
         lbl.set_width_chars(min(14, max_width_chars))
+        install_truncated_label_tooltip(lbl)
         list_item.set_child(lbl)
 
     def _on_btn_bind(_factory, list_item):

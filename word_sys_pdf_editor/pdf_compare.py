@@ -27,6 +27,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from . import pdf_handler
 from .i18n import _
+from .ui_components import install_truncated_label_tooltip
 
 
 def _escape_markup(text: Optional[str]) -> str:
@@ -807,6 +808,7 @@ class PdfCompareDialog(Adw.Window):
         self.summary_label.set_xalign(0.0)
         self.summary_label.set_hexpand(True)
         self.summary_label.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        install_truncated_label_tooltip(self.summary_label)
         self.summary_label.add_css_class("caption")
         nav_bar.append(self.summary_label)
 
@@ -875,6 +877,7 @@ class PdfCompareDialog(Adw.Window):
         self.pane_a_label.add_css_class("caption")
         self.pane_a_label.add_css_class("dim-label")
         self.pane_a_label.set_ellipsize(3)
+        install_truncated_label_tooltip(self.pane_a_label)
         self.drawing_a = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.drawing_a.set_draw_func(self._draw_pane_a)
         box_a = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -886,6 +889,7 @@ class PdfCompareDialog(Adw.Window):
         self.pane_b_label.add_css_class("caption")
         self.pane_b_label.add_css_class("dim-label")
         self.pane_b_label.set_ellipsize(3)
+        install_truncated_label_tooltip(self.pane_b_label)
         self.drawing_b = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.drawing_b.set_draw_func(self._draw_pane_b)
         box_b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)

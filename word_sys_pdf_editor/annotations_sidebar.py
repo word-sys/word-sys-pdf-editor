@@ -20,6 +20,7 @@ from gi.repository import Gtk, Gdk, GLib, GObject, Gio, Pango
 
 from . import pdf_handler
 from .i18n import _
+from .ui_components import install_truncated_label_tooltip
 from .models import (
     EditableText,
     EditableImage,
@@ -106,6 +107,7 @@ class AnnotationListItemFactory(Gtk.SignalListItemFactory):
         title_label.add_css_class("annotation-title")
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
         title_label.set_max_width_chars(26)
+        install_truncated_label_tooltip(title_label)
         text_box.append(title_label)
 
         subtitle_label = Gtk.Label(xalign=0.0)
@@ -113,6 +115,7 @@ class AnnotationListItemFactory(Gtk.SignalListItemFactory):
         subtitle_label.add_css_class("dim-label")
         subtitle_label.set_ellipsize(Pango.EllipsizeMode.END)
         subtitle_label.set_max_width_chars(28)
+        install_truncated_label_tooltip(subtitle_label)
         text_box.append(subtitle_label)
 
         row_box.append(text_box)

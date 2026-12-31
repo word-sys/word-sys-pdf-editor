@@ -1164,4 +1164,152 @@ class CopyPagesToTabDialog(Adw.Window):
         return ok
 
 
+def _on_truncated_label_query_tooltip(widget, _x, _y, _keyboard_mode, tooltip):
+    """Show the full label text as a tooltip only when Pango reports it is ellipsized."""
+    if not isinstance(widget, Gtk.Label):
+        return False
+    try:
+        if widget.get_ellipsize() == Pango.EllipsizeMode.NONE:
+            return False
+        layout = widget.get_layout()
+        if layout is None or not layout.is_ellipsized():
+            return False
+        full_text = widget.get_text()
+        if not full_text:
+            return False
+        tooltip.set_text(full_text)
+        return True
+    except Exception:
+        return False
+
+
+def _find_ellipsized_descendant_label_text(widget) -> str:
+    """Return full text of the first ellipsized descendant Gtk.Label, or empty string."""
+    stack = []
+    try:
+        child = widget.get_first_child()
+    except Exception:
+        return ""
+    while child is not None:
+        stack.append(child)
+        try:
+            child = child.get_next_sibling()
+        except Exception:
+            break
+    while stack:
+        cur = stack.pop(0)
+        if isinstance(cur, Gtk.Label):
+            try:
+                if cur.get_ellipsize() != Pango.EllipsizeMode.NONE:
+                    layout = cur.get_layout()
+                    if layout is not None and layout.is_ellipsized():
+                        txt = cur.get_text()
+                        if txt:
+                            return txt
+            except Exception:
+                pass
+        try:
+            sub = cur.get_first_child()
+            subs = []
+            while sub is not None:
+                subs.append(sub)
+                sub = sub.get_next_sibling()
+            if subs:
+                stack = subs + stack
+        except Exception:
+            pass
+    return ""
+
+
+def _on_container_query_truncated_tooltip(widget, _x, _y, _keyboard_mode, tooltip):
+    """Forward truncated child Gtk.Label tooltips on menu buttons/containers."""
+    full_text = _find_ellipsized_descendant_label_text(widget)
+    if full_text:
+        tooltip.set_text(full_text)
+        return True
+    return False
+
+
+def install_truncated_label_tooltip(label: Gtk.Label) -> None:
+    """Attach a dynamic hover tooltip to a Gtk.Label that displays only when text is ellipsized."""
+    if label is None or getattr(label, "_truncated_tooltip_installed", False):
+        return
+    try:
+        label._truncated_tooltip_installed = True
+        label.set_has_tooltip(True)
+        label.connect("query-tooltip", _on_truncated_label_query_tooltip)
+    except Exception:
+        pass
+
+
+def install_container_truncated_tooltip(widget) -> None:
+    """Attach a dynamic hover tooltip to a button/container when any descendant label is ellipsized."""
+    if widget is None or getattr(widget, "_container_truncated_tooltip_installed", False):
+        return
+    try:
+        existing = widget.get_tooltip_text() if hasattr(widget, "get_tooltip_text") else None
+        if existing:
+            return
+        widget._container_truncated_tooltip_installed = True
+        widget.set_has_tooltip(True)
+        widget.connect("query-tooltip", _on_container_query_truncated_tooltip)
+    except Exception:
+        pass
+
+
+def _wire_popover_descendant_tooltips(root_widget) -> None:
+    """Traverse a popover widget tree and wire truncated-label tooltips on labels and menu buttons."""
+    if root_widget is None:
+        return
+    stack = [root_widget]
+    visited = set()
+    while stack:
+        cur = stack.pop()
+        cid = id(cur)
+        if cid in visited:
+            continue
+        visited.add(cid)
+        if isinstance(cur, Gtk.Label):
+            try:
+                if cur.get_ellipsize() != Pango.EllipsizeMode.NONE:
+                    install_truncated_label_tooltip(cur)
+            except Exception:
+                pass
+        elif cur is not root_widget:
+            type_name = ""
+            try:
+                type_name = cur.get_name() or ""
+            except Exception:
+                pass
+            if isinstance(cur, Gtk.Button) or "ModelButton" in type_name or "ModelButton" in type(cur).__name__:
+                install_container_truncated_tooltip(cur)
+        try:
+            child = cur.get_first_child()
+            while child is not None:
+                stack.append(child)
+                child = child.get_next_sibling()
+        except Exception:
+            pass
+
+
+def install_popover_truncated_tooltips(popover: Gtk.Popover) -> None:
+    """Ensure every truncated label inside a Gtk.Popover/Gtk.PopoverMenu shows its full text on hover."""
+    if popover is None:
+        return
+    _wire_popover_descendant_tooltips(popover)
+    if getattr(popover, "_popover_truncated_tooltips_hooked", False):
+        return
+    popover._popover_truncated_tooltips_hooked = True
+
+    def _on_popover_shown(pop, *_args):
+        _wire_popover_descendant_tooltips(pop)
+        GLib.idle_add(lambda: (_wire_popover_descendant_tooltips(pop), False)[1])
+
+    try:
+        popover.connect("map", _on_popover_shown)
+        popover.connect("show", _on_popover_shown)
+    except Exception:
+        pass
+
+
 from .new_document_dialog import show_new_document_dialog, NewDocumentDialog

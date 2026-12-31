@@ -12,6 +12,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .i18n import _
 from .search_engine import SearchMatch
+from .ui_components import install_truncated_label_tooltip
 
 
 def format_match_snippet_markup(match: SearchMatch) -> str:
@@ -178,6 +179,7 @@ class SearchResultsSidebar(Gtk.Box):
         header_lbl.add_css_class("heading")
         header_lbl.add_css_class("caption")
         header_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        install_truncated_label_tooltip(header_lbl)
         header_box.append(header_lbl)
         row_box.append(header_box)
 
@@ -192,6 +194,7 @@ class SearchResultsSidebar(Gtk.Box):
         snippet_lbl.set_lines(2)
         snippet_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         snippet_lbl.set_use_markup(True)
+        install_truncated_label_tooltip(snippet_lbl)
         match_box.append(snippet_lbl)
 
         badge_lbl = Gtk.Label(xalign=1.0, valign=Gtk.Align.START)

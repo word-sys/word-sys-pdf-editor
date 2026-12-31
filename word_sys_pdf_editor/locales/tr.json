@@ -1999,5 +1999,9 @@
   "wm_type_text": "Metin Filigranı",
   "wm_window_title": "Filigran, Üstbilgi, Altbilgi ve Bates Numaralandırma",
   "zoom_in_tip": "Yakınlaştır (Ctrl+Kaydırma Yukarı)",
-  "zoom_out_tip": "Uzaklaştır (Ctrl+Aşağı Kaydır)"
+  "zoom_out_tip": "Uzaklaştır (Ctrl+Aşağı Kaydır)",
+  "prefs_group_hamburger_view_tools": "Görünüm ve Belge Araçları",
+  "prefs_group_hamburger_view_tools_desc": "Menünün orta bölümündeki okuma modlarını, düzen seçeneklerini ve belge aracı öğelerini gösterin veya gizleyin.",
+  "prefs_group_hamburger_app_items": "Uygulama",
+  "prefs_group_hamburger_app_items_desc": "Yardım, hakkında ve çıkış öğelerini gösterin veya gizleyin. Tercihler her zaman erişilebilir kalır."
 }

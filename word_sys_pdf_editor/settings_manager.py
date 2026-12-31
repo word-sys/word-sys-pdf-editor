@@ -259,8 +259,32 @@ HAMBURGER_INLINE_TOGGLE_KEYS: Tuple[str, ...] = (
     "language_submenu",
 )
 
+HAMBURGER_VIEW_TOOL_KEYS: Tuple[str, ...] = (
+    "reading_mode_submenu",
+    "page_layout_submenu",
+    "toggle_split_view",
+    "toggle_page_organizer",
+    "presentation_mode",
+    "crop_pages",
+    "split_impose_pdf",
+    "watermark_headers",
+    "compare_pdfs",
+    "document_properties",
+    "command_palette",
+    "dock_all_palettes",
+)
+
+HAMBURGER_APP_ITEM_KEYS: Tuple[str, ...] = (
+    "quick_guide",
+    "about",
+    "quit",
+)
+
 ALL_HAMBURGER_ITEM_KEYS: Tuple[str, ...] = (
-    HAMBURGER_DOCUMENT_ACTION_KEYS + HAMBURGER_INLINE_TOGGLE_KEYS
+    HAMBURGER_DOCUMENT_ACTION_KEYS
+    + HAMBURGER_INLINE_TOGGLE_KEYS
+    + HAMBURGER_VIEW_TOOL_KEYS
+    + HAMBURGER_APP_ITEM_KEYS
 )
 
 HAMBURGER_ITEM_LABELS: Dict[str, str] = {
@@ -285,6 +309,21 @@ HAMBURGER_ITEM_LABELS: Dict[str, str] = {
     "confirm_delete": "menu_confirm_delete",
     "auto_switch_to_select": "prefs_auto_switch_select_title",
     "language_submenu": "lang_label",
+    "reading_mode_submenu": "reading_mode_menu",
+    "page_layout_submenu": "page_layout_menu",
+    "toggle_split_view": "split_view_menu",
+    "toggle_page_organizer": "menu_page_organizer",
+    "presentation_mode": "menu_presentation_mode",
+    "crop_pages": "crop_page_menu",
+    "split_impose_pdf": "split_impose_menu",
+    "watermark_headers": "wm_menu_item",
+    "compare_pdfs": "compare_menu_item",
+    "document_properties": "props_menu_item",
+    "command_palette": "palette_menu_item",
+    "dock_all_palettes": "palette_dock_all",
+    "quick_guide": "menu_quick_guide",
+    "about": "menu_about",
+    "quit": "menu_quit",
 }
 
 VALID_HAMBURGER_PRESETS: Tuple[str, ...] = (
@@ -298,14 +337,20 @@ HAMBURGER_MENU_PRESETS: Dict[str, Dict[str, bool]] = {
     "minimal": {
         **{k: (k in {"save_as", "export_submenu"}) for k in HAMBURGER_DOCUMENT_ACTION_KEYS},
         **{k: False for k in HAMBURGER_INLINE_TOGGLE_KEYS},
+        **{k: (k == "document_properties") for k in HAMBURGER_VIEW_TOOL_KEYS},
+        **{k: (k in {"about", "quit"}) for k in HAMBURGER_APP_ITEM_KEYS},
     },
     "standard": {
         **{k: True for k in HAMBURGER_DOCUMENT_ACTION_KEYS},
         **{k: False for k in HAMBURGER_INLINE_TOGGLE_KEYS},
+        **{k: True for k in HAMBURGER_VIEW_TOOL_KEYS},
+        **{k: True for k in HAMBURGER_APP_ITEM_KEYS},
     },
     "full": {
         **{k: True for k in HAMBURGER_DOCUMENT_ACTION_KEYS},
         **{k: True for k in HAMBURGER_INLINE_TOGGLE_KEYS},
+        **{k: True for k in HAMBURGER_VIEW_TOOL_KEYS},
+        **{k: True for k in HAMBURGER_APP_ITEM_KEYS},
     },
 }
 
@@ -335,6 +380,18 @@ def _detect_default_eco_mode() -> bool:
 LEFT_SIDEBAR_MIN_WIDTH: int = 160
 LEFT_SIDEBAR_MAX_WIDTH: int = 600
 LEFT_SIDEBAR_DEFAULT_WIDTH: int = 200
+
+WINDOW_MIN_WIDTH: int = 640
+WINDOW_MAX_WIDTH: int = 7680
+WINDOW_DEFAULT_WIDTH: int = 1200
+
+WINDOW_MIN_HEIGHT: int = 480
+WINDOW_MAX_HEIGHT: int = 4320
+WINDOW_DEFAULT_HEIGHT: int = 800
+
+ANNOTATIONS_SIDEBAR_MIN_WIDTH: int = 180
+ANNOTATIONS_SIDEBAR_MAX_WIDTH: int = 600
+ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH: int = 260
 
 FLOATING_PALETTE_IDS: Tuple[str, ...] = (
     "tools",
@@ -479,6 +536,10 @@ def get_default_settings() -> Dict[str, Any]:
         "show_ocr_overlay": False,
         "left_sidebar_visible": True,
         "left_sidebar_width": LEFT_SIDEBAR_DEFAULT_WIDTH,
+        "window_width": WINDOW_DEFAULT_WIDTH,
+        "window_height": WINDOW_DEFAULT_HEIGHT,
+        "window_maximized": False,
+        "annotations_sidebar_width": ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH,
         "floating_palettes": {},
         "reading_color_mode": "normal",
         "page_layout_mode": "single",
@@ -556,6 +617,7 @@ def validate_setting_value(key: str, value: Any) -> Any:
         "restore_previous_session",
         "show_ocr_overlay",
         "left_sidebar_visible",
+        "window_maximized",
         "synctex_enabled",
     }:
         return bool(value)
@@ -566,6 +628,27 @@ def validate_setting_value(key: str, value: Any) -> Any:
             return max(LEFT_SIDEBAR_MIN_WIDTH, min(LEFT_SIDEBAR_MAX_WIDTH, ival))
         except (TypeError, ValueError):
             return LEFT_SIDEBAR_DEFAULT_WIDTH
+
+    if key == "window_width":
+        try:
+            ival = int(round(float(value)))
+            return max(WINDOW_MIN_WIDTH, min(WINDOW_MAX_WIDTH, ival))
+        except (TypeError, ValueError):
+            return WINDOW_DEFAULT_WIDTH
+
+    if key == "window_height":
+        try:
+            ival = int(round(float(value)))
+            return max(WINDOW_MIN_HEIGHT, min(WINDOW_MAX_HEIGHT, ival))
+        except (TypeError, ValueError):
+            return WINDOW_DEFAULT_HEIGHT
+
+    if key == "annotations_sidebar_width":
+        try:
+            ival = int(round(float(value)))
+            return max(ANNOTATIONS_SIDEBAR_MIN_WIDTH, min(ANNOTATIONS_SIDEBAR_MAX_WIDTH, ival))
+        except (TypeError, ValueError):
+            return ANNOTATIONS_SIDEBAR_DEFAULT_WIDTH
 
     if key == "floating_palettes":
         return validate_floating_palettes(value)

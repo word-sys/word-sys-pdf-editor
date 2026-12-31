@@ -91,6 +91,7 @@ SUITE_CATEGORIES: Dict[str, List[str]] = {
         "test_background_and_incremental_save_suite.py",
         "test_regressions_and_fixes.py",
         "test_v1120_atomic.py",
+        "test_v1141_fixes.py",
         "test_lazy_images_and_lru_cache.py",
         "test_worker_handles_and_scroll_priority.py",
         "test_native_memory_and_handle_cleanup.py",

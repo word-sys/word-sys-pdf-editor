@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "word-sys PDF Editor"
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.14.1"
 
 
 def get_application_license_text() -> str:

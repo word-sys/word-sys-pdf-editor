@@ -1999,5 +1999,9 @@
   "wm_type_text": "Hình mờ văn bản",
   "wm_window_title": "Hình mờ, đầu trang, chân trang & đánh số Bates",
   "zoom_in_tip": "Phóng to (Ctrl+Cuộn lên)",
-  "zoom_out_tip": "Thu nhỏ (Ctrl+Cuộn xuống)"
+  "zoom_out_tip": "Thu nhỏ (Ctrl+Cuộn xuống)",
+  "prefs_group_hamburger_view_tools": "Xem và công cụ tài liệu",
+  "prefs_group_hamburger_view_tools_desc": "Hiện hoặc ẩn chế độ đọc, tùy chọn bố cục và công cụ tài liệu ở phần giữa menu.",
+  "prefs_group_hamburger_app_items": "Ứng dụng",
+  "prefs_group_hamburger_app_items_desc": "Hiện hoặc ẩn trợ giúp, giới thiệu và thoát. Tùy chọn luôn được giữ truy cập."
 }

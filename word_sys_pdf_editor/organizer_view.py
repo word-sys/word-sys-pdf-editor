@@ -17,7 +17,7 @@ from . import pdf_handler
 from .hardware import is_eco_mode_enabled
 from .i18n import _
 from .models import PdfPage
-from .ui_components import show_error_dialog, show_open_file_dialog, show_save_file_dialog
+from .ui_components import install_truncated_label_tooltip, show_error_dialog, show_open_file_dialog, show_save_file_dialog
 
 _ORGANIZER_CACHE_LIMIT_NORMAL = 96
 _ORGANIZER_CACHE_LIMIT_ECO = 48
@@ -391,6 +391,7 @@ class PageOrganizerView(Gtk.Box):
         lbl.set_ellipsize(Pango.EllipsizeMode.END)
         lbl.set_margin_bottom(6)
         lbl.add_css_class("caption-heading")
+        install_truncated_label_tooltip(lbl)
         card.append(lbl)
 
         card._org_picture = pic

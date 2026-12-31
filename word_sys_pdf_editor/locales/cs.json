@@ -1999,5 +1999,9 @@
   "wm_type_text": "Textový vodoznak",
   "wm_window_title": "Vodoznaky, záhlaví, zápatí a číslování Bates",
   "zoom_in_tip": "Přiblížit (Ctrl+kolečko nahoru)",
-  "zoom_out_tip": "Oddálit (Ctrl+kolečko dolů)"
+  "zoom_out_tip": "Oddálit (Ctrl+kolečko dolů)",
+  "prefs_group_hamburger_view_tools": "Zobrazení a nástroje dokumentu",
+  "prefs_group_hamburger_view_tools_desc": "Zobrazit nebo skrýt režimy čtení, možnosti rozvržení a nástroje dokumentu ve střední části nabídky.",
+  "prefs_group_hamburger_app_items": "Aplikace",
+  "prefs_group_hamburger_app_items_desc": "Zobrazit nebo skrýt nápovědu, o aplikaci a ukončit. Předvolby zůstávají vždy dostupné."
 }

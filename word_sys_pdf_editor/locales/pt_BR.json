@@ -1999,5 +1999,9 @@
   "wm_type_text": "Marca-d'água de texto",
   "wm_window_title": "Marcas-d'água, cabeçalhos, rodapés e numeração Bates",
   "zoom_in_tip": "Aumentar zoom (Ctrl+rolar para cima)",
-  "zoom_out_tip": "Diminuir zoom (Ctrl+rolar para baixo)"
+  "zoom_out_tip": "Diminuir zoom (Ctrl+rolar para baixo)",
+  "prefs_group_hamburger_view_tools": "Visualização e ferramentas de documento",
+  "prefs_group_hamburger_view_tools_desc": "Mostrar ou ocultar modos de leitura, opções de layout e utilitários de documento na seção central do menu.",
+  "prefs_group_hamburger_app_items": "Aplicativo",
+  "prefs_group_hamburger_app_items_desc": "Mostrar ou ocultar ajuda, sobre e sair. Preferências sempre permanece acessível."
 }

@@ -88,6 +88,11 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.14.1" date="2026-12-31">
+      <description>
+        <p>Bugfix and polish release adding persistent window size, maximized state, and left/right sidebar divider positions, fixing text rotation ghost artifacts and font-size boundary overflow, adding hover tooltips exclusively for truncated (ellipsized) labels across menus and panels, and extending Hamburger Menu show/hide customization to all view/document tools and app items.</p>
+      </description>
+    </release>
     <release version="1.14.0" date="2026-12-26">
       <description>
         <p>Major expansion release adding 15-format native anyconvert exports, built-in E-Book Reader and conversion, Export OCR to Searchable PDF, Scan Cleanup and Auto-Deskew, Full-Canvas Page Organizer (Arranger Mode), In-Place Image Editing, Smart Table Extraction (CSV/TSV/XLSX), Presentation Mode (F5), Batch Processing Queue, Crash Recovery and Session Restore, PDF/A-2b/3b Preflight and Archival Export, Keyboard Shortcuts Remapper, configurable default tool colors, movable/resizable Sticky Notes in View and Edit Mode, Headless CLI mode, live watermark/header previews, multi-file drop prompt, 20-language localization including Arabic RTL, and complete multi-script PDF/printing rendering.</p>

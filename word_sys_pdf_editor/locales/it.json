@@ -1999,5 +1999,9 @@
   "wm_type_text": "Filigrana di testo",
   "wm_window_title": "Filigrane, intestazioni, piè di pagina e numerazione Bates",
   "zoom_in_tip": "Aumenta zoom (Ctrl+Rotellina su)",
-  "zoom_out_tip": "Riduci zoom (Ctrl+Rotellina giù)"
+  "zoom_out_tip": "Riduci zoom (Ctrl+Rotellina giù)",
+  "prefs_group_hamburger_view_tools": "Visualizzazione e strumenti documento",
+  "prefs_group_hamburger_view_tools_desc": "Mostra o nascondi modalità di lettura, opzioni di layout e utilità documento nella sezione centrale del menu.",
+  "prefs_group_hamburger_app_items": "Applicazione",
+  "prefs_group_hamburger_app_items_desc": "Mostra o nascondi guida, informazioni ed esci. Preferenze rimane sempre accessibile."
 }

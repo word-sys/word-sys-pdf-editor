@@ -1999,5 +1999,9 @@
   "wm_type_text": "علامة مائية نصية",
   "wm_window_title": "العلامات المائية والرؤوس والتذييلات وترقيم Bates",
   "zoom_in_tip": "تكبير (Ctrl+التمرير للأعلى)",
-  "zoom_out_tip": "تصغير (Ctrl+التمرير للأسفل)"
+  "zoom_out_tip": "تصغير (Ctrl+التمرير للأسفل)",
+  "prefs_group_hamburger_view_tools": "العرض وأدوات المستند",
+  "prefs_group_hamburger_view_tools_desc": "إظهار أو إخفاء أوضاع القراءة وخيارات التخطيط وأدوات المستند في القسم الأوسط من القائمة.",
+  "prefs_group_hamburger_app_items": "التطبيق",
+  "prefs_group_hamburger_app_items_desc": "إظهار أو إخفاء المساعدة وحول وإنهاء. تبقى التفضيلات متاحة دائماً."
 }

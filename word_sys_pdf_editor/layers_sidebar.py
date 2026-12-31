@@ -12,6 +12,7 @@ from gi.repository import Gtk, Pango
 
 from . import pdf_handler
 from .i18n import _
+from .ui_components import install_truncated_label_tooltip
 
 
 class LayersSidebar(Gtk.Box):
@@ -209,6 +210,7 @@ class LayersSidebar(Gtk.Box):
                     sec_lbl = Gtk.Label(label=item["name"], xalign=0.0, hexpand=True)
                     sec_lbl.add_css_class("heading")
                     sec_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                    install_truncated_label_tooltip(sec_lbl)
                     row_box.append(sec_lbl)
                 else:
                     chk = Gtk.CheckButton()
@@ -222,7 +224,7 @@ class LayersSidebar(Gtk.Box):
 
                     lbl = Gtk.Label(label=item["name"], xalign=0.0, hexpand=True)
                     lbl.set_ellipsize(Pango.EllipsizeMode.END)
-                    lbl.set_tooltip_text(item["name"])
+                    install_truncated_label_tooltip(lbl)
                     row_box.append(lbl)
 
                     if item.get("locked", False):

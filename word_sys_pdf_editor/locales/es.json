@@ -1999,5 +1999,9 @@
   "wm_type_text": "Marca de agua de texto",
   "wm_window_title": "Marcas de agua, encabezados, pies y numeración Bates",
   "zoom_in_tip": "Acercar (Ctrl+Rueda arriba)",
-  "zoom_out_tip": "Alejar (Ctrl+Rueda abajo)"
+  "zoom_out_tip": "Alejar (Ctrl+Rueda abajo)",
+  "prefs_group_hamburger_view_tools": "Vista y herramientas de documento",
+  "prefs_group_hamburger_view_tools_desc": "Mostrar u ocultar modos de lectura, opciones de diseño y utilidades de documento en la sección central del menú.",
+  "prefs_group_hamburger_app_items": "Aplicación",
+  "prefs_group_hamburger_app_items_desc": "Mostrar u ocultar las entradas de ayuda, acerca de y salir. Preferencias siempre permanece accesible."
 }

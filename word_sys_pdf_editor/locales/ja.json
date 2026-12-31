@@ -1999,5 +1999,9 @@
   "wm_type_text": "テキスト透かし",
   "wm_window_title": "透かし、ヘッダー、フッター、Bates 番号付け",
   "zoom_in_tip": "拡大 (Ctrl+上スクロール)",
-  "zoom_out_tip": "縮小 (Ctrl+下スクロール)"
+  "zoom_out_tip": "縮小 (Ctrl+下スクロール)",
+  "prefs_group_hamburger_view_tools": "表示と文書ツール",
+  "prefs_group_hamburger_view_tools_desc": "メニュー中央セクションの閲覧モード、レイアウト設定、文書ツールの表示・非表示を切り替えます。",
+  "prefs_group_hamburger_app_items": "アプリケーション",
+  "prefs_group_hamburger_app_items_desc": "ヘルプ、このアプリについて、終了の表示・非表示を切り替えます。設定は常に表示されます。"
 }

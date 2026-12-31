@@ -1999,5 +1999,9 @@
   "wm_type_text": "टेक्स्ट वॉटरमार्क",
   "wm_window_title": "वॉटरमार्क, हेडर, फ़ुटर और बेट्स नंबरिंग",
   "zoom_in_tip": "ज़ूम इन (Ctrl+ऊपर स्क्रॉल करें)",
-  "zoom_out_tip": "ज़ूम आउट (Ctrl+नीचे स्क्रॉल करें)"
+  "zoom_out_tip": "ज़ूम आउट (Ctrl+नीचे स्क्रॉल करें)",
+  "prefs_group_hamburger_view_tools": "दृश्य और दस्तावेज़ उपकरण",
+  "prefs_group_hamburger_view_tools_desc": "मेनू के मध्य भाग में पठन मोड, लेआउट विकल्प और दस्तावेज़ टूल दिखाएँ या छिपाएँ।",
+  "prefs_group_hamburger_app_items": "अनुप्रयोग",
+  "prefs_group_hamburger_app_items_desc": "सहायता, परिचय और बाहर निकलें आइटम दिखाएँ या छिपाएँ। प्राथमिकताएँ हमेशा उपलब्ध रहती हैं।"
 }

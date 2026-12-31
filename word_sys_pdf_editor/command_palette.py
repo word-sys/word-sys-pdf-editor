@@ -14,6 +14,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from .i18n import _
 from .shortcuts_manager import get_shortcut_label_for_id
+from .ui_components import install_truncated_label_tooltip
 
 MAX_PALETTE_FRECENCY_ENTRIES: int = 128
 
@@ -535,6 +536,7 @@ class QuickCommandPalette(Adw.Window):
             title_lbl.set_markup(f"<b>{_escape_markup(item.label)}</b>")
             title_lbl.set_xalign(0.0)
             title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            install_truncated_label_tooltip(title_lbl)
             text_box.append(title_lbl)
             if item.subtitle:
                 sub_lbl = Gtk.Label(label=item.subtitle)
@@ -542,6 +544,7 @@ class QuickCommandPalette(Adw.Window):
                 sub_lbl.add_css_class("dim-label")
                 sub_lbl.set_xalign(0.0)
                 sub_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                install_truncated_label_tooltip(sub_lbl)
                 text_box.append(sub_lbl)
             box.append(text_box)
 

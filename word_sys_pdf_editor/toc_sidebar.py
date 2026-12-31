@@ -16,6 +16,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 from . import pdf_handler
 from .i18n import _
 from .models import TocEntry
+from .ui_components import install_truncated_label_tooltip
 
 
 def _norm_filter_text(text: str) -> str:
@@ -592,6 +593,7 @@ def _create_toc_preview_listview(
 
         title_lbl = Gtk.Label(xalign=0.0, hexpand=True)
         title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        install_truncated_label_tooltip(title_lbl)
         row_box.append(title_lbl)
 
         badge_lbl = Gtk.Label(xalign=1.0)
@@ -1380,6 +1382,7 @@ class TocSidebar(Gtk.Box):
 
         title_lbl = Gtk.Label(xalign=0.0, hexpand=True)
         title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        install_truncated_label_tooltip(title_lbl)
         title_lbl.set_valign(Gtk.Align.CENTER)
         row_box.append(title_lbl)
 

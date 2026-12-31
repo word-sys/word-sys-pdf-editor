@@ -3061,7 +3061,7 @@ class TestHamburgerMenuCustomizationAndPresets:
         from gi.repository import Adw
         from word_sys_pdf_editor.settings_manager import (
             ALL_HAMBURGER_ITEM_KEYS,
-            HAMBURGER_DOCUMENT_ACTION_KEYS,
+            HAMBURGER_MENU_PRESETS,
             SettingsManager,
         )
         from word_sys_pdf_editor.window import PdfEditorWindow
@@ -3078,11 +3078,15 @@ class TestHamburgerMenuCustomizationAndPresets:
             try:
                 win.font_scan_in_progress = False
                 win.rebuild_hamburger_menu(settings_manager=mgr)
-                assert set(win.hamburger_visible_action_keys) == set(HAMBURGER_DOCUMENT_ACTION_KEYS)
+                assert set(win.hamburger_visible_action_keys) == {
+                    k for k, v in HAMBURGER_MENU_PRESETS["standard"].items() if v
+                }
 
                 # Switch via SettingsManager to minimal -> window listener rebuilds live
                 mgr.set("hamburger_menu_preset", "minimal")
-                assert set(win.hamburger_visible_action_keys) == {"save_as", "export_submenu"}
+                assert set(win.hamburger_visible_action_keys) == {
+                    k for k, v in HAMBURGER_MENU_PRESETS["minimal"].items() if v
+                }
 
                 # Switch to full -> all 18 configurable items visible
                 mgr.set("hamburger_menu_preset", "full")

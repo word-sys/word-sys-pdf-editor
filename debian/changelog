@@ -1,3 +1,13 @@
+word-sys-pdf-editor (1.14.1) bookworm; urgency=medium
+
+  * Persist and restore window size, maximized state, left sidebar divider width, and right annotations sidebar divider width across restarts
+  * Fixed text rotation leaving original unrotated text visible by committing active inline editors before rotating and masking the pre-drag angle with an opaque sampled background
+  * Fixed font-size boundary overflow by synchronizing EditableText baselines and recalculating wrapped/multi-line bounds during whole-box, partial-selection, and commit updates
+  * Added dynamic hover tooltips exclusively for truncated (ellipsized) labels across the hamburger menu, sidebars, dropdowns, and dialogs
+  * Extended Hamburger Menu customization in Preferences to cover all middle-section view/document tools plus Quick Guide, About, and Quit
+
+ -- Barın Güzeldemirci <baringuzeldemir@gmail.com>  Thu, 31 Dec 2026 19:15:00 +0300
+
 word-sys-pdf-editor (1.14.0) bookworm; urgency=medium
 
   * Expanded native pure-Python anyconvert export suite from 5 to 15 formats (DOCX, PPTX, ODT, ODP, RTF, TXT, HTML5, Markdown GFM, EPUB 3, SVG, Typst, LaTeX, JSON AST, CSV, and XLSX) with upgraded anyconvert>=0.1.17

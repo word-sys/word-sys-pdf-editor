@@ -1999,5 +1999,9 @@
   "wm_type_text": "Tekstowy znak wodny",
   "wm_window_title": "Znaki wodne, nagłówki, stopki i numeracja Batesa",
   "zoom_in_tip": "Powiększ (Ctrl+kółko w górę)",
-  "zoom_out_tip": "Pomniejsz (Ctrl+kółko w dół)"
+  "zoom_out_tip": "Pomniejsz (Ctrl+kółko w dół)",
+  "prefs_group_hamburger_view_tools": "Widok i narzędzia dokumentu",
+  "prefs_group_hamburger_view_tools_desc": "Pokaż lub ukryj tryby czytania, opcje układu oraz narzędzia dokumentu w środkowej sekcji menu.",
+  "prefs_group_hamburger_app_items": "Aplikacja",
+  "prefs_group_hamburger_app_items_desc": "Pokaż lub ukryj pomoc, informacje o programie i zamknij. Preferencje pozostają zawsze dostępne."
 }

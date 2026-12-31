@@ -1999,5 +1999,9 @@
   "wm_type_text": "文本水印",
   "wm_window_title": "水印、页眉、页脚与 Bates 编号",
   "zoom_in_tip": "放大 (Ctrl+向上滚动)",
-  "zoom_out_tip": "缩小 (Ctrl+向下滚动)"
+  "zoom_out_tip": "缩小 (Ctrl+向下滚动)",
+  "prefs_group_hamburger_view_tools": "视图与文档工具",
+  "prefs_group_hamburger_view_tools_desc": "显示或隐藏菜单中间部分的阅读模式、页面布局和文档工具项。",
+  "prefs_group_hamburger_app_items": "应用程序",
+  "prefs_group_hamburger_app_items_desc": "显示或隐藏帮助、关于和退出项。首选项始终保持可用。"
 }
