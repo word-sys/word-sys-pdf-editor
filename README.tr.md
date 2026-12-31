@@ -24,7 +24,7 @@
 **Geliştirici:** Barın Güzeldemirci (word-sys) · **Lisans:** [GPL-3.0-or-later](LICENSE) · **Diller:** 20 arayüz ve README dili (Arapça RTL dahil)
 
 > [!TIP]
-> **Önerilen Kararlı Sürüm: v1.14.0** — En kararlı deneyim için **v1.14.0** sürümünü Flathub, `.deb` veya AppImage üzerinden kurun. Ayrıntılar için aşağıdaki [Kurulum](#installation) bölümüne bakın.
+> **Önerilen Kararlı Sürüm: v1.14.1** — En kararlı deneyim için **v1.14.1** sürümünü Flathub, `.deb` veya AppImage üzerinden kurun. Ayrıntılar için aşağıdaki [Kurulum](#installation) bölümüne bakın.
 
 ---
 
@@ -182,11 +182,11 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 ### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından `word-sys-pdf-editor_1.14.0_amd64.deb` (veya `_arm64.deb`) dosyasını indirin, ardından şu komutları çalıştırın:
+[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases) sayfasından `word-sys-pdf-editor_1.14.1_amd64.deb` (veya `_arm64.deb`) dosyasını indirin, ardından şu komutları çalıştırın:
 
 ```bash
 sudo apt update
-sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+sudo apt install ./word-sys-pdf-editor_1.14.1_amd64.deb
 ```
 
 apt eksik sistem bağımlılıkları bildirirse `sudo apt --fix-broken install` komutunu çalıştırın.
@@ -235,7 +235,7 @@ chmod +x AppRun
 ### 4. Manuel Kurulum (Kaynak Koddan)
 
 > [!NOTE]
-> Kararlı sürüm için `--branch v1.14.0` kullanın veya en güncel geliştirme `main` dalını izlemek için `--branch` parametresini kaldırın.
+> Kararlı sürüm için `--branch v1.14.1` kullanın veya en güncel geliştirme `main` dalını izlemek için `--branch` parametresini kaldırın.
 
 <details>
 <summary><strong>Pardus 23.4, Debian 12 ve Ubuntu &lt; 24.04</strong></summary>
@@ -248,7 +248,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -270,7 +270,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -285,7 +285,7 @@ python3 run-editor.py
 <summary><strong>Arch Linux ve Türevleri (Kaynak Kod)</strong></summary>
 
 ```bash
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv

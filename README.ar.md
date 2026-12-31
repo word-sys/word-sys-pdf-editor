@@ -24,7 +24,7 @@
 **المطور:** Barın Güzeldemirci (word-sys) · **الترخيص:** [GPL-3.0-or-later](LICENSE) · **اللغات:** 20 لغة لواجهة المستخدم وملف README (بما في ذلك العربية من اليمين إلى اليسار RTL)
 
 > [!TIP]
-> **الإصدار المستقر الموصى به: v1.14.0** — للحصول على أفضل تجربة مستقرة، قم بتثبيت **v1.14.0** عبر Flathub أو حزمة `.deb` أو AppImage. راجع قسم [التثبيت](#installation) أدناه.
+> **الإصدار المستقر الموصى به: v1.14.1** — للحصول على أفضل تجربة مستقرة، قم بتثبيت **v1.14.1** عبر Flathub أو حزمة `.deb` أو AppImage. راجع قسم [التثبيت](#installation) أدناه.
 
 ---
 
@@ -182,11 +182,11 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 ### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-نزّل `word-sys-pdf-editor_1.14.0_amd64.deb` (أو `_arm64.deb`) من [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases)، ثم نفّذ:
+نزّل `word-sys-pdf-editor_1.14.1_amd64.deb` (أو `_arm64.deb`) من [**إصدارات GitHub**](https://github.com/word-sys/word-sys-pdf-editor/releases)، ثم نفّذ:
 
 ```bash
 sudo apt update
-sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+sudo apt install ./word-sys-pdf-editor_1.14.1_amd64.deb
 ```
 
 إذا أبلغ `apt` عن اعتماديات نظام مفقودة، فنفّذ `sudo apt --fix-broken install`.
@@ -235,7 +235,7 @@ chmod +x AppRun
 ### 4. التثبيت اليدوي (من المصدر)
 
 > [!NOTE]
-> استخدم `--branch v1.14.0` للإصدار المستقر، أو احذف `--branch` لمتابعة أحدث فرع تطويري `main`.
+> استخدم `--branch v1.14.1` للإصدار المستقر، أو احذف `--branch` لمتابعة أحدث فرع تطويري `main`.
 
 <details>
 <summary><strong>Pardus 23.4 وDebian 12 وUbuntu أقدم من 24.04</strong></summary>
@@ -248,7 +248,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -270,7 +270,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -285,7 +285,7 @@ python3 run-editor.py
 <summary><strong>Arch Linux وتوزيعاته المشتقة (من المصدر)</strong></summary>
 
 ```bash
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv

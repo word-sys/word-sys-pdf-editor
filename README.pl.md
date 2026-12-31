@@ -24,7 +24,7 @@
 **Twórca:** Barın Güzeldemirci (word-sys) · **Licencja:** [GPL-3.0-or-later](LICENSE) · **Języki:** 20 wersji językowych interfejsu i dokumentacji README (w tym arabski RTL)
 
 > [!TIP]
-> **Zalecane wydanie stabilne: v1.14.0** — Aby uzyskać najwyższą stabilność, zainstaluj wersję **v1.14.0** przez Flathub, pakiet `.deb` lub AppImage. Zobacz sekcję [Instalacja](#installation) poniżej.
+> **Zalecane wydanie stabilne: v1.14.1** — Aby uzyskać najwyższą stabilność, zainstaluj wersję **v1.14.1** przez Flathub, pakiet `.deb` lub AppImage. Zobacz sekcję [Instalacja](#installation) poniżej.
 
 ---
 
@@ -182,11 +182,11 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 ### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-Pobierz plik `word-sys-pdf-editor_1.14.0_amd64.deb` (lub `_arm64.deb`) ze strony [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases), a następnie uruchom:
+Pobierz plik `word-sys-pdf-editor_1.14.1_amd64.deb` (lub `_arm64.deb`) ze strony [**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases), a następnie uruchom:
 
 ```bash
 sudo apt update
-sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+sudo apt install ./word-sys-pdf-editor_1.14.1_amd64.deb
 ```
 
 Jeśli `apt` zgłosi brakujące zależności systemowe, uruchom `sudo apt --fix-broken install`.
@@ -235,7 +235,7 @@ chmod +x AppRun
 ### 4. Instalacja ręczna (ze źródeł)
 
 > [!NOTE]
-> Użyj flagi `--branch v1.14.0` dla wydania stabilnego lub pomiń `--branch`, aby śledzić najnowszą gałąź rozwojową `main`.
+> Użyj flagi `--branch v1.14.1` dla wydania stabilnego lub pomiń `--branch`, aby śledzić najnowszą gałąź rozwojową `main`.
 
 <details>
 <summary><strong>Pardus 23.4, Debian 12 oraz Ubuntu &lt; 24.04</strong></summary>
@@ -248,7 +248,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -270,7 +270,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -285,7 +285,7 @@ python3 run-editor.py
 <summary><strong>Arch Linux i pochodne (ze źródeł)</strong></summary>
 
 ```bash
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv

@@ -24,7 +24,7 @@
 **개발자:** Barın Güzeldemirci (word-sys) · **라이선스:** [GPL-3.0-or-later](LICENSE) · **지원 언어:** 20개 UI 및 README 로케일 (아랍어 RTL 포함)
 
 > [!TIP]
-> **권장 안정 버전: v1.14.0** — 가장 안정적인 사용 경험을 위해 Flathub, `.deb` 또는 AppImage를 통해 **v1.14.0**을 설치하세요. 아래의 [설치](#installation) 섹션을 참조하세요.
+> **권장 안정 버전: v1.14.1** — 가장 안정적인 사용 경험을 위해 Flathub, `.deb` 또는 AppImage를 통해 **v1.14.1**을 설치하세요. 아래의 [설치](#installation) 섹션을 참조하세요.
 
 ---
 
@@ -182,11 +182,11 @@ flatpak run io.github.word_sys.word-sys-pdf-editor
 
 ### 2. Debian / Ubuntu / Pardus (`.deb`)
 
-[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases)에서 `word-sys-pdf-editor_1.14.0_amd64.deb` (또는 `_arm64.deb`) 파일을 다운로드한 후 다음 명령을 실행하세요:
+[**GitHub Releases**](https://github.com/word-sys/word-sys-pdf-editor/releases)에서 `word-sys-pdf-editor_1.14.1_amd64.deb` (또는 `_arm64.deb`) 파일을 다운로드한 후 다음 명령을 실행하세요:
 
 ```bash
 sudo apt update
-sudo apt install ./word-sys-pdf-editor_1.14.0_amd64.deb
+sudo apt install ./word-sys-pdf-editor_1.14.1_amd64.deb
 ```
 
 apt가 누락된 시스템 종속성을 보고하면 `sudo apt --fix-broken install`을 실행하세요.
@@ -235,7 +235,7 @@ chmod +x AppRun
 ### 4. 수동 설치 (소스에서 빌드)
 
 > [!NOTE]
-> 안정 릴리스에는 `--branch v1.14.0`을 사용하고, 최신 개발 `main` 브랜치를 추적하려면 `--branch`를 생략하세요.
+> 안정 릴리스에는 `--branch v1.14.1`을 사용하고, 최신 개발 `main` 브랜치를 추적하려면 `--branch`를 생략하세요.
 
 <details>
 <summary><strong>Pardus 23.4, Debian 12 및 Ubuntu &lt; 24.04</strong></summary>
@@ -248,7 +248,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -270,7 +270,7 @@ sudo apt install python3 python3-pip python3-venv \
                  python3-dev libcairo2-dev build-essential \
                  fonts-noto-core fonts-noto-cjk fonts-liberation2
 
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
@@ -285,7 +285,7 @@ python3 run-editor.py
 <summary><strong>Arch Linux 및 파생 배포판 (소스)</strong></summary>
 
 ```bash
-git clone --branch v1.14.0 https://github.com/word-sys/word-sys-pdf-editor.git
+git clone --branch v1.14.1 https://github.com/word-sys/word-sys-pdf-editor.git
 cd word-sys-pdf-editor
 
 python3 -m venv venv
